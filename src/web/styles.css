@@ -603,6 +603,10 @@ a:hover {
   top: calc(100% + 8px);
   width: 340px;
   max-width: calc(100vw - 24px);
+  max-height: calc(var(--keyboard-height, 100dvh) - 80px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -2723,6 +2727,7 @@ a:hover {
 }
 
 .guide-step-card {
+  overflow-wrap: anywhere;
   padding: 13px 14px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -2752,7 +2757,6 @@ a:hover {
   #app, .drawer-backdrop, .modal-backdrop { position: fixed; inset: var(--keyboard-top, 0px) 0 auto; }
   .modal-dialog { max-height: 100%; }
   .terminal-screen, .preview-device, .preview-iframe { min-height: 0; }
-  .health-popover { max-height: calc(var(--keyboard-height, 100dvh) - 80px); overflow: auto; }
   .health-wrap { position: static; }
   .health-popover { top: 54px; right: 12px; overflow-wrap: anywhere; }
   .input, .select, .textarea, .route-input, .code-editor { min-width: 0; font-size: 16px; }

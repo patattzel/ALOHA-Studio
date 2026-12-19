@@ -2679,7 +2679,7 @@ function renderHealDrawer(root: HTMLElement): void {
             <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>
             <div style="font-size:11.5px;color:var(--ink-muted);">
               Last self-heal: <strong>${escapeHtml(formatDateTime(health.lastHealAt))}</strong>
-              ${health.lastReviewSummary ? ` · Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
+              ${health.lastReviewSummary && health.lastReviewSummary !== health.detail ? ` · Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
             </div>
             ${
               tripped.length > 0
