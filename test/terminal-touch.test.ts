@@ -30,7 +30,10 @@ for (const browserType of [firefox, webkit]) {
       await area.tap();
       await page.keyboard.type("seq 1001 1200");
       await page.keyboard.press("Enter");
-      await page.waitForFunction(() => document.querySelector(".xterm-rows")?.textContent?.includes("1200"));
+      // The shell echoes "seq 1001 1200" before the scrollback exists.
+      // Wait for the final output row itself, even if the PTY is slow.
+      await page.waitForFunction(() => Array.from(document.querySelectorAll("#workbench-xterm .xterm-rows > div"))
+        .some(row => row.textContent?.trim() === "1200"));
       await area.evaluate(el => {
         for (const [type, y] of [["touchstart", 10], ["touchmove", 350], ["touchend", 0]] as const) {
           const event = new Event(type, { bubbles: true, cancelable: true });
