@@ -372,9 +372,9 @@ export class SelfHealService {
     this.reviewsInFlight++;
     const { timeMachine, orchestrator } = this.deps;
     const report = (title: string, detail: string, failed = false) => {
-      this.lastReviewSummary = `${checkpoint.shortSha} · ${title} · ${detail}`;
+      this.lastReviewSummary = `${title} · ${checkpoint.shortSha}`;
       const card = this.deps.eventsDb.addActivityCard({
-        runId: checkpoint.shortSha, kind: failed ? "error" : "review", title, detail: this.lastReviewSummary
+        runId: checkpoint.shortSha, kind: failed ? "error" : "review", title, detail: `${checkpoint.shortSha} · ${detail}`
       });
       this.deps.broadcast({ type: "card", card });
     };

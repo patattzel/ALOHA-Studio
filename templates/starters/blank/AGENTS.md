@@ -3,8 +3,11 @@
 ## Product and design
 Start with the person's goal, audience, first action and visual preferences. Ask about important gaps. Keep a custom design intact unless the person requests a redesign. Replace sample copy and structures that do not suit this app. Navigation, cards, grids, type, colors and component classes are optional. Put custom styles in `static/css/app.css`, loaded last. Studio rewrites `theme.css` on appearance changes.
 
+## Work on the requested change
+Use the project memory included in the task or run `aloha-context` once. For a small request, go straight to the relevant text, selector or route. Keep unrelated files intact. Studio owns Git and publication.
+
 ## Test the running app
-Use `aloha-ui` in the app directory to test the preview in Firefox at 320, 375, 390, 430, 768 and 1366 pixels. Save meaningful flows in `ui-checks.json` for automatic checks before publication. Example for a page with a menu toggle and panel
+Preview copy and color edits directly. For layout, use `aloha-ui --quick /` with the affected path for phone and desktop. For behavior, use `aloha-ui --flow 1` for the first saved journey. Keep existing tests and extend `ui-checks.json` for new behavior. Studio automatically verifies the grouped edit, including syntax, safety and six browser widths. Avoid repeating the full test suite per file. Example journey
 
 ```json
 [{"path":"/","click":"#menu-toggle","visible":"#menu-panel","text":"Projects"}]
@@ -42,8 +45,4 @@ Every edit to `.lua`, `.etlua`, or `static/` takes effect in preview immediately
 - `aloha.storage` (`save_upload` under `ALOHA_UPLOADS_DIR`)
 - `aloha.errors` (`install` — `APP_ERROR <json>` logging + `/__errortest/{lua,db}`)
 
-## Mandatory Self-Verification After Every Edit (NEVER skip)
-1. Lua syntax check: `luajit -bl app.lua /dev/null`
-2. Compile check for all `.etlua` views: `for f in $(find views -name '*.etlua'); do luajit -e "assert(require('etlua').compile(assert(io.open('$f'):read('*a'))))" || exit 1; done`
-3. Live OpenResty preview smoke test: `curl -sS --unix-socket /run/aloha/sockets/preview.sock -o /dev/null -w "%{http_code}\n" http://localhost/` — if `500` (or not `200`/`302`), run `tail -n 40 /run/aloha/nginx-preview/logs/error.log`, fix it, and re-test until it passes.
-4. NEVER remove `aloha.errors.install(app)` or overwrite `config.lua` unless explicitly asked.
+Keep `aloha.errors.install(app)` and `config.lua` intact unless explicitly asked. Include CSRF fields and labels on forms. Check permissions and database integrity for sensitive changes.

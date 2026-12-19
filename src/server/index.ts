@@ -1,7 +1,8 @@
+import { installGuides, projectContext, writeContext } from "./agents/workspace-guide.js";
 import { Quality, planFor } from "./quality.js";
 import type { Report, Evidence } from "../shared/quality.js";
 import crypto from "node:crypto";
-import { chmodSync, cpSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +22,7 @@ import { LlmProxyServer, type LlmProxyUpstreamUrls } from "./security/llm-proxy.
 import { StudioAuth } from "./security/studio-auth.js";
 import { SecretVault } from "./security/vault.js";
 import { StudioServer } from "./studio-server.js";
-import { TimeMachine } from "./versioning/time-machine.js";
+import { TimeMachine, WorkspaceChanged } from "./versioning/time-machine.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
@@ -292,13 +293,17 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   ] as const;
   let active: typeof slots[number] | undefined;
   const quality = new Quality(eventsDb);
+  const refreshContext = () => {
+    try { writeContext(join(runDir, "guidance"), projectContext(quality, appRepoDir, kernbox.enabled)); }
+    catch { console.warn("Could not refresh CLI project memory"); }
+  };
   const remember = (root:string, sha:string, subject:string) => {
-    try { quality.remember(root,sha,subject); }
+    try { quality.remember(root,sha,subject); refreshContext(); }
     catch { console.warn("Project observations unavailable. Existing owner notes preserved."); }
   };
   const timeMachine = new TimeMachine({
     // Boot restores a previously accepted version even during a test infrastructure outage.
-    checkRelease: async (root,tree) => { if (active) await checkRelease(root,tree); },
+    checkRelease: async (root,tree,draft) => { if (active) await checkRelease(root,tree,draft); },
     onCheckedSave: remember,
     onCheckChange: () => studioServerRef?.broadcast({ type: "checks_changed" }),
     onRejected: (tree, reason, repairable) => quality.finish(quality.begin(tree), false, reason, repairable),
@@ -353,10 +358,26 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const runtimeBackend: RuntimeBackend = existsSync(launcherSocketPath)
     ? new SocketLauncherBackend(launcherSocketPath)
     : new LocalDirectRuntimeBackend(join(dataDir, "agent-home"));
+  if (runtimeBackend.kind === "local-direct") {
+    installGuides(join(dataDir, "agent-home"));
+    const bin = join(toolsDir, "bin");
+    mkdirSync(bin, { recursive: true });
+    for (const [name, script, key, file] of [
+      ["aloha-ui", "aloha-ui.mjs", "ALOHA_PREVIEW_SOCKET", previewSocketPath],
+      ["aloha-context", "aloha-context", "ALOHA_CONTEXT_FILE", join(runDir, "guidance", "context.json")]
+    ]) {
+      const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+      const wrapper = "#!/bin/sh\n" + key + "=" + quote(file) + " exec " + quote(join(REPO_ROOT,"scripts",script)) + ' "$@"\n';
+      const tmp = join(bin, crypto.randomUUID());
+      writeFileSync(tmp, wrapper, { mode: 0o755, flag: "wx" });
+      renameSync(tmp, join(bin, name));
+    }
+  }
   const openresty = new OpenRestyManager(runtimeBackend);
 
+  let editRevision = 0;
   const reviews = join(appBaseDir, "reviews");
-  const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean) => {
+  const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean, revision: number | undefined) => {
     const account = baseline ? null : getSiteConfig().agentConfig.accountAdapter;
     const result = await runtimeBackend.runShortTask({
       command: join(REPO_ROOT, "scripts", "aloha-ui.mjs"),
@@ -379,6 +400,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
     if (record.images.length !== 6) throw Error("Incomplete QA screenshots. Retry checks.");
     if (!baseline && account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
+    if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
     if (account) {
       quality.reserveCall();
       await reviewScreenshots(account, record.images, runtimeBackend, toolsDir, reviews, record.before);
@@ -387,7 +409,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     return lines.join("\n").slice(0, 3000) + (account ? "\nVisual review passed" : "");
   };
 
-  const runChecks = async (tree: string, record: Report, baseline = false) => {
+  const runChecks = async (tree: string, record: Report, revision: number | undefined, baseline = false) => {
     const root = join(checksDir, "source");
     const data = join(checksDir, "scratch");
     const socketPath = join(runDir, "checks", "test.sock");
@@ -413,11 +435,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       try {
         await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, test);
         if (!await probeUnixHealth(socketPath, "/")) throw new CheckFailure("Candidate homepage failed. Live version unchanged.");
-        results.push(await checkUi(root, socketPath, record, baseline));
+        results.push(await checkUi(root, socketPath, record, baseline, revision));
       } finally {
         try { await runtimeBackend.stopService("openresty-test"); }
         finally { await test.bridge.stop(); }
       }
+      if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
       if (!baseline && kernbox.enabled) results.push(await kernbox.run(tree, test.config.dbPath));
       return results.join("\n");
     } finally {
@@ -425,11 +448,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
   };
 
-  const checkRelease = async (root: string, tree: string) => {
+  const checkRelease = async (root: string, tree: string, draft = false) => {
     const report = (title: string, detail: string, kind: "gate" | "error" = "gate") => {
       const card = eventsDb.addActivityCard({ runId: "preflight", kind, title, detail });
       studioServerRef?.broadcast({ type: "card", card });
     };
+    const revision = draft ? editRevision : undefined;
     const record = quality.begin(tree);
     const live = getSiteConfig().publishedCommitSha;
     // Existing sites have no screenshot history. Replay the last live code once
@@ -437,7 +461,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     if (active && live && quality.baseline()?.sha !== live) {
       const prior = quality.begin(live);
       try {
-        await runChecks(active.appRoot, prior, true);
+        await runChecks(active.appRoot, prior, revision, true);
         quality.promote(prior, live);
       } catch {
         const warning = "The previous version could not be replayed locally.";
@@ -449,11 +473,14 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       }
     }
     try {
-      const result = await runChecks(root, record);
+      if (revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+      const result = await runChecks(root, record, revision);
+      if (revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
       quality.finish(record,true,result);
       report("Release checks passed", result);
     } catch (err) {
       const reason = err instanceof Error ? err.message : "Test failed";
+      if (err instanceof WorkspaceChanged) throw err;
       quality.finish(record,false,reason,err instanceof CheckFailure);
       report("Release checks failed", reason, "error");
       throw err;
@@ -542,6 +569,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       await timeMachine.publishCommit(cfg.publishedCommitSha ?? undefined, cfg.safeMode);
     }
 
+    refreshContext();
     const dataInspector = new DataInspector(appDbPath);
 
     const orchestrator = new AgentOrchestrator({
@@ -564,7 +592,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       }
     });
 
-    let editRevision = 0;
+
 
     const selfHeal = new SelfHealService({
       eventsDb,
@@ -633,7 +661,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       .filter(Boolean);
 
     studioServer = new StudioServer({
-      quality,
+      quality, refreshContext,
       host,
       port: requestedStudioPort,
       previewMail: preview.mail,
@@ -684,7 +712,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     let repoWatcher: FSWatcher | null = null;
     let reloadDebounce: NodeJS.Timeout | null = null;
-    let pendingExternal = false;
+    let saveDebounce: NodeJS.Timeout | null = null;
+    let stopped = false;
     try {
       repoWatcher = watch(appRepoDir, { recursive: true }, (_eventType, filename) => {
         const name = typeof filename === "string" ? filename : "";
@@ -704,40 +733,60 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         // revision behind that check, even when the earlier preview is broken.
         if (!/\.(?:lua|etlua|css|js|mjs|html|svg|sql|json|png|jpe?g|webp|woff2?)$/i.test(name)) return;
         const revision = ++editRevision;
-        const duringCheck = timeMachine.isChecking;
-        pendingExternal ||= !orchestrator.isBusy() || duringCheck;
+        // Preview refresh and release checks have different costs. A managed
+        // run checkpoints itself at turn end. A terminal has no turn protocol.
+        const external = !orchestrator.isBusy() || timeMachine.isChecking;
         if (!reloadDebounce) studioServerRef?.broadcast({ type: "checks_changed" });
         if (reloadDebounce) clearTimeout(reloadDebounce);
         reloadDebounce = setTimeout(() => {
           reloadDebounce = null;
-          const external = pendingExternal;
-          pendingExternal = false;
+          void probeUnixHealth(previewSocketPath, "/").then(ok => {
+            if (!stopped && ok && revision === editRevision) studioServerRef?.broadcast({ type: "preview_reload" });
+          });
+        }, 180);
+        reloadDebounce.unref();
+        if (saveDebounce) clearTimeout(saveDebounce);
+        if (!external) return;
+
+        const lastWrite = Date.now();
+        const save = () => {
+          const now = Date.now();
+          const quiet = now - (studioServerRef?.lastTerminalOutput ?? 0);
+          // Keep grouping while the CLI is still working. A continuously
+          // streaming log must not prevent a stable draft being checked.
+          if (quiet < 2000 && now - lastWrite < 20000) {
+            saveDebounce = setTimeout(save, 2000 - quiet);
+            saveDebounce.unref();
+            return;
+          }
+          saveDebounce = null;
+          const current = () => !stopped && revision === editRevision;
+          if (!current()) return;
           void (async () => {
-            if (await probeUnixHealth(previewSocketPath, "/") && revision === editRevision) {
-              studioServerRef?.broadcast({ type: "preview_reload" });
-            }
-            studioServerRef?.broadcast({ type: "checks_changed" });
-            if (!external || revision !== editRevision || (!duringCheck && orchestrator.isBusy())) return;
-            const cp = await orchestrator.saveTerminalDraft(() => revision === editRevision);
-            if (!cp) return;
+            const cp = await orchestrator.saveTerminalDraft(current);
+            if (!cp || stopped) return;
             studioServerRef?.broadcast({ type: "checkpoint", checkpoint: cp });
             studioServerRef?.broadcast({ type: "config", config: getSiteConfig() });
-            await selfHeal.runPostCommitAutoReview(cp);
+            if (current()) await selfHeal.runPostCommitAutoReview(cp);
           })().catch(err => {
+            if (!current() || err instanceof WorkspaceChanged) return;
             const card = eventsDb.addActivityCard({
               runId: "terminal", kind: "error", title: "Terminal edit could not be released",
               detail: err instanceof Error ? err.message : String(err)
             });
             studioServerRef?.broadcast({ type: "card", card });
           });
-        }, 1200);
-        reloadDebounce.unref?.();
+        };
+        saveDebounce = setTimeout(save, 3500);
+        saveDebounce.unref();
       });
     } catch {
       // ignore if recursive watch unsupported
     }
 
     const stopAll = async () => {
+      stopped = true;
+      if (saveDebounce) clearTimeout(saveDebounce);
       if (reloadDebounce) {
         clearTimeout(reloadDebounce);
         reloadDebounce = null;

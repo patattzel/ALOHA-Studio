@@ -148,7 +148,8 @@ export class LauncherDaemon {
         fullArgs: [
           `--reuid=${role === "agent" ? this.options.agentUid : 2002}`,
           `--regid=${role === "test" ? 2002 : this.options.agentGid}`,
-          "--clear-groups",
+          // Only agent processes may read Studio project memory. Preview shares the workspace group.
+          role === "agent" ? "--groups=2003" : "--clear-groups",
           "--no-new-privs",
           "--",
           command,

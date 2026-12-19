@@ -103,8 +103,8 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       if (!opts.images) rawLog += chunk.toString("utf8");
     });
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      const s = chunk.toString("utf8");
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (s: string) => {
       if (!opts.images) rawLog += s;
       buffer += s;
       let idx: number;
@@ -120,20 +120,21 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
             cb(msg);
           } else if (msg.method === "session/update" && msg.params && typeof msg.params === "object") {
             const update = (msg.params as { update?: Record<string, unknown> }).update ?? (msg.params as Record<string, unknown>);
-            const kind = String(update.sessionUpdate ?? update.type ?? "message");
-            const text =
-              typeof update.text === "string"
-                ? update.text
-                : update.content && typeof update.content === "object" && typeof (update.content as { text?: string }).text === "string"
-                  ? (update.content as { text: string }).text
-                  : JSON.stringify(update);
-            if (kind.includes("tool")) {
-              opts.onUpdate?.({ kind: "tool", text });
-            } else if (kind.includes("thought")) {
-              opts.onUpdate?.({ kind: "thought", text });
-            } else {
-              if (!opts.images || kind === "agent_message_chunk") assistantText += text;
-              opts.onUpdate?.({ kind: "message", text });
+            // ACP also streams command lists, usage, plans and user messages.
+            // Only explicit assistant text belongs in the review or chat reply.
+            const kind = update.sessionUpdate ?? update.type;
+            const content = update.content as { type?: string; text?: unknown } | undefined;
+            const text = content?.type && content.type !== "text" ? undefined : content?.text ?? update.text;
+            if (kind === "tool_call" || kind === "tool_call_update") {
+              const title = typeof update.title === "string" ? update.title : text;
+              if (typeof title === "string") opts.onUpdate?.({ kind: "tool", text: title });
+            } else if (typeof text === "string") {
+              if (kind === "agent_thought_chunk") {
+                opts.onUpdate?.({ kind: "thought", text });
+              } else if (kind === "agent_message_chunk" || (!opts.images && (kind === "message" || kind === "agent_message"))) {
+                assistantText += text;
+                opts.onUpdate?.({ kind: "message", text });
+              }
             }
           } else if (msg.method === "session/request_permission" && typeof msg.id === "number") {
             const allowed = !opts.images && isAcpPermissionAllowed(msg.params, opts.cwd);

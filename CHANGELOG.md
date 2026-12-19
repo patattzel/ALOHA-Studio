@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0] - 2026-12-19
+
+- See preview changes sooner. Studio groups terminal writes and waits for a pause before checking a version. Publication still requires the full checks.
+- Start a new agy, Gemini, Claude Code, Codex or OpenCode session to pick up the native ALOHA guide. Existing projects keep their instructions. Agents can read project notes with `aloha-context` and run a focused phone and desktop check with `aloha-ui --quick /` or `aloha-ui --flow 1`.
+- Release checks verify disposable SQLite integrity and foreign keys. Automatic standard login checks also verify rejection of an invalid synthetic password.
+- Site health shows the review outcome and version. Read the answer in the Self-Healing Log. CLI command lists and other protocol messages stay out of replies.
+
 ## [0.8.0] - 2026-12-19
 
 - Test a draft next to Publish and open the report beside your terminal. On phones, switch between Terminal, Preview and Tests at the bottom of the workspace.

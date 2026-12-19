@@ -1,0 +1,2 @@
+#!/bin/sh
+exec cat "${ALOHA_CONTEXT_FILE:-/run/aloha/guidance/context.json}"
