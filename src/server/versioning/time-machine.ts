@@ -58,7 +58,7 @@ export interface TimeMachineOptions {
   vendorDir: string;
   luaSdkDir: string;
   maxSnapshots?: number;
-  checkRelease?: (dir: string, tree: string) => Promise<void>;
+  checkRelease?: (dir: string, tree: string, draft?: boolean) => Promise<void>;
   onCheckChange?: () => void;
   onRejected?: (tree: string, reason: string, repairable: boolean) => void;
   onCheckedSave?: (dir: string, sha: string, subject: string) => void;
@@ -352,7 +352,7 @@ export class TimeMachine {
 
   private async checkDraft(tree: string, dir: string) {
     try {
-      await this.options.checkRelease?.(dir, tree);
+      await this.options.checkRelease?.(dir, tree, true);
     } finally {
       // A terminal may write while a VM is running. Never repair or roll back a different draft.
       if (tree !== await this.stageTree()) throw new WorkspaceChanged();

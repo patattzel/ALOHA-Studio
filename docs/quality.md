@@ -10,9 +10,17 @@ Terminal edits are checked after a short pause. When a check fails, Studio can r
 
 Existing sites need no new starter files. A supported account signed in through **AI account** can run edits, repairs and visual reviews without a model API key. Local checks also run without a model. Kernbox remains optional. Existing apps that explicitly require VM tests in `tests/kernbox.sql` or `tests/kernbox.lua` still need their configured VM.
 
+## How Studio groups edits
+
+Studio requests a preview refresh after 180 ms without a write and a successful home page probe. Managed agents get a check at the end of their turn. Interactive terminals have no common turn signal. Studio waits for 3.5 seconds without file changes and two seconds without terminal output. Continuous output can delay a stable draft by up to about 20 seconds. Further writes restart the timer. A long pause can split one task into multiple versions. Use **Hold live version** during larger changes.
+
+New CLI sessions use a marked section in the agent home profiles for Codex, Claude Code, OpenCode and Gemini (shared with agy). Project files and existing custom instructions are preserved. Studio skips linked profile files. The private `aloha-context` helper reads current project memory outside the workspace. Assume connected models can see these notes. After editing owner notes, ask an existing session to refresh its context.
+
+For layout, run `aloha-ui --quick /projects`. For interactions, `aloha-ui --flow 2` selects the second journey. These focused checks use Firefox at 390 and 1366 pixels and can change preview data. Disposable login fixtures are available during release checks only. Keep using synthetic data.
+
 ## What Studio checks
 
-Firefox exercises 320, 375, 390, 430, 768 and 1366 pixel widths. Without a plan, Studio checks visible form inputs, expandable navigation and up to three local navigation destinations. When standard `aloha.auth.mount_routes` is detected with a users table, it seeds a synthetic member and administrator and tries the standard login at 390 px. Test users never enter the live database.
+Firefox exercises 320, 375, 390, 430, 768 and 1366 pixel widths. Without a plan, Studio checks visible form inputs, expandable navigation and up to three local navigation destinations. When standard `aloha.auth.mount_routes` is detected with a users table, it seeds a synthetic member and administrator and checks both rejected and successful standard sign-ins at 390 px. After browser checks Studio verifies SQLite integrity and foreign keys in the disposable database. Test users never enter the live database.
 
 Missing page titles, language, image alternatives or accessible control names produce hints. Slow loads over two seconds and decoded resources above 2 MiB are flagged. Browser errors, failed requests, missing expected content and blocking layout defects fail a check. Timings measure a local browser. They do not predict mobile network speed or certify accessibility.
 

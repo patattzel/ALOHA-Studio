@@ -69,6 +69,7 @@ RUN set -eux; \
       useradd --uid 2001 --gid 2001 --no-create-home --home-dir /app/data/agent-home --shell /bin/bash aloha-agent; \
     fi; \
     usermod -aG aloha-app cloudron || true; \
+    groupadd --gid 2003 aloha-guidance; \
     groupadd --gid 2002 aloha-test; \
     useradd --uid 2002 --gid 2002 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin aloha-test
 
@@ -93,13 +94,14 @@ COPY CloudronManifest.json DESCRIPTION.md POSTINSTALL.md CHANGELOG.md logo.png l
 COPY start.sh /app/code/start.sh
 
 RUN ln -s /app/code/scripts/aloha-ui.mjs /usr/local/bin/aloha-ui \
+    && ln -s /app/code/scripts/aloha-context /usr/local/bin/aloha-context \
     && bash scripts/build-kernbox-runtime.sh \
     && npm run build \
     && npm run cloudron:verify \
     && npm prune --omit=dev \
     && npm cache clean --force \
     && chmod -R a+rX templates lua vendor scripts dist package.json \
-    && chmod 0755 /app/code/start.sh /app/code/scripts/aloha-ui.mjs \
+    && chmod 0755 /app/code/start.sh /app/code/scripts/aloha-context /app/code/scripts/aloha-ui.mjs \
     && mkdir -p /app/data /run/aloha /tmp/node-compile-cache \
     && (rm -rf /run/root.npm/* /root/.npm/* /tmp/node-compile-cache/* 2>/dev/null || true)
 

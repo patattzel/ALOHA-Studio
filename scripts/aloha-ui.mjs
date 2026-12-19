@@ -5,11 +5,23 @@ import { firefox } from "playwright-core";
 
 // No public listener, Studio session or provider credentials in the page.
 const origin = "https://preview.invalid";
-const socketPath = process.argv[2] || "/run/aloha/sockets/preview.sock";
+const args = process.argv.slice(2);
+const socketPath = args[0]?.startsWith("/") ? args.shift() : process.env.ALOHA_PREVIEW_SOCKET || "/run/aloha/sockets/preview.sock";
+const [mode, target] = args;
+const visual = mode === "--review";
+const focused = mode === "--quick" || mode === "--flow";
+if (args.length > (focused ? 2 : 1) || (mode && !visual && !focused)) {
+  throw Error("Usage: aloha-ui [--quick /path | --flow NUMBER]");
+}
 const writable = /\/(?:checks\/test|sockets\/preview)\.sock$/.test(socketPath);
-const manual = existsSync("ui-checks.json");
-const plans = manual ? JSON.parse(readFileSync("ui-checks.json", "utf8")) : [{ path: "/" }];
+const manual = mode !== "--quick" && existsSync("ui-checks.json");
+const plans = manual ? JSON.parse(readFileSync("ui-checks.json", "utf8")) : [{ path: target ?? "/" }];
 if (!Array.isArray(plans) || !plans.length || plans.length > 10) throw Error("Expected 1–10 UI checks");
+if (mode === "--flow") {
+  if (!manual || !/^[1-9]\d*$/.test(target) || !plans[Number(target)-1]) throw Error("Select a saved ui-checks.json journey by number, starting at 1");
+  plans.splice(0, plans.length, plans[Number(target)-1]);
+}
+if (focused && (typeof plans[0].path !== "string" || !/^\/(?![\/\\])/.test(plans[0].path))) throw Error("Expected local path");
 
 async function serve(route) {
   const request = route.request();
@@ -140,9 +152,12 @@ function measureLayout() {
   return { errors: [...errors].slice(0, 8), small: small.slice(0, 4) };
 }
 
-const widths = [320, 375, 390, 430, 768, 1366];
+// Fail early on phone/desktop regressions. Preserve fixture order for saved
+// multi-step plans and the canonical screenshot order for vision providers.
+const widths = focused ? [390, 1366] : visual && !manual
+  ? [320, 1366, 390, 375, 430, 768] : [320, 375, 390, 430, 768, 1366];
 const captures = [];
-const visual = process.argv[3] === "--review";
+
 const pages = [];
 
 const fixtures = width => ({
@@ -178,7 +193,7 @@ const browser = await firefox.launch({
   env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: "/tmp" },
   firefoxUserPrefs: { "media.peerconnection.enabled": false }
 });
-if (!plans.some(p => p.path === "/")) plans.unshift({ path: "/" });
+if (!focused && !plans.some(p => p.path === "/")) plans.unshift({ path: "/" });
 
 let sampler;
 async function capture(page, width) {
@@ -226,7 +241,9 @@ async function audit(width, plan, discover) {
     page.setDefaultTimeout(4000);
     page.on("pageerror", err => failures.add(err.name));
     page.on("requestfailed", req => failures.add("Failed " + req.resourceType()));
+    let denialRequest;
     page.on("response", res => {
+      if (res.status() === 401 && res.request() === denialRequest) return;
       if (res.status() >= 400) failures.add(res.status() + " " + res.request().resourceType());
     });
     const start = Date.now();
@@ -285,7 +302,7 @@ async function audit(width, plan, discover) {
 
     // The only automatic submission uses a disposable standard login.
     // These contexts have no Studio cookies or live services.
-    if (!manual && writable) {
+    if (!focused && !manual && writable) {
       const fields = page.locator('form input:is(:not([type]),[type=text],[type=search],[type=email]):visible:enabled:not([readonly]),form textarea:visible:enabled:not([readonly])');
       const n = Math.min(3, await fields.count());
       for (let i = 0; i < n; i++) {
@@ -307,6 +324,17 @@ async function audit(width, plan, discover) {
     }
     if (!manual && members && plan.path === "/login" && width === 390 &&
         await page.locator('form[action="/login"] #login-email').count()) {
+      // Exercise the SDK rejection path using only the seeded disposable user.
+      page.once("request", req => { denialRequest = req; });
+      const denied = await page.evaluate(async email => {
+        const form = document.querySelector('form[action="/login"]');
+        const body = new URLSearchParams(new FormData(form));
+        body.set("email", email);
+        body.set("password", "invalid-test-value");
+        return (await fetch("/login", { method: "POST", body, redirect: "manual" })).status;
+      }, fixtures(width).member);
+      if (denied !== 401) throw Error("Expected the SDK to reject an invalid login");
+      console.log("PASS invalid login rejected");
       await page.fill("#login-email", fixtures(width).member);
       await page.fill("#login-password", fixtures(width).password);
       await click('form[action="/login"] button[type="submit"]');
@@ -336,16 +364,27 @@ try {
   for (const width of widths) {
     const queue = [...plans];
     for (const plan of queue) {
-      const links = await audit(width, plan, !manual && plan.path === "/");
+      const links = await audit(width, plan, !focused && !manual && plan.path === "/");
       if (!manual && members && width === 390 && plan.path === "/" && !links.includes("/login")) links.push("/login");
       for (const path of links) queue.push({ path });
     }
   }
 
+  // Check only the disposable database. Never open a user-selected preview DB.
+  if (visual && socketPath.endsWith("/checks/test.sock") && existsSync("../scratch/test.db")) {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync("../scratch/test.db", {readOnly: true});
+    try {
+      db.exec("PRAGMA trusted_schema=OFF");
+      if (db.prepare("PRAGMA quick_check(1)").get()?.quick_check !== "ok" ||
+          db.prepare("PRAGMA foreign_key_check").get()) throw Error("SQLite integrity or foreign key check failed");
+      console.log("PASS SQLite integrity and foreign keys");
+    } finally { db.close(); }
+  }
 } catch (err) {
   console.error(err.message);
   process.exitCode = 1;
 } finally {
-  if (visual) console.log("ALOHA_EVIDENCE=" + JSON.stringify({ images: captures, pages }));
+  if (visual) console.log("ALOHA_EVIDENCE=" + JSON.stringify({ images: captures.sort((a,b) => a.width-b.width), pages }));
   await browser.close();
 }

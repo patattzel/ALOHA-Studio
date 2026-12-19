@@ -35,6 +35,12 @@ Studio tests managed AI edits before saving. After a pause in terminal edits it 
 
 Choose **Fix with AI** on a failing draft to request a repair and a fresh check. Under **Site & Access**, you can opt in to automatic repairs of terminal edits with a connected AI account. This setting is separate from runtime self-healing. Automatic checks continue when automatic terminal repairs are off. Provider usage limits and screenshot sharing still apply.
 
+## Faster edits in the terminal
+
+Start a fresh agy, Gemini, Claude Code, Codex or OpenCode session after updating. Studio installs the guide in the CLI profiles and keeps your app’s own rules in place. Run `aloha-context` to see owner notes, project observations, relevant files and tools. The CLI can send these notes to its provider, so leave private data and credentials out.
+
+For layout work, try `aloha-ui --quick /` or replace `/` with another local page. Use `aloha-ui --flow 1` to exercise the first journey in `ui-checks.json`. Both run on the preview at 390 and 1366 pixels. The complete release checks still run before publication.
+
 ## Quality reports, project memory and MCP
 
 Choose **View report** in the workspace or tap **Tests** on your phone. The report compares the candidate with a replay of the live code using disposable data. **Site & Access → Project memory & limits** stores owner instructions separately from automatic observations. Studio includes this context in managed AI runs across model changes. Choose **Connect an MCP client** for optional token-based access.

@@ -2377,30 +2377,14 @@ const STARTER_SKILL_TEMPLATES: Array<{ slug: string; title: string; content: str
     title: "Zero-500 Verification Guard",
     content: `---
 name: aloha-zero-500-guard
-description: Mandatory post-edit Lua syntax, etlua template compile, and live OpenResty HTTP 200 smoke test to prevent 500 errors.
+description: Verify a grouped change in the isolated ALOHA preview.
 ---
 
-# Zero-500 Verification Guard (NEVER skip)
+# Check the affected feature
 
-Before reporting a task as done, run these checks in the shell and fix any failure.
+Preview copy and color changes directly. For layout, run \`aloha-ui --quick /\` with the affected page path. For behavior, run \`aloha-ui --flow 1\` to check the first saved journey. Use synthetic data. Preserve existing tests, error handling and CSRF protections.
 
-1. **Lua syntax check** on every edited \`.lua\` file:
-   \`\`\`bash
-   luajit -bl app.lua /dev/null
-   \`\`\`
-2. **Template compile check** on all \`.etlua\` views:
-   \`\`\`bash
-   for f in $(find views -name '*.etlua'); do
-     luajit -e "assert(require('etlua').compile(assert(io.open('$f'):read('*a'))))" || exit 1
-   done
-   \`\`\`
-3. **Live OpenResty preview smoke test**:
-   \`\`\`bash
-   curl -sS --unix-socket /run/aloha/sockets/preview.sock -o /dev/null -w "%{http_code}\\n" http://localhost/
-   \`\`\`
-   - If the HTTP status is 500 (or not 200/302), inspect \`tail -n 40 /run/aloha/nginx-preview/logs/error.log\`, fix the root cause, and re-run until it returns 200/302.
-   - NEVER remove \`aloha.errors.install(app)\` or overwrite \`config.lua\` unless explicitly asked.
-4. Save a user journey in \`ui-checks.json\` and run \`aloha-ui\` from the app directory. Use synthetic data. Studio runs the plan against fresh SQLite before release. When enabled, Kernbox runs SQL checks from \`tests/kernbox.sql\` and LuaJIT assertions from \`tests/kernbox.lua\`. Keep tests intact during repairs.
+Studio runs syntax, safety, six-width UI and configured Kernbox checks on the completed draft. Read the report and fix failures. Avoid repeating full checks after individual writes.
 `
   },
   {
@@ -2493,7 +2477,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
         <div class="drawer-head">
           <div>
             <h2 class="card-title">Skills &amp; AGENTS.md</h2>
-            <p class="card-desc">Reusable instructions picked up automatically by <code class="mono">agy</code>, <code class="mono">claude</code>, <code class="mono">codex</code>, and <code class="mono">opencode</code>.</p>
+            <p class="card-desc">New agy, Gemini, Claude Code, Codex and OpenCode sessions get the Studio guide. Keep app-specific rules here. Use <code class="mono">aloha-context</code> to see the project notes and tools.</p>
           </div>
           <button id="btn-close-side-drawer" type="button" class="btn btn-ghost btn-icon" aria-label="Close Skills drawer">
             ${icon("x", 16)}
@@ -4204,7 +4188,7 @@ function renderShareAiTab(main: HTMLElement): void {
 
           <section class="field">
             <strong>Automatic draft checks</strong>
-            <p>Studio checks AI edits and terminal changes automatically. Open Tests in the workspace to review results.</p>
+            <p>The preview refreshes as you edit. Studio groups terminal changes after a pause and checks managed AI edits at the end of each turn. Open Tests for the results.</p>
             <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "No Kernbox required."}</p>
             <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
             ${config.liveHeld || config.publishMode === "safe" ? "Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>

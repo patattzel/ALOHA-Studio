@@ -61,9 +61,14 @@ if [ ! -f "${DATA_DIR}/app/data/app.db" ]; then
   chmod 0660 "${DATA_DIR}/app/data/app.db"*
 fi
 
+# Install native CLI guidance without writing to agent-controlled paths as root.
+HOME="${DATA_DIR}/agent-home" setpriv --reuid="${AGENT_UID}" --regid="${AGENT_GID}" --clear-groups --no-new-privs \
+  -- node --input-type=module -e 'import {installGuides} from "/app/code/dist/server/agents/workspace-guide.js"; installGuides(process.env.HOME)'
+
 # Ephemeral /run & /tmp directories for --read-only rootfs compatibility
 install -d -m 0755 -o root -g root "${RUN_DIR}"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${RUN_DIR}/bridge"
+install -d -m 2750 -o "${CLOUDRON_UID}" -g aloha-guidance "${RUN_DIR}/guidance"
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/live-sockets" "${RUN_DIR}/nginx-live" "${RUN_DIR}/nginx-next"
 install -d -m 2770 -o "${CLOUDRON_UID}" -g "${AGENT_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview"
 install -d -m 2770 -o "${CLOUDRON_UID}" -g aloha-test "${RUN_DIR}/checks" "${RUN_DIR}/nginx-test"
@@ -109,7 +114,7 @@ done
 HOME="${DATA_DIR}/studio" setpriv \
   --reuid="${CLOUDRON_UID}" \
   --regid="${CLOUDRON_GID}" \
-  --groups="${APP_GID},${AGENT_GID},2002" \
+  --groups="${APP_GID},${AGENT_GID},2002,2003" \
   --no-new-privs \
   -- node --no-warnings=ExperimentalWarning /app/code/dist/server/index.js &
 STUDIO_PID=$!

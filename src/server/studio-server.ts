@@ -55,6 +55,7 @@ function sanitizeRelativePath(raw: unknown): string {
 }
 
 export interface StudioServerOptions {
+  refreshContext: () => void;
   quality: import("./quality.js").Quality;
   host?: string;
   port?: number;
@@ -146,6 +147,7 @@ interface PersistentTerminalSession {
 }
 
 export class StudioServer {
+  lastTerminalOutput = 0;
   private readonly app = express();
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -725,6 +727,7 @@ export class StudioServer {
       try {
         if (this.options.orchestrator.isBusy()) throw Error("Wait for the current check or edit to finish.");
         quality.save(req.body);
+        this.options.refreshContext();
         res.json(quality.state());
       } catch(e) { res.status(400).json({error:e instanceof Error ? e.message : "Invalid settings"}); }
     });
@@ -1890,6 +1893,7 @@ export class StudioServer {
                     },
                     {
                       onData: (chunk) => {
+                        this.lastTerminalOutput = Date.now();
                         session.scrollback = (session.scrollback + chunk).slice(-65_536);
                         const foundUrl = extractOAuthUrl(session.scrollback.slice(-4096));
                         if (foundUrl && foundUrl !== session.lastUrl) {
