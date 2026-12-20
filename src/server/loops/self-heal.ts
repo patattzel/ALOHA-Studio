@@ -27,7 +27,7 @@ export class SelfHealService {
   private lastHealAt: string | null = null;
   private lastReviewSummary: string | null = null;
   private healingInFlight = false;
-  private reviewsInFlight = 0;
+  private reviews = new Set<{ sha: string; label: string; detail: string; since: number }>();
   private lastAttemptAt = 0;
 
   constructor(
@@ -94,11 +94,13 @@ export class SelfHealService {
       };
     }
 
-    if (this.reviewsInFlight > 0) {
+    const review = this.reviews.values().next().value;
+    if (review) {
       return {
         state: "reviewing",
-        label: "Checking security…",
-        detail: "Running automatic post-save checks.",
+        label: review.label,
+        detail: review.sha + " · " + review.detail,
+        phaseStartedAt: review.since,
         openErrorsCount: open.length,
         lastHealAt: this.lastHealAt,
         lastReviewSummary: this.lastReviewSummary,
@@ -380,7 +382,12 @@ export class SelfHealService {
     if (!agentConfig.autoReviewEnabled ||
         !["user-prompt", "manual-edit", "self-heal", "terminal"].includes(checkpoint.trigger)) return;
 
-    this.reviewsInFlight++;
+    const review = { sha: checkpoint.shortSha, label: "Checking code…", detail: "Running static checks", since: Date.now() };
+    this.reviews.add(review);
+    const reviewPhase = async (label: string, detail: string) => {
+      Object.assign(review, { label, detail, since: Date.now() });
+      await this.broadcastHealth();
+    };
     const { timeMachine, orchestrator } = this.deps;
     const report = (title: string, detail: string, failed = false) => {
       this.lastReviewSummary = `${title} · ${checkpoint.shortSha}`;
@@ -407,8 +414,9 @@ export class SelfHealService {
       if (Buffer.byteLength(diff) > 48_000) {
         return report("AI review skipped", "Diff exceeds 48 kB. Review this change manually.", true);
       }
+      if (orchestrator.isBusy()) await reviewPhase("Review queued", "Waiting for the current task to finish");
       const result = await orchestrator.enqueueRun({
-        trigger: "auto-review",
+        trigger: "auto-review", reviewPhase,
         expectedSha: checkpoint.sha,
         modelOverride: agentConfig.guardModel || agentConfig.builderModel,
         subjectHint: `Fix issues in ${checkpoint.shortSha}`,
@@ -425,7 +433,7 @@ export class SelfHealService {
     } catch (err) {
       report("Review interrupted", err instanceof Error ? err.message : String(err), true);
     } finally {
-      this.reviewsInFlight--;
+      this.reviews.delete(review);
       await this.broadcastHealth();
     }
   }

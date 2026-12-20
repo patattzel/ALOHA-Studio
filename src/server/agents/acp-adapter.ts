@@ -71,7 +71,8 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     });
 
     child.stdin.on("error", () => child.kill("SIGKILL"));
-    let reviewCompleted = false;
+    let turnComplete = false;
+    let shutdown: NodeJS.Timeout | undefined;
     let nextId = 1;
     let buffer = "";
     let rawLog = "";
@@ -94,8 +95,8 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     const timer = setTimeout(() => {
       if (!closed) {
         closed = true;
-        child.kill("SIGTERM");
-        resolvePromise({ exitCode: 124, assistantText: assistantText || "ACP session timed out", rawLog });
+        child.kill("SIGKILL");
+        resolvePromise({ exitCode: 124, assistantText: "ACP session timed out", rawLog });
       }
     }, opts.timeoutMs ?? 120_000);
 
@@ -105,6 +106,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (s: string) => {
+      if (closed || shutdown) return;
       if (!opts.images) rawLog += s;
       buffer += s;
       let idx: number;
@@ -136,14 +138,18 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
                 opts.onUpdate?.({ kind: "message", text });
               }
             }
-          } else if (msg.method === "session/request_permission" && typeof msg.id === "number") {
-            const allowed = !opts.images && isAcpPermissionAllowed(msg.params, opts.cwd);
+          } else if (msg.method === "session/request_permission" && (typeof msg.id === "number" || typeof msg.id === "string")) {
+            // An unanswered permission RPC blocks the whole turn. Preserve the
+            // server's request ID and only select an offered single-use option.
+            const options = (msg.params as { options?: unknown })?.options;
+            const once = Array.isArray(options) ? options.find(o => o?.kind === "allow_once") : undefined;
+            const allowed = !opts.images && typeof once?.optionId === "string" && isAcpPermissionAllowed(msg.params, opts.cwd);
             child.stdin.write(
               JSON.stringify({
                 jsonrpc: "2.0",
                 id: msg.id,
                 result: allowed
-                  ? { outcome: { outcome: "selected", optionId: "allow_once" } }
+                  ? { outcome: { outcome: "selected", optionId: once.optionId } }
                   : { outcome: { outcome: "cancelled" } }
               }) + "\n"
             );
@@ -156,14 +162,16 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(shutdown);
       if (!closed) {
         closed = true;
-        resolvePromise({ exitCode: opts.images && !reviewCompleted ? 1 : (code ?? 1), assistantText, rawLog });
+        resolvePromise({ exitCode: turnComplete ? (code ?? 1) : 1, assistantText, rawLog });
       }
     });
 
     child.on("error", (err) => {
       clearTimeout(timer);
+      clearTimeout(shutdown);
       if (!closed) {
         closed = true;
         resolvePromise({ exitCode: 127, assistantText: err.message, rawLog });
@@ -177,21 +185,33 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
           clientInfo: { name: "aloha-studio", version: STUDIO_VERSION },
           capabilities: {}
         });
+        if (init.error) throw Error("ACP initialization failed");
         if (opts.images && !(init.result as { agentCapabilities?: { promptCapabilities?: { image?: boolean } } })?.agentCapabilities?.promptCapabilities?.image) {
           throw Error("ACP server does not support image review");
         }
         const newRes = await sendRpc("session/new", { cwd: opts.cwd, mcpServers: [] });
         const resultObj = (newRes.result as { sessionId?: string } | undefined) ?? {};
-        if (resultObj.sessionId) sessionId = resultObj.sessionId;
+        if (!resultObj.sessionId || newRes.error) throw Error("ACP session failed");
+        sessionId = resultObj.sessionId;
         const response = await sendRpc("session/prompt", {
           sessionId,
           prompt: [{ type: "text", text: opts.prompt }, ...(opts.images ?? []).map(data => ({ type: "image", mimeType: "image/jpeg", data }))]
         });
-        reviewCompleted = (response.result as { stopReason?: string } | undefined)?.stopReason === "end_turn";
-        child.stdin.end();
+        turnComplete = !response.error && (response.result as { stopReason?: string } | undefined)?.stopReason === "end_turn";
       } catch {
-        child.kill("SIGTERM");
+        turnComplete = false;
       }
+      if (closed) return;
+      clearTimeout(timer);
+      // A persistent ACP server can stay alive after returning the final
+      // session/prompt result. Give it a short grace period to close on EOF.
+      shutdown = setTimeout(() => {
+        if (closed) return;
+        closed = true;
+        child.kill("SIGKILL");
+        resolvePromise({ exitCode: turnComplete ? (child.exitCode ?? 0) : 1, assistantText, rawLog });
+      }, 500);
+      child.stdin.end();
     })();
   });
 }

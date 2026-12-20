@@ -131,6 +131,7 @@ export interface CheckpointSummary {
 }
 
 export interface HealthStatus {
+  phaseStartedAt?: number;
   state: HealthState;
   label: string;
   detail: string;
