@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0] - 2026-12-20
+
+- Start a fresh CLI session to use the shared agent notebook. Inspect or remove notes in Project memory & limits. Your instructions stay separate and take priority.
+- See what changed and why in History. Earlier terminal saves show file changes even when the original reason is unavailable.
+- Local agents can inspect errors, acknowledge individual occurrences with verification notes and test drafts with disposable data. Use `aloha-agent` in Studio or configure the optional local MCP server. No extra API key is required.
+- Review possible unused SQLite tables and broken references in Data & Mail. Removing a table requires an authorized Studio user to confirm its name. Studio rechecks the data and takes a database snapshot first.
+
 ## [0.9.0] - 2026-12-19
 
 - See preview changes sooner. Studio groups terminal writes and waits for a pause before checking a version. Publication still requires the full checks.
