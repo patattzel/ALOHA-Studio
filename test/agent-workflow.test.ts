@@ -24,6 +24,7 @@ test("Native CLI profiles preserve personal rules and linked files across update
       assert.equal(body.match(/aloha-context/g)?.length, 1);
       assert.match(body, /aloha-ui --quick/);
       assert.match(body, /aloha-ui --flow/);
+      for (const tool of ["status","note","ack","remember","data"]) assert.ok(body.includes("aloha-agent " + tool));
     }
     assert.ok(readFileSync(custom, "utf8").endsWith("# Owner rules\nKeep the header."));
     rmSync(custom);

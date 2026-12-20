@@ -1,3 +1,5 @@
+import { DataReview } from "./data-review.js";
+import { serveAgent } from "./agents/local-tools.js";
 import { installGuides, projectContext, writeContext } from "./agents/workspace-guide.js";
 import { Quality, planFor } from "./quality.js";
 import type { Report, Evidence } from "../shared/quality.js";
@@ -21,7 +23,7 @@ import { OpenRestyManager, type OpenRestyInstanceConfig } from "./runtime/openre
 import { LlmProxyServer, type LlmProxyUpstreamUrls } from "./security/llm-proxy.js";
 import { StudioAuth } from "./security/studio-auth.js";
 import { SecretVault } from "./security/vault.js";
-import { StudioServer } from "./studio-server.js";
+import { StudioServer, type StudioServerOptions } from "./studio-server.js";
 import { TimeMachine, WorkspaceChanged } from "./versioning/time-machine.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -297,13 +299,28 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     try { writeContext(join(runDir, "guidance"), projectContext(quality, appRepoDir, kernbox.enabled)); }
     catch { console.warn("Could not refresh CLI project memory"); }
   };
+  let dataReview: DataReview;
+  function reviewData() {
+    try {
+      const flagged = dataReview.review().filter(t => t.candidate || t.brokenLinks);
+      eventsDb.setSetting("data.review", {at:new Date().toISOString(),flagged});
+    } catch {
+      try { eventsDb.setSetting("data.review",{unavailable:true}); }
+      catch { console.warn("Could not record data review"); }
+    }
+  }
   const remember = (root:string, sha:string, subject:string) => {
+    reviewData();
     try { quality.remember(root,sha,subject); refreshContext(); }
     catch { console.warn("Project observations unavailable. Existing owner notes preserved."); }
   };
   const timeMachine = new TimeMachine({
     // Boot restores a previously accepted version even during a test infrastructure outage.
     checkRelease: async (root,tree,draft) => { if (active) await checkRelease(root,tree,draft); },
+    notes: {
+      read: key => eventsDb.getSetting("history." + key),
+      write: (key, note) => eventsDb.setSetting("history." + key, note)
+    },
     onCheckedSave: remember,
     onCheckChange: () => studioServerRef?.broadcast({ type: "checks_changed" }),
     onRejected: (tree, reason, repairable) => quality.finish(quality.begin(tree), false, reason, repairable),
@@ -331,6 +348,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         }
         const boot = !active;
         active = candidate;
+        if (!boot) reviewData();
         // An optional report must never turn a completed switch into a stop.
         try {
           if (boot) {
@@ -355,6 +373,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     luaSdkDir: join(REPO_ROOT, "lua")
   });
 
+  dataReview = new DataReview(timeMachine, () => active?.appRoot);
+  const agentSocket = join(runDir, "guidance", "studio.sock");
   const runtimeBackend: RuntimeBackend = existsSync(launcherSocketPath)
     ? new SocketLauncherBackend(launcherSocketPath)
     : new LocalDirectRuntimeBackend(join(dataDir, "agent-home"));
@@ -363,6 +383,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     const bin = join(toolsDir, "bin");
     mkdirSync(bin, { recursive: true });
     for (const [name, script, key, file] of [
+      ["aloha-agent", "aloha-agent.mjs", "ALOHA_AGENT_SOCKET", agentSocket],
       ["aloha-ui", "aloha-ui.mjs", "ALOHA_PREVIEW_SOCKET", previewSocketPath],
       ["aloha-context", "aloha-context", "ALOHA_CONTEXT_FILE", join(runDir, "guidance", "context.json")]
     ]) {
@@ -536,7 +557,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     return false;
   };
 
+  let stopAgent: (() => Promise<void>) | undefined;
   const stopPartial = async () => {
+    await stopAgent?.();
     if (startedMailPolling) mailService.stopImapPolling();
     if (studioServer) await studioServer.stop().catch(() => undefined);
     if (appRouter) await appRouter.stop().catch(() => undefined);
@@ -660,8 +683,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       .map((s) => s.trim())
       .filter(Boolean);
 
-    studioServer = new StudioServer({
-      quality, refreshContext,
+    reviewData();
+    const studioOptions: StudioServerOptions = {
+      quality, refreshContext, dataReview, reviewData,
+      onAgentEvent: event => studioServerRef?.broadcast(event),
       host,
       port: requestedStudioPort,
       previewMail: preview.mail,
@@ -693,8 +718,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         preview: await checkPreviewHealth().catch(()=>false),
         live: await probeUnixHealth(active!.socketPath)
       })
-    });
+    };
+    studioServer = new StudioServer(studioOptions);
     studioServerRef = studioServer;
+    stopAgent = await serveAgent(agentSocket,studioOptions);
     const studioStarted = await studioServer.start();
 
     if (!env.CLOUDRON_APP_ORIGIN) {

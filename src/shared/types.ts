@@ -113,6 +113,9 @@ export interface ChatMessageRecord {
 }
 
 export interface CheckpointSummary {
+  reason?: string;
+  files?: string[];
+  fileCount?: number;
   sha: string;
   shortSha: string;
   subject: string;
@@ -147,7 +150,7 @@ export interface ErrorEventRecord {
   errorClass: string;
   message: string;
   attemptCount: number;
-  circuitState: "open" | "healing" | "healed" | "tripped";
+  circuitState: "open" | "healing" | "healed" | "tripped" | "acknowledged";
   lastSeenAt: string;
 }
 
@@ -236,6 +239,7 @@ export interface StudioBootstrapPayload {
   };
   config: SiteConfig;
   health: HealthStatus;
+  errorEvents?: ErrorEventRecord[];
   budget: BudgetSummary;
   theme: ThemeTokens;
   messages: ChatMessageRecord[];

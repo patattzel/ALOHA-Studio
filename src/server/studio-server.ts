@@ -56,6 +56,9 @@ function sanitizeRelativePath(raw: unknown): string {
 
 export interface StudioServerOptions {
   refreshContext: () => void;
+  dataReview: import("./data-review.js").DataReview;
+  reviewData: () => void;
+  onAgentEvent: (event: Record<string,unknown>) => void;
   quality: import("./quality.js").Quality;
   host?: string;
   port?: number;
@@ -301,6 +304,7 @@ export class StudioServer {
       theme,
       messages,
       cards,
+      errorEvents:this.options.eventsDb.listErrorEvents(100,true),
       checkpoints,
       secrets,
       cliTools,
@@ -723,6 +727,13 @@ export class StudioServer {
       });
     });
     this.app.get("/api/quality/report", (_req,res) => { res.json(quality.latest()); });
+    this.app.delete("/api/quality/notebook/:key", (req,res) => {
+      try {
+        const notebook = quality.editNote(req.params.key, null, req.body?.revision);
+        this.options.refreshContext();
+        res.json({notebook});
+      } catch { res.status(409).json({error:"Note changed. Refresh project memory."}); }
+    });
     this.app.post("/api/quality", (req,res) => {
       try {
         if (this.options.orchestrator.isBusy()) throw Error("Wait for the current check or edit to finish.");
@@ -840,6 +851,24 @@ export class StudioServer {
     });
 
     // 5. Data & Users Inspector
+    this.app.get("/api/data/review", (_req,res) => {
+      try { res.json(this.options.dataReview.review()); }
+      catch { res.status(409).json({error:"Review unavailable. Check the workspace and SQLite schema."}); }
+    });
+    this.app.post("/api/data/cleanup",async (req,res) => {
+      const {name,revision,confirm} = req.body ?? {};
+      try {
+        if (typeof name !== "string") throw Error("Choose a table");
+        if (revision === undefined) return res.json(this.options.dataReview.preview(name));
+        const result = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.dataReview.remove(name,revision,confirm));
+        this.options.reviewData();
+        const card = this.options.eventsDb.addActivityCard({runId:"cleanup",kind:"status",title:"Owner removed table " + name,
+          detail:result.rows + " rows · " + result.snapshot});
+        this.broadcast({type:"card",card});
+        res.json(result);
+      } catch (err) { res.status(409).json({error:err instanceof Error ? err.message : "Review the data again."}); }
+    });
     this.app.get("/api/data/tables", (_req, res) => {
       try {
         const tables = this.options.dataInspector.listTables();

@@ -1,7 +1,8 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { brief } from "./agents/history.js";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { topics, type Evidence, type Notes, type Preferences, type Report } from "../shared/quality.js";
+import { type AgentNote, topics, type Evidence, type Notes, type Preferences, type Report } from "../shared/quality.js";
 import type { EventsDb } from "./db/events-db.js";
 import { CheckFailure } from "./runtime/kernbox.js";
 
@@ -101,8 +102,28 @@ export class Quality {
     if (limit && u.count >= limit) throw Error("Studio AI run limit reached for today (UTC).");
     this.db.setSetting("quality.calls", { day: u.day, count: u.count + 1 });
   }
+  notebook() {
+    return this.db.getSetting<AgentNote[]>("quality.notebook") ?? [];
+  }
+  editNote(key: string, text: string | null, revision?: string) {
+    if (!/^[a-z][a-z0-9_-]{0,39}$/.test(key)) throw Error("Use a short lowercase note key");
+    const notes = this.notebook();
+    const prior = notes.find(n => n.key === key);
+    if (prior?.revision !== revision || (!prior && text === null)) throw Error("Note changed. Read project memory again.");
+    const next = notes.filter(n => n.key !== key);
+    if (text !== null) {
+      if (next.length >= 20) throw Error("Update or retire a note before adding another.");
+      if (!text.trim() || text.length > 480 || brief(text,480).includes("[redacted]") || brief(text,480).includes("[email]"))
+        throw Error("Keep notes under 480 characters without credentials or personal data");
+      next.unshift({key, text:brief(text,480), updated:new Date().toISOString(), revision:randomUUID(),
+        version:this.state().facts.PROJECT.match(/· ([0-9a-f]{7})$/)?.[1] ?? null});
+    }
+    this.db.setSetting("quality.notebook",next);
+    return next;
+  }
   state() {
     return {
+      notebook: this.notebook(),
       preferences: this.preferences(),
       facts: this.db.getSetting<Notes>("quality.facts") ?? blank(),
       mcp: Boolean(this.db.getSetting("quality.bearer")),

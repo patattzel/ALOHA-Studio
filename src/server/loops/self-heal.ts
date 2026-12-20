@@ -55,7 +55,7 @@ export class SelfHealService {
 
   async getHealthStatus(): Promise<HealthStatus> {
     const config = this.deps.getSiteConfig();
-    const events = this.deps.eventsDb.listErrorEvents(50);
+    const events = this.deps.eventsDb.listErrorEvents(-1, true);
     const tripped = events.filter((e) => e.circuitState === "tripped").map((e) => e.fingerprint);
     const open = events.filter((e) => e.circuitState === "open" || e.circuitState === "healing");
 
@@ -123,6 +123,17 @@ export class SelfHealService {
     const health = await this.getHealthStatus();
     this.deps.broadcast({ type: "health", health });
     return health;
+  }
+
+  async acknowledge(fingerprint: string, lastSeen: string, evidence: string) {
+    if (this.healingInFlight) throw Error("Wait for the current repair.");
+    const db = this.deps.eventsDb;
+    const event = db.listErrorEvents(-1, true).find(e => e.fingerprint === fingerprint);
+    if (!event) throw Error("No such open error.");
+    const card = db.acknowledgeError(fingerprint, lastSeen, evidence);
+    this.deps.broadcast({type:"error_event",event:{...event,circuitState:"acknowledged"}});
+    this.deps.broadcast({type:"card",card});
+    return this.broadcastHealth();
   }
 
   async resolveAllErrors(): Promise<HealthStatus> {

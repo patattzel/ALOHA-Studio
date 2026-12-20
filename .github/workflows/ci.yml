@@ -103,6 +103,8 @@ jobs:
             for profile in .codex/AGENTS.md .gemini/GEMINI.md .config/opencode/AGENTS.md .claude/CLAUDE.md; do
               grep -q aloha-context "/app/data/agent-home/$profile"
             done
+            setpriv --reuid=2001 --regid=2001 --groups=2003 aloha-agent status | grep -q "issues"
+            setpriv --reuid=2002 --regid=2001 --clear-groups test ! -w /run/aloha/guidance/studio.sock
             setpriv --reuid=2001 --regid=2001 --groups=2003 aloha-context | grep -q "app.lua"
             setpriv --reuid=2002 --regid=2001 --clear-groups test ! -r /run/aloha/guidance/context.json
             setpriv --reuid=2000 --regid=2000 --clear-groups test ! -r /run/aloha/guidance/context.json

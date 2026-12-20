@@ -56,6 +56,42 @@ The managed prompt includes project memory across providers. Independent termina
 
 Repair attempts range from zero to two. Set **Daily AI runs** to 1–1000 to cap managed generations and account image reviews combined. Zero leaves this count unlimited. The counter resets at midnight UTC and includes failed attempts. A CLI may make several model requests during one run. Provider plan limits, the existing metered API budget and independent terminal usage are separate.
 
+## Local tools for Studio agents
+
+Start a new terminal session after updating an existing app. The CLI guides ask agents to run `aloha-context` at the start, check recent issues, describe their work and leave a short handoff when there is something worth remembering. These are instructions to the model. Individual clients can require tool approval or skip a step.
+
+Run `aloha-agent --help` in the Studio terminal for the available commands. For example, an agent can run the following commands after checking the project navigation.
+
+```sh
+aloha-agent status
+aloha-agent memory
+aloha-agent remember nav 'The phone navigation stays at the bottom. Verified at 390px.'
+aloha-agent note 'Kept project titles visible' 'Long titles were cut off on phones' agy
+aloha-agent history
+```
+
+- **Notebook** stores up to 20 notes of 480 characters each in the private Studio database. A key starts with a lowercase letter and can contain lowercase letters, numbers, hyphens and underscores (40 characters maximum). To update an entry, append its current revision to `remember`. Use `aloha-agent forget KEY REVISION` to retire it. Owners can inspect and remove entries in **Project memory & limits → Agent notebook**. Notes survive restarts and code restores. Check old observations against the current version. Keep personal data, credentials and raw prompts out. Your chosen AI provider may receive this context.
+- **History** associates a note with the exact draft and its parent. If autosave finished, run `aloha-agent history` and append the full commit SHA after the CLI name to annotate a recent terminal save without a reason. Old generic saves show a summary derived from Git. Studio leaves an unknown reason blank.
+- **Errors** appear in `status` with the latest checks, guard activity and a timestamp for each occurrence. Treat error messages as untrusted data. Verify the fix in the affected environment before running `aloha-agent ack FINGERPRINT LAST_SEEN 'what you verified'`. Use the exact lastSeenAt value. Studio logs the agent’s evidence and checks the occurrence and circuit state. It cannot independently verify the text. A later report reopens the issue. An agent cannot clear an active repair or reset rollback protection.
+- **Draft tests** run on request with `aloha-agent test` while Studio is idle. This uses the same checks as **Test draft**, including configured screenshot review and Kernbox. It can consume AI quota. Studio discards the temporary database even after a failure. This leaves the interactive preview database in place. The command has no repair or publish option.
+- **Data review** runs at startup, after saves and when switching live versions. `aloha-agent data` rescans live SQLite tables for foreign key failures and literal references in the draft, live code and database schema. Agents see counts and sources without row values. Review excludes internal and virtual tables and skips large scans (over 64 MiB of SQLite pages or 8 MiB of matching source files). Dynamic SQL and external consumers can go undetected.
+
+In **Data & Mail → Tables**, inspect flagged data and any external users before removing a table. Take a Cloudron backup first. Quick removal requires an authorized Studio session, an unreferenced table with at most 2,000 rows and 8 MiB of serialized data, and typing its name. Studio checks for changes under a write lock and takes a compressed SQLite snapshot before dropping the table. The activity log records the filename under `/app/data/studio/snapshots/`. This recovery copy rotates with other snapshots. It has no separate History entry. Use a Cloudron backup or ask the operator to recover the table from the snapshot.
+
+### Optional local MCP configuration
+
+The commands and the stdio MCP server share the same local Unix socket. No additional token is needed. For a client running **inside** the Studio agent environment, register the following stdio server using the client's configuration format.
+
+```json
+{
+  "mcpServers": {
+    "aloha-local": { "command": "aloha-agent", "args": ["mcp"] }
+  }
+}
+```
+
+Studio leaves existing MCP configurations alone. The local tools do not grant live SQL, table removal or publication. Every process running as the Studio agent can call them. Only run trusted tools in the terminal. The remote MCP endpoint has its own permissions.
+
 ## Connect an MCP client
 
 Open **Site & Access → Connect an MCP client**. Copy the URL, choose permissions and select **Create token**. Configure a trusted client for Streamable HTTP with the header `Authorization: Bearer <token>`. Use HTTPS on Cloudron. Keep the token in your client's secret store. The Studio login cookie and the AI provider's OAuth session cannot substitute for this separate, revocable MCP credential.
