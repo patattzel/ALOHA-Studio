@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAlohaPlatform } from "../src/server/index.js";
@@ -73,5 +73,92 @@ test("Site health shows the review outcome while the log retains the actual answ
   } finally {
     await platform.stop();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("A finished ACP turn releases Studio even when the server ignores EOF", async () => {
+  const persistent = agent + "\nsetInterval(() => {}, 1000);";
+  const opts = {command:process.execPath, cwd:process.cwd(), env:{}, prompt:"review", timeoutMs:4000};
+  const started = Date.now();
+  const result = await runAcpSession({...opts,args:["-e",persistent]});
+  assert.equal(result.exitCode,0);
+  assert.equal(result.assistantText,"No issues.");
+  assert.ok(Date.now() - started < opts.timeoutMs);
+  const cancelled = await runAcpSession({...opts,args:["-e",agent.replace("end_turn","cancelled")]});
+  assert.notEqual(cancelled.exitCode,0);
+  const incomplete = await runAcpSession({...opts,args:["-e","process.exit(0)"]});
+  assert.notEqual(incomplete.exitCode,0);
+  const hung = await runAcpSession({...opts,args:["-e","setInterval(()=>{},1000)"], timeoutMs:300});
+  assert.equal(hung.exitCode,124);
+});
+
+test("A denied string-ID permission request does not stall the ACP turn", async () => {
+  const script = agent.replace('if (method === "session/prompt") {', `
+    if (method === "session/prompt") {
+      global.promptId = id;
+      send({id:"request-1",method:"session/request_permission",params:{
+        toolCall:{title:"Run shell command"},options:[{kind:"allow_once",optionId:"yes"}]
+      }});
+      return;
+    }
+    if (id === "request-1") {
+      const answer = JSON.parse(line);
+      if (answer.result.outcome.outcome !== "cancelled") process.exit(2);
+      send({id:global.promptId,result:{stopReason:"end_turn"}});
+      return;
+  `);
+  const result = await runAcpSession({command:process.execPath,args:["-e",script],
+    cwd:process.cwd(),env:{},prompt:"review",timeoutMs:3000});
+  assert.equal(result.exitCode,0);
+});
+
+test("Returning to Studio on a phone refreshes a missed review result without a page reload", {
+  skip: !existsSync("dist/web/index.html")
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "aloha-review-resume-"));
+  const platform = await createAlohaPlatform({
+    dataDir:root, runDir:join(root,"run"), devAuth:true, studioPort:0, livePort:0
+  });
+  const {firefox,webkit} = await import("playwright-core");
+  const browser = await (process.env.ALOHA_TEST_WEBKIT === "1" ? webkit : firefox).launch();
+  try {
+    const cfg = platform.eventsDb.getSiteConfig()!;
+    cfg.agentConfig.adapter = "antigravity";
+    cfg.agentConfig.agentReviewEnabled = true;
+    platform.eventsDb.saveSiteConfig({...cfg,onboarded:true});
+    const bin = join(root,"tools","bin");
+    mkdirSync(bin,{recursive:true});
+    writeFileSync(join(bin,"agy"), "#!" + process.execPath + "\n" + agent, {mode:0o755});
+    const [cp] = await platform.timeMachine.listCheckpoints();
+    const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
+    page.setDefaultTimeout(10000);
+    const url = platform.studioUrl;
+    assert.equal((await page.request.get(url+"/api/guard/status")).status(),401);
+    await page.request.post(url+"/auth/dev-login",{data:{username:"owner"}});
+    // Prevent WebSocket delivery so only a fresh authenticated snapshot can end the review.
+    await page.routeWebSocket("**/ws", () => {});
+    const stale = {state:"reviewing",label:"Reviewing code…",phaseStartedAt:Date.now()-240000,detail:"antigravity"};
+    let missed = true;
+    await page.route(/\/api\/(bootstrap|guard\/status)$/,async route=>{
+      const response = await route.fetch();
+      const data = await response.json();
+      if (missed) Object.assign(data.health,stale);
+      await route.fulfill({response,json:data});
+    });
+    await page.goto(url+"/_studio/");
+    await page.tap("#btn-health-pill");
+    await page.tap("#btn-health-open-log");
+    await page.waitForSelector("[data-review-clock]");
+    assert.match(await page.locator("[data-review-clock]").innerText(),/^4:/);
+    await platform.selfHeal.runPostCommitAutoReview({...cp,trigger:"terminal"});
+    missed = false;
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForSelector("[data-review-clock]",{state:"detached"});
+    await page.getByText("AI review completed without edits",{exact:true}).first().waitFor();
+    assert.equal(platform.orchestrator.isBusy(),false);
+  } finally {
+    await browser.close();
+    await platform.stop();
+    rmSync(root,{recursive:true,force:true});
   }
 });

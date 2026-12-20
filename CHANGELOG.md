@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1] - 2026-12-20
+
+- Studio refreshes the review result after a connection interruption or a return from the background on a phone. See the current step and elapsed time in the guard log.
+- Antigravity reviews now finish promptly when the CLI reports a completed turn but stays open. Studio treats interrupted or incomplete responses as failures and answers permission requests with string IDs.
+- Automatic code reviews focus on the saved changes. Expand long lists of recommendations from successful release checks to see the details.
+
 ## [0.10.0] - 2026-12-20
 
 - Start a fresh CLI session to use the shared agent notebook. Inspect or remove notes in Project memory & limits. Your instructions stay separate and take priority.

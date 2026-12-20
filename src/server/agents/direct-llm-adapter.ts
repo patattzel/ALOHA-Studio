@@ -69,6 +69,7 @@ export async function runDirectLlmAgent(opts: {
   model: string;
   appRepoDir: string;
   prompt: string;
+  signal?: AbortSignal;
   onCard?: (title: string, detail?: string) => void;
 }): Promise<DirectLlmRunResult> {
   const files = listContextFiles(opts.appRepoDir);
@@ -91,7 +92,7 @@ export async function runDirectLlmAgent(opts: {
 
   if (opts.provider === "anthropic") {
     const res = await fetch(`${opts.proxyBaseUrl}/anthropic/v1/messages`, {
-      method: "POST",
+      method: "POST", signal: opts.signal,
       headers: {
         "content-type": "application/json",
         "x-api-key": opts.runToken,
@@ -118,7 +119,7 @@ export async function runDirectLlmAgent(opts: {
     const res = await fetch(
       `${opts.proxyBaseUrl}/gemini/v1beta/models/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.runToken)}`,
       {
-        method: "POST",
+        method: "POST", signal: opts.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -140,7 +141,7 @@ export async function runDirectLlmAgent(opts: {
   } else {
     // OpenAI, OpenRouter, Ollama, or Custom OpenAI-compatible (LlmProxy routes by spec.provider)
     const res = await fetch(`${opts.proxyBaseUrl}/openai/v1/chat/completions`, {
-      method: "POST",
+      method: "POST", signal: opts.signal,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${opts.runToken}`

@@ -503,6 +503,14 @@ export class StudioServer {
       res.json(payload);
     });
 
+    this.app.get("/api/guard/status", async (_req,res) => {
+      res.set("Cache-Control","no-store").json({
+        health: await this.options.selfHeal.getHealthStatus(),
+        cards: this.options.eventsDb.listActivityCards(120),
+        errorEvents: this.options.eventsDb.listErrorEvents(100,true)
+      });
+    });
+
     const verifyAccount = async (id: unknown) => {
       if (id == null) return;
       if (!isAiAccount(id)) throw Error("Unsupported AI account");

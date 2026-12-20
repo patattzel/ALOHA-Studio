@@ -611,6 +611,39 @@ function applyBootstrapPayload(payload: StudioBootstrapPayload): void {
   state.draftTheme = normalizeThemeTokens(payload.theme);
 }
 
+// A backgrounded phone can miss the final WebSocket event. Reconcile just
+// the guard state without rebuilding editors or reconnecting terminals.
+let refreshingGuard = false;
+async function refreshGuard() {
+  const b = state.bootstrap;
+  if (!b || document.hidden || refreshingGuard) return;
+  const previous = b.health;
+  const lastCard = b.cards.at(-1)?.id;
+  refreshingGuard = true;
+  try {
+    const update = await requestJson<Pick<StudioBootstrapPayload, "health" | "cards" | "errorEvents">>(
+      "/api/guard/status", {cache:"no-store",signal:AbortSignal.timeout(8000)});
+    if (state.bootstrap !== b || b.health !== previous || b.cards.at(-1)?.id !== lastCard) return;
+    if (JSON.stringify(previous) === JSON.stringify(update.health) && lastCard === update.cards.at(-1)?.id &&
+        JSON.stringify(state.errorEvents) === JSON.stringify(update.errorEvents)) return;
+    b.health = update.health;
+    b.cards = update.cards;
+    state.errorEvents = update.errorEvents ?? [];
+    renderTopbar();
+    if (state.healDrawerOpen) renderSideDrawer();
+  } catch {
+    // A disconnected client must never infer a passing review.
+  } finally {
+    refreshingGuard = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshGuard(); });
+window.addEventListener("pageshow", e => { if (e.persisted) void refreshGuard(); });
+window.setInterval(() => {
+  if (state.bootstrap?.health.state === "reviewing") void refreshGuard();
+}, 12000);
+
 function connectWebSocket(): void {
   if (!wsClient) {
     wsClient = new StudioSocketClient(handleWsEvent, (connState) => {
@@ -620,6 +653,7 @@ function connectWebSocket(): void {
         dot.className = `ws-dot is-${connState}`;
         dot.title = `Realtime connection: ${connState}`;
       }
+      if (connState === "open") void refreshGuard();
       if (connState === "open" && state.activeTab === "design") {
         attachWorkbenchSession(state.wbActiveSessionId);
       }
@@ -1424,6 +1458,7 @@ function renderTopbar(): void {
   document.getElementById("btn-health-pill")?.addEventListener("click", (e) => {
     e.stopPropagation();
     state.healthPopoverOpen = !state.healthPopoverOpen;
+    if (state.healthPopoverOpen) void refreshGuard();
     renderTopbar();
   });
 
@@ -1501,6 +1536,21 @@ function renderTopbar(): void {
   });
 }
 
+function reviewClock(health: HealthStatus) {
+  if (!health.phaseStartedAt) return "";
+  return `<div class="tabular" style="font-size:12px;color:var(--ink-muted)">Since ${escapeHtml(new Date(health.phaseStartedAt).toLocaleTimeString())} · <span data-review-clock>${elapsedPhase(health.phaseStartedAt)}</span></div>`;
+}
+function elapsedPhase(start: number) {
+  const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2,"0");
+}
+window.setInterval(() => {
+  const start = state.bootstrap?.health.phaseStartedAt;
+  if (start && !document.hidden) {
+    for (const clock of document.querySelectorAll("[data-review-clock]")) clock.textContent = elapsedPhase(start);
+  }
+},1000);
+
 function renderHealthPopoverHtml(health: HealthStatus): string {
   const tripped = health.circuitTrippedFingerprints ?? [];
   const hasOpenIssues = health.openErrorsCount > 0 || tripped.length > 0 || health.state === "rolled_back" || health.state === "error";
@@ -1520,7 +1570,7 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
           ${icon("x", 14)}
         </button>
       </div>
-      <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>
+      <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>${reviewClock(health)}
       <div class="health-metrics">
         <div class="health-metric">
           <div class="health-metric-label">Open errors</div>
@@ -2348,6 +2398,7 @@ function openSideDrawer(kind: SideDrawerKind): void {
   state.appearanceOpen = kind === "appearance";
   state.skillsDrawerOpen = kind === "skills";
   state.healDrawerOpen = kind === "heal";
+  if (state.healDrawerOpen) void refreshGuard();
   state.guideDrawerOpen = kind === "guide";
   renderPreviewToolbar();
   renderWorkbenchTabs();
@@ -2627,6 +2678,13 @@ function renderSkillsDrawer(root: HTMLElement): void {
   });
 }
 
+function guardCardDetail(card: ActivityCard) {
+  if (!card.detail) return "";
+  const detail = `<div style="font-size:12px;color:var(--ink-secondary);white-space:pre-wrap;overflow-wrap:anywhere;">${escapeHtml(card.detail)}</div>`;
+  if (card.kind !== "gate" || card.title !== "Release checks passed" || card.detail.length <= 240) return detail;
+  return `<details><summary style="cursor:pointer;font-size:12px">Show checks and recommendations</summary>${detail}</details>`;
+}
+
 function renderHealDrawer(root: HTMLElement): void {
   const b = state.bootstrap;
   if (!b) return;
@@ -2662,7 +2720,7 @@ function renderHealDrawer(root: HTMLElement): void {
               </div>
               <span class="pill tabular">Open errors: ${escapeHtml(health.openErrorsCount)}</span>
             </div>
-            <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>
+            <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>${reviewClock(health)}
             <div style="font-size:11.5px;color:var(--ink-muted);">
               Last self-heal: <strong>${escapeHtml(formatDateTime(health.lastHealAt))}</strong>
               ${health.lastReviewSummary && health.lastReviewSummary !== health.detail ? ` · Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
@@ -2702,7 +2760,7 @@ function renderHealDrawer(root: HTMLElement): void {
                       </span>
                       <span class="tabular" style="font-size:11px;color:var(--ink-muted);">${escapeHtml(formatTimeShort(c.timestamp))}</span>
                     </div>
-                    ${c.detail ? `<div style="font-size:12px;color:var(--ink-secondary);white-space:pre-wrap;">${escapeHtml(c.detail)}</div>` : ""}
+                    ${guardCardDetail(c)}
                   </div>
                 `
                     )
