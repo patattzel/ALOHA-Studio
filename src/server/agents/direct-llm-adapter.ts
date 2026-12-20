@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 
 export interface DirectLlmEditPlan {
   summary: string;
+  why?: string;
   files: Array<{
     path: string;
     content: string;
@@ -11,6 +12,7 @@ export interface DirectLlmEditPlan {
 
 export interface DirectLlmRunResult {
   summary: string;
+  why?: string;
   editedFiles: string[];
   costUsd: number;
   rawLog: string;
@@ -53,6 +55,7 @@ function extractJsonPlan(text: string): DirectLlmEditPlan {
     throw new Error("Model response did not include a valid files array");
   }
   return {
+    why: typeof parsed.why === "string" ? parsed.why.trim() : undefined,
     summary: typeof parsed.summary === "string" && parsed.summary.trim() ? parsed.summary.trim() : "Updated ALOHA app files",
     files: parsed.files
       .filter((f): f is { path: string; content: string } => Boolean(f && typeof f.path === "string" && typeof f.content === "string"))
@@ -74,8 +77,9 @@ export async function runDirectLlmAgent(opts: {
   const systemPrompt = [
     "You are an expert ALOHA stack engineer (OpenResty + plain Lua Lapis 1.20 + HTMX + Alpine.js + SQLite).",
     "Follow AGENTS.md strictly. Use HTML-escaped <%= %> in .etlua templates (and <% content_for(\"inner\") %> in layout), and zero external CDNs. Adapt the design to the human’s brief. UI Kit components and theme tokens are optional.",
+    "Write a concise history title and user goal in the user’s language. Omit private data, secrets and verbatim prompts.",
     "Return ONLY valid JSON with this exact schema:",
-    '{"summary":"Short plain-language explanation of changes","files":[{"path":"relative/file.lua","content":"full file content"}]}'
+    '{"summary":"Short plain-language explanation of changes","why":"Why this change helps the user","files":[{"path":"relative/file.lua","content":"full file content"}]}'
   ].join("\n");
 
   const userPrompt = `Current app workspace files:\n${contextText}\n\nTask:\n${opts.prompt}`;
@@ -201,6 +205,7 @@ export async function runDirectLlmAgent(opts: {
 
   return {
     summary: plan.summary,
+    why: plan.why,
     editedFiles,
     costUsd,
     rawLog

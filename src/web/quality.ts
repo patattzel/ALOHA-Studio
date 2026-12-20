@@ -90,8 +90,13 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
   memory.ontoggle = async () => {
     if (!memory.open || editor.querySelector("form")) return;
     try {
-      const { preferences: p, facts, calls } = await requestJson<ProjectState>(base);
-      editor.innerHTML = `<p>Studio shares these notes with the AI you choose. Only Studio users can change them. Keep passwords and private customer data out.</p>
+      const { preferences: p, facts, calls, notebook } = await requestJson<ProjectState>(base);
+      editor.innerHTML = `<p>Studio shares these notes with the AI you choose. Your instructions take priority. Keep private data and passwords out.</p>
+        <details><summary>Agent notebook · ${notebook.length}</summary>
+          <p>Shared across local CLI sessions. Agents can update these observations without changing your notes.</p>
+          ${notebook.map(n=>`<div class="guide-step-card"><strong>${esc(n.key)}</strong>
+            <p>${esc(n.text)}</p><small>${esc(new Date(n.updated).toLocaleString())} ${esc(n.version ?? "")}</small>
+            <button type="button" class="btn btn-sm" data-forget="${esc(n.key)}">Remove note</button></div>`).join("")}</details>
         <form>
         ${topics
           .map(
@@ -109,6 +114,18 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
         <label><input name="strict" type="checkbox" ${p.protectFlows ? "checked" : ""}> Block releases that lose controls, routes or existing test steps</label>
         <button type="submit" class="btn btn-primary">Save memory &amp; limits</button>
         <output role="status"></output></form>`;
+      for (const button of editor.querySelectorAll<HTMLButtonElement>("[data-forget]")) {
+        button.onclick = async () => {
+          const n = notebook.find(note => note.key === button.dataset.forget)!;
+          if (!window.confirm("Remove agent note “" + n.key + "”?")) return;
+          try {
+            const result = await requestJson<ProjectState>(base+"/notebook/"+encodeURIComponent(n.key),
+              {method:"DELETE",body:JSON.stringify({revision:n.revision})});
+            button.closest("details")!.querySelector("summary")!.textContent = "Agent notebook · " + result.notebook.length;
+            button.closest(".guide-step-card")?.remove();
+          } catch(e) { button.textContent = message(e); }
+        };
+      }
       const form = editor.querySelector("form")!;
       form.onsubmit = async (event) => {
         event.preventDefault();

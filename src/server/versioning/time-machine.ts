@@ -1,3 +1,4 @@
+import { explainCheckpoint, type ChangeNote } from "../agents/history.js";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import {
@@ -58,6 +59,10 @@ export interface TimeMachineOptions {
   vendorDir: string;
   luaSdkDir: string;
   maxSnapshots?: number;
+  notes?: {
+    read(key: string): ChangeNote | null;
+    write(key: string, note: ChangeNote): void;
+  };
   checkRelease?: (dir: string, tree: string, draft?: boolean) => Promise<void>;
   onCheckChange?: () => void;
   onRejected?: (tree: string, reason: string, repairable: boolean) => void;
@@ -77,7 +82,7 @@ export class TimeMachine {
     this.gitDir = resolve(options.gitDir ?? join(dirname(options.snapshotsDir), "app-repo.git"));
   }
 
-  private async git(args: string[]): Promise<string> {
+  private async git(args: string[], index?: string): Promise<string> {
     mkdirSync(this.gitDir, { recursive: true, mode: 0o700 });
     const strayGit = join(this.options.appRepoDir, ".git");
     if (existsSync(strayGit)) {
@@ -99,8 +104,11 @@ export class TimeMachine {
       {
         cwd: this.options.appRepoDir,
         timeout: 30_000,
+        // A long history can include thousands of changed paths.
+        ...(args[0] === "log" ? {maxBuffer: 16 * 1024 * 1024} : {}),
         env: {
           PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+          ...(index ? { GIT_INDEX_FILE: index } : {}),
           GIT_TERMINAL_PROMPT: "0",
           GIT_CONFIG_NOSYSTEM: "1",
           HOME: this.gitDir
@@ -287,6 +295,7 @@ export class TimeMachine {
     publishMode: PublishMode;
     forcePublish?: boolean;
     afterChecks?: () => Promise<void>;
+    note?: ChangeNote;
   }): Promise<CheckpointSummary> {
     this.ensureRepoGitConfig();
     const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode: opts.safeMode });
@@ -321,7 +330,10 @@ export class TimeMachine {
         await this.activate(dir, sha);
       }
 
-      this.options.onCheckedSave?.(dir, sha, opts.subject);
+      if (opts.note) this.options.notes?.write(sha, opts.note);
+      const [saved] = await this.listCheckpoints(1, publish ? sha : null);
+      this.options.onCheckedSave?.(dir, sha, saved?.subject ?? opts.subject);
+      if (saved?.sha === sha) return saved;
       const createdAt = new Date().toISOString();
       return {
         sha,
@@ -338,6 +350,33 @@ export class TimeMachine {
         isLastGood: false
       };
     });
+  }
+
+  // Independent index: an agent annotating its edits must not change the
+  // release index, even while a checkpoint is being tested.
+  async describeChange(note: ChangeNote, sha?: string) {
+    if (!this.options.notes) throw Error("History notes unavailable");
+    if (sha) {
+      if (!/^[a-f0-9]{40}$/.test(sha)) throw Error("Use a full history SHA");
+      const cp = (await this.listCheckpoints(50)).find(c => c.sha === sha);
+      if (!cp || cp.trigger !== "terminal" || cp.reason) throw Error("Select an unannotated terminal version");
+      this.options.notes.write(sha, note);
+      return sha;
+    }
+    const index = join(this.gitDir, "note-" + crypto.randomUUID());
+    try {
+      const head = await this.git(["rev-parse", "HEAD"]);
+      await this.git(["read-tree", head], index);
+      await this.git(["add", "-A"], index);
+      const tree = await this.git(["write-tree"], index);
+      if (head !== await this.git(["rev-parse", "HEAD"])) throw Error("Version changed. Read history and use its SHA.");
+      if (tree === await this.git(["rev-parse", head+"^{tree}"])) throw Error("No draft changes. Supply the saved version SHA.");
+      this.options.notes.write(head + "." + tree, note);
+      return "pending";
+    } finally {
+      rmSync(index, {force:true});
+      rmSync(index + ".lock", {force:true});
+    }
   }
 
   private async stageTree() {
@@ -452,7 +491,8 @@ export class TimeMachine {
         "log",
         `-n`,
         String(limit),
-        `--format=%H%x1f%h%x1f%s%x1f%aI%x1f%b%x1e`
+        "--name-status", "--no-renames", "--root",
+        `--format=%x1e%H%x1f%h%x1f%s%x1f%aI%x1f%P%x1f%T%x1f%b%x1f`
       ]);
     } catch {
       return [];
@@ -460,7 +500,7 @@ export class TimeMachine {
 
     const records = rawLog.split("\x1e").filter((r) => r.trim().length > 0);
     return records.map((rec) => {
-      const [sha, shortSha, subject, createdAt, body = ""] = rec.trim().split("\x1f");
+      const [sha, shortSha, subject, createdAt, parent, tree, body = "", files = ""] = rec.trim().split("\x1f");
       const getTrailer = (name: string): string | null => {
         const m = body.match(new RegExp(`^${name}:\\s*(.+)$`, "m"));
         return m ? m[1].trim() : null;
@@ -474,11 +514,15 @@ export class TimeMachine {
         }
       }
       const costRaw = getTrailer("Cost-USD");
-      return {
+      const trigger = getTrailer("Trigger") ?? "prompt";
+      const note = this.options.notes?.read(sha) ??
+        (["terminal", "user-prompt", "auto-review", "self-heal"].includes(trigger)
+          ? this.options.notes?.read(parent + "." + tree) : null);
+      return explainCheckpoint({
         sha,
         shortSha,
         subject,
-        trigger: getTrailer("Trigger") ?? "prompt",
+        trigger,
         agent: getTrailer("Agent") ?? "studio",
         model: getTrailer("Model") ?? "default",
         snapshotDb: snapName,
@@ -487,7 +531,7 @@ export class TimeMachine {
         createdAt,
         isPublished: publishedCommitSha === sha,
         isLastGood: lastGoodCommitSha === sha
-      };
+      }, files.trim().split("\n").filter(line => /^[A-Z]\t/.test(line)), note);
     });
   }
 

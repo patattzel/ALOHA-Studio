@@ -45,7 +45,15 @@ export interface Report extends Evidence {
   before: Capture[];
   comparedTo: string;
 }
+export interface AgentNote {
+  key: string;
+  text: string;
+  updated: string;
+  revision: string;
+  version: string | null;
+}
 export interface ProjectState {
+  notebook: AgentNote[];
   preferences: Preferences;
   facts: Notes;
   calls: number;

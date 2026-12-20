@@ -3065,3 +3065,13 @@ a:hover {
   [data-comparison]:not(.show-live) .qa-toggle + .qa-images figure:first-child,
   .show-live .qa-toggle + .qa-images figure:last-child { display: none; }
 }
+
+.checkpoint-main, .checkpoint-files, .data-review, .qa .guide-step-card { overflow-wrap: anywhere; }
+.checkpoint-reason { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink-secondary); }
+.checkpoint-reason strong { color: var(--ink); margin-right: 4px; }
+.checkpoint-files { font-size: 12px; color: var(--ink-secondary); line-height: 1.6; }
+.checkpoint-files summary { cursor: pointer; }
+.checkpoint-files code { display: block; }
+.checkpoint-meta span:empty { display: none; }
+.data-review { display: grid; gap: 8px; justify-items: start; }
+.data-review .btn { max-width: 100%; white-space: normal; height: auto; text-align: left; }

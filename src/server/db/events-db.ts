@@ -416,7 +416,7 @@ export class EventsDb {
     message: string;
   }): { record: ErrorEventRecord; windowReset: boolean } {
     const now = new Date();
-    const nowIso = now.toISOString();
+    let nowIso = now.toISOString();
     const existing = this.db
       .prepare("SELECT * FROM error_events WHERE fingerprint = ?")
       .get(input.fingerprint) as {
@@ -472,6 +472,8 @@ export class EventsDb {
       };
     }
 
+    // An acknowledgement must never cover a later report in the same millisecond.
+    if (nowIso <= existing.last_seen_at) nowIso = new Date(Date.parse(existing.last_seen_at) + 1).toISOString();
     const windowAgeMs = now.getTime() - Date.parse(existing.window_started_at);
     const expired = existing.circuit_state !== "tripped" && windowAgeMs > 15 * 60_000;
     const nextAttemptCount = expired ? 0 : existing.attempt_count;
@@ -550,15 +552,31 @@ export class EventsDb {
       .run();
   }
 
-  listErrorEvents(limit = 50): ErrorEventRecord[] {
+  acknowledgeError(fingerprint: string, lastSeen: string, evidence: string) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare("UPDATE error_events SET circuit_state='acknowledged' WHERE fingerprint=? AND last_seen_at=? AND circuit_state='open'")
+        .run(fingerprint, lastSeen);
+      if (!result.changes) throw Error("Issue changed or protected. Refresh status first.");
+      const card = this.addActivityCard({runId:fingerprint,kind:"review",title:"Agent acknowledged an error",detail:fingerprint + " · " + evidence});
+      this.db.exec("COMMIT");
+      return card;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  listErrorEvents(limit = 50, openOnly = false): ErrorEventRecord[] {
     const rows = this.db
       .prepare(
         `SELECT id, fingerprint, source, route, status_code, error_class, message, attempt_count, circuit_state, last_seen_at
          FROM error_events
+         WHERE (? = 0 OR circuit_state IN ('open','healing','tripped'))
          ORDER BY last_seen_at DESC
          LIMIT ?`
       )
-      .all(limit) as Array<{
+      .all(openOnly ? 1 : 0, limit) as Array<{
       id: string;
       fingerprint: string;
       source: ErrorEventRecord["source"];

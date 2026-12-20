@@ -45,6 +45,8 @@ For layout work, try `aloha-ui --quick /` or replace `/` with another local page
 
 Choose **View report** in the workspace or tap **Tests** on your phone. The report compares the candidate with a replay of the live code using disposable data. **Site & Access → Project memory & limits** stores owner instructions separately from automatic observations. Studio includes this context in managed AI runs across model changes. Choose **Connect an MCP client** for optional token-based access.
 
+Local agents can share a notebook across CLI sessions, explain changes in History and acknowledge individual errors with a verification note. Use `aloha-agent status` for recent checks, `aloha-agent memory` for the handoff and `aloha-agent data` for a review of live tables. Review any proposed removal in **Data & Mail → Tables**. The [local CLI and optional stdio MCP server](docs/quality.md#local-tools-for-studio-agents) work inside Studio without a separate token.
+
 Read the [setup and privacy guide](docs/quality.md) and the [v0.7 stability audit](docs/stability-audit-0.7.md) before enabling automated repairs.
 
 ## Check an existing site before publication

@@ -5,6 +5,7 @@ import type { CliId } from "../shared/types.js";
 import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
   ApiError,
+  requestJson,
   StudioSocketClient,
   studioApi,
   type AppFileEntry,
@@ -606,6 +607,7 @@ async function loadBootstrap(): Promise<void> {
 
 function applyBootstrapPayload(payload: StudioBootstrapPayload): void {
   state.bootstrap = payload;
+  state.errorEvents = payload.errorEvents ?? [];
   state.draftTheme = normalizeThemeTokens(payload.theme);
 }
 
@@ -1503,7 +1505,7 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
   const tripped = health.circuitTrippedFingerprints ?? [];
   const hasOpenIssues = health.openErrorsCount > 0 || tripped.length > 0 || health.state === "rolled_back" || health.state === "error";
   const healCards = (state.bootstrap?.cards ?? [])
-    .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate")
+    .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate" || c.kind === "review")
     .slice(-3)
     .reverse();
 
@@ -2634,7 +2636,7 @@ function renderHealDrawer(root: HTMLElement): void {
     .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate" || c.kind === "review")
     .slice(-25)
     .reverse();
-  const errors = state.errorEvents.filter((e) => e.circuitState !== "healed").slice(0, 20);
+  const errors = state.errorEvents.filter((e) => e.circuitState !== "healed" && e.circuitState !== "acknowledged").slice(0, 20);
   const hasOpenIssues = health.openErrorsCount > 0 || tripped.length > 0 || health.state === "rolled_back" || health.state === "error";
   const recentLogs = state.cliLogs.slice(-120).join("\n");
 
@@ -2688,7 +2690,7 @@ function renderHealDrawer(root: HTMLElement): void {
             <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Self-Healing &amp; Guard Timeline</div>
             ${
               healCards.length === 0
-                ? `<div style="font-size:12px;color:var(--ink-muted);padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);">No self-healing or rollback events yet. Your site is running smoothly.</div>`
+                ? `<div style="font-size:12px;color:var(--ink-muted);padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);">No guard or repair activity recorded yet.</div>`
                 : healCards
                     .map(
                       (c) => `
@@ -2718,12 +2720,13 @@ function renderHealDrawer(root: HTMLElement): void {
                   (err) => `
                 <div class="guide-step-card" style="gap:6px;padding:10px 12px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <span class="mono" style="font-size:11.5px;font-weight:600;">${escapeHtml(err.route || "/")} · ${escapeHtml(err.statusCode)}</span>
-                    <button type="button" class="btn btn-sm" data-heal-send-err="${escapeHtml(err.message.slice(0, 220))}">
+                    <span class="mono" style="font-size:11.5px;font-weight:600;overflow-wrap:anywhere;">${escapeHtml(err.route || "/")} · ${escapeHtml(err.statusCode)}</span>
+                    <button type="button" class="btn btn-sm" data-heal-send-err="${escapeHtml(err.fingerprint)}">
                       ${icon("terminal", 11)}
                       <span>Fix in Shell</span>
                     </button>
                   </div>
+                  <small>Last seen ${escapeHtml(new Date(err.lastSeenAt).toLocaleString())} · ${escapeHtml(err.circuitState)}</small>
                   <div class="mono" style="font-size:11.5px;color:var(--danger);white-space:pre-wrap;word-break:break-word;">${escapeHtml(err.message)}</div>
                 </div>
               `
@@ -2772,10 +2775,11 @@ function renderHealDrawer(root: HTMLElement): void {
 
   root.querySelectorAll<HTMLButtonElement>("[data-heal-send-err]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const msg = btn.dataset.healSendErr || "";
+      const fingerprint = btn.dataset.healSendErr || "";
+      if (!/^[a-f0-9]{16}$/.test(fingerprint)) return;
       openSideDrawer(null);
       switchPrimaryTab("design");
-      sendWorkbenchInput(`Please fix this runtime error safely: ${msg} `);
+      sendWorkbenchInput(`Use aloha-agent status to inspect error ${fingerprint}. Fix it safely. Verify in the affected environment before using aloha-agent ack with the exact timestamp and evidence. `);
       wbXterm?.focus();
     });
   });
@@ -2783,7 +2787,7 @@ function renderHealDrawer(root: HTMLElement): void {
   document.getElementById("btn-heal-send-prompt")?.addEventListener("click", () => {
     openSideDrawer(null);
     switchPrimaryTab("design");
-    sendWorkbenchInput("Please inspect the app for any runtime or syntax errors and verify all routes work cleanly. ");
+    sendWorkbenchInput("Use aloha-agent status to review open issues and recent checks. Fix the causes and verify affected routes. Acknowledge each verified fix with evidence in the affected environment. ");
     wbXterm?.focus();
   });
 }
@@ -3203,15 +3207,20 @@ function closeAppearanceDrawer(): void {
 
 // ==================== TAB 2: DATA, USERS & MAIL ====================
 
+type TableReview = {name:string; rows:number; candidate:boolean; brokenLinks:number; references:string[]};
+let reviewedTables: TableReview[] | null = null;
+
 async function refreshDataTab(): Promise<void> {
   state.dataLoading = true;
   renderMainBody();
   try {
-    const [tables, users, mail] = await Promise.all([
+    const [tables, users, mail, review] = await Promise.all([
       studioApi.listTables(),
       studioApi.listUsers(),
-      studioApi.getMailFeed()
+      studioApi.getMailFeed(),
+      requestJson<TableReview[]>("/api/data/review").catch(()=>null)
     ]);
+    reviewedTables = review;
     state.tables = tables;
     state.users = users;
     state.mailLogs = mail.logs;
@@ -3509,9 +3518,17 @@ function renderTablesSubtabHtml(): string {
         ? Object.keys(state.tableRows[0]).map((name) => ({ name, type: "TEXT", pk: name === "id", notnull: false }))
         : [];
   const cols = rawCols.filter((c) => c.name !== "_aloha_rowid");
+  const flagged = reviewedTables?.filter(t => t.candidate || t.brokenLinks);
+  const selected = flagged?.find(t=>t.name===schema?.name);
 
   return `
     <div style="display:flex;flex-direction:column;gap:14px;">
+      ${!flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
+        <section class="card card-pad data-review">
+          <strong>Review live data</strong>
+          <p class="card-desc">These tables have broken links or no direct references in the live app and draft. Check dynamic queries, integrations and backups before removing anything.</p>
+          ${flagged.map(t=>`<button class="btn btn-sm" data-select-table="${escapeHtml(t.name)}">${escapeHtml(t.name)} · ${t.rows} ${t.rows===1 ? "row" : "rows"} · ${t.brokenLinks ? t.brokenLinks+" broken links" : "No reference found"}</button>`).join("")}
+        </section>` : ""}
       <div class="table-pills">
         ${
           state.tables.length === 0
@@ -3536,7 +3553,8 @@ function renderTablesSubtabHtml(): string {
           <div class="card-header">
             <div>
               <h2 class="card-title">${escapeHtml(schema.name)}</h2>
-              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} rows · ${escapeHtml(cols.length)} columns</p>
+              ${selected?.candidate && selected.rows <= 2000 ? '<button id="review-cleanup" class="btn btn-sm" type="button">Review table removal</button>' : ""}
+              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"} · ${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
             </div>
             <div class="toolbar-actions">
               <form id="table-search-form" class="search-box">
@@ -3633,6 +3651,22 @@ function renderTablesSubtabHtml(): string {
 }
 
 function bindTablesEvents(main: HTMLElement): void {
+  main.querySelector<HTMLButtonElement>("#review-cleanup")?.addEventListener("click",async () => {
+    const name = state.selectedTable;
+    if (!name) return;
+    const post = (params:object) => ({method:"POST",body:JSON.stringify(params)});
+    try {
+      const url = "/api/data/cleanup";
+      const plan = await requestJson<TableReview & {revision:string}>(url,post({name}));
+      const confirm = window.prompt(`Remove the live table “${name}” and ALL ${plan.rows} rows, including hidden or filtered rows? Studio will take a database snapshot first. Type the exact table name to confirm.`);
+      if (confirm !== name) return;
+      const result = await requestJson<{snapshot:string}>(url,post({name,revision:plan.revision,confirm}));
+      state.selectedTable = "";
+      state.tableRows = [];
+      await refreshDataTab();
+      addToast("Removed table. Backup saved as " + result.snapshot,"success");
+    } catch(err) { addToast(err instanceof Error ? err.message : "Cleanup failed.","danger"); }
+  });
   main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.selectedTable = btn.dataset.selectTable ?? "";
@@ -3752,6 +3786,7 @@ function bindTablesEvents(main: HTMLElement): void {
       const row = state.tableRows[idx];
       if (!schema || !row) return;
       const { pkCol, pkVal } = getRowPk(schema, row, idx);
+      if (!window.confirm(`Delete the live row ${pkCol} = ${pkVal} from ${schema.name}?`)) return;
       btn.disabled = true;
       try {
         await studioApi.deleteTableRow(schema.name, pkCol, pkVal);
@@ -3853,6 +3888,8 @@ function bindMailEvents(): void {
 
 function getCheckpointOriginMeta(trigger: string): { label: string; ic: IconName; pillClass: string } {
   const t = trigger.toLowerCase();
+  if (t === "terminal") return {label:"Terminal",ic:"terminal",pillClass:""};
+  if (t.includes("manual")) return {label:"Editor",ic:"code",pillClass:""};
   if (t.includes("review")) return { label: "Security check", ic: "shield", pillClass: "pill-success" };
   if (t.includes("heal")) return { label: "Self-healing", ic: "heart-pulse", pillClass: "pill-warning" };
   if (t.includes("appear")) return { label: "Appearance", ic: "sliders", pillClass: "pill-accent" };
@@ -3922,15 +3959,21 @@ function renderTimeMachineTab(main: HTMLElement): void {
                         <div class="checkpoint-main">
                           <div class="checkpoint-top">
                             <span class="pill ${origin.pillClass}">${icon(origin.ic, 12)} ${escapeHtml(origin.label)}</span>
-                            <span class="timestamp" style="font-size:12px;color:var(--ink-muted);">${escapeHtml(formatDateTime(cp.createdAt))}</span>
+                            <span class="timestamp" style="font-size:12px;color:var(--ink-muted);"><time datetime="${escapeHtml(cp.createdAt)}">${escapeHtml(new Date(cp.createdAt).toLocaleString([], { dateStyle:"medium", timeStyle:"medium" }))}</time></span>
                             ${cp.isPublished ? `<span class="pill pill-success">${icon("rocket", 11)} Live for visitors</span>` : ""}
                             ${cp.isLastGood ? `<span class="pill pill-accent">${icon("check", 11)} Last good</span>` : ""}
                           </div>
                           <div class="checkpoint-subject">${escapeHtml(cp.subject)}</div>
+                          ${cp.reason ? `<p class="checkpoint-reason"><strong>Why</strong> ${escapeHtml(cp.reason)}</p>` : ""}
+                          ${cp.fileCount === 1 && cp.files?.length ? `<div class="checkpoint-files">1 file · ${escapeHtml(cp.files[0])}</div>` : cp.files?.length ? `<details class="checkpoint-files">
+                            <summary>${escapeHtml(cp.fileCount ?? cp.files.length)} ${cp.fileCount === 1 ? "file" : "files"} · ${escapeHtml(cp.files.slice(0,2).join(", "))}${(cp.fileCount ?? 0)>2 ? " …" : ""}</summary>
+                            ${cp.files.map(path=>`<code>${escapeHtml(path)}</code>`).join("")}
+                            ${(cp.fileCount ?? 0)>cp.files.length ? "Open Diff to see all changes." : ""}
+                          </details>` : ""}
                           <div class="checkpoint-meta">
                             <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span>
-                            ${cp.agent || cp.model ? `<span>${escapeHtml([cp.agent, cp.model].filter(Boolean).join(" · "))}</span>` : ""}
-                            <span class="cost-badge">${cp.costUsd > 0 ? escapeHtml(formatUsd(cp.costUsd)) : "€0.00"}</span>
+                            <span>${escapeHtml([cp.agent, cp.model].filter(v => v && !["unknown","terminal","default"].includes(v)).join(" · "))}</span>
+                            ${cp.costUsd > 0 ? `<span class="cost-badge">${escapeHtml(formatUsd(cp.costUsd))}</span>` : ""}
                             ${cp.snapshotDb ? `<span class="tabular">DB snapshot${snapSize ? ` (${escapeHtml(snapSize)})` : ""}</span>` : `<span>Code only</span>`}
                           </div>
                         </div>

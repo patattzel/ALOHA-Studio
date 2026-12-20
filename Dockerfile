@@ -94,6 +94,7 @@ COPY CloudronManifest.json DESCRIPTION.md POSTINSTALL.md CHANGELOG.md logo.png l
 COPY start.sh /app/code/start.sh
 
 RUN ln -s /app/code/scripts/aloha-ui.mjs /usr/local/bin/aloha-ui \
+    && ln -s /app/code/scripts/aloha-agent.mjs /usr/local/bin/aloha-agent \
     && ln -s /app/code/scripts/aloha-context /usr/local/bin/aloha-context \
     && bash scripts/build-kernbox-runtime.sh \
     && npm run build \
@@ -101,7 +102,7 @@ RUN ln -s /app/code/scripts/aloha-ui.mjs /usr/local/bin/aloha-ui \
     && npm prune --omit=dev \
     && npm cache clean --force \
     && chmod -R a+rX templates lua vendor scripts dist package.json \
-    && chmod 0755 /app/code/start.sh /app/code/scripts/aloha-context /app/code/scripts/aloha-ui.mjs \
+    && chmod 0755 /app/code/scripts/aloha-agent.mjs /app/code/start.sh /app/code/scripts/aloha-context /app/code/scripts/aloha-ui.mjs \
     && mkdir -p /app/data /run/aloha /tmp/node-compile-cache \
     && (rm -rf /run/root.npm/* /root/.npm/* /tmp/node-compile-cache/* 2>/dev/null || true)
 
