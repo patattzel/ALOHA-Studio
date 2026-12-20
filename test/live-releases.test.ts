@@ -82,7 +82,13 @@ test("terminal writes reach Turbo only after the preview responds successfully",
     assert.equal(response.status, 200);
     assert.doesNotMatch(await response.text(), /Incomplete/);
     writeFileSync(view, "<h1>Terminal version</h1>");
-    for (let i = 0; i < 300 && platform.eventsDb.getSiteConfig()?.publishedCommitSha === config.publishedCommitSha; i++) {
+    // Six-width checks can take longer than 30s with concurrent browser suites.
+    // Wait for the actual switch and report a rejected release immediately.
+    const deadline = Date.now() + 90_000;
+    while (platform.eventsDb.getSiteConfig()?.publishedCommitSha === config.publishedCommitSha) {
+      const failed = platform.eventsDb.listActivityCards().find(c => c.runId === "terminal" && c.kind === "error");
+      if (failed) assert.fail(failed.detail || failed.title);
+      assert.ok(Date.now() < deadline, "Timed out waiting for the checked terminal draft to go live");
       await sleep(100);
     }
     assert.match(await (await fetch(platform.liveUrl)).text(), /Terminal version/);
