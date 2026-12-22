@@ -1,5 +1,5 @@
 return {
-  _VERSION = "0.1.0",
+  _VERSION = "0.2.0",
   util = require("aloha.util"),
   bridge = require("aloha.bridge"),
   db = require("aloha.db"),
@@ -9,4 +9,6 @@ return {
   cron = require("aloha.cron"),
   storage = require("aloha.storage"),
   auth = require("aloha.auth"),
+  csv = require("aloha.csv"),
+  ical = require("aloha.ical"),
 }

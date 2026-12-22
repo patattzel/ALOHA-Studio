@@ -42,6 +42,9 @@ export interface BridgeServerOptions {
   allowedInternalHosts?: string[];
   getAllowedInternalHosts?: () => string[] | Promise<string[]>;
   onCronRegister?: (job: CronJobRecord) => void | Promise<void>;
+  onCronUnregister?: (name: string) => void | Promise<void>;
+  resolveAppSecret?: (name: string, targetUrl: URL) => { ok: true; value: string } | { ok: false; error: string };
+  hasAppSecret?: (name: string) => boolean;
 }
 
 function timingSafeTokenMatch(expected: string, actual: string): boolean {
@@ -49,6 +52,28 @@ function timingSafeTokenMatch(expected: string, actual: string): boolean {
   const a = crypto.createHmac("sha256", key).update(expected, "utf8").digest();
   const b = crypto.createHmac("sha256", key).update(actual, "utf8").digest();
   return crypto.timingSafeEqual(a, b);
+}
+
+export function matchesAllowedHost(targetUrl: URL, pattern: string): boolean {
+  const clean = pattern.trim().toLowerCase();
+  if (!clean || clean === "*") return false;
+  const hostWithPort = targetUrl.host.toLowerCase();
+  const hostname = targetUrl.hostname.toLowerCase();
+  if (clean.includes(":")) {
+    if (clean.startsWith("*.")) {
+      const suffix = clean.slice(1); // .example.com:8443
+      const colonIdx = suffix.lastIndexOf(":");
+      const hostSuffix = suffix.slice(0, colonIdx);
+      const port = suffix.slice(colonIdx + 1);
+      return targetUrl.port === port && hostname.endsWith(hostSuffix) && hostname.length > hostSuffix.length;
+    }
+    return hostWithPort === clean;
+  }
+  if (clean.startsWith("*.")) {
+    const suffix = clean.slice(1); // .example.com
+    return hostname.endsWith(suffix) && hostname.length > suffix.length;
+  }
+  return hostname === clean;
 }
 
 function isValidCronSchedule(schedule: string): boolean {
@@ -115,6 +140,9 @@ export class BridgeServer {
   private readonly staticAllowedInternalHosts?: string[];
   private readonly getAllowedInternalHosts?: () => string[] | Promise<string[]>;
   private readonly onCronRegister?: (job: CronJobRecord) => void | Promise<void>;
+  private readonly onCronUnregister?: (name: string) => void | Promise<void>;
+  private readonly resolveAppSecret?: (name: string, targetUrl: URL) => { ok: true; value: string } | { ok: false; error: string };
+  private readonly hasAppSecret?: (name: string) => boolean;
 
   private readonly rateLimitWindows = new Map<string, number[]>();
   private readonly cronJobs = new Map<string, CronJobRecord>();
@@ -133,6 +161,9 @@ export class BridgeServer {
     this.staticAllowedInternalHosts = options.allowedInternalHosts;
     this.getAllowedInternalHosts = options.getAllowedInternalHosts;
     this.onCronRegister = options.onCronRegister;
+    this.onCronUnregister = options.onCronUnregister;
+    this.resolveAppSecret = options.resolveAppSecret;
+    this.hasAppSecret = options.hasAppSecret;
   }
 
   public getSocketPath(): string {
@@ -267,11 +298,14 @@ export class BridgeServer {
         if (this.offline) return writeJson(res, 403, { ok: false, error: "External HTTP disabled in tests" });
         await this.handleHttpFetch(body, res);
         return;
+      case "/internal/http/has-secret":
+        this.handleHasSecret(body, res);
+        return;
       case "/internal/cron/register":
         await this.handleCronRegister(body, res);
         return;
       case "/internal/cron/unregister":
-        this.handleCronUnregister(body, res);
+        await this.handleCronUnregister(body, res);
         return;
       case "/internal/cron/list":
         writeJson(res, 200, { ok: true, jobs: this.getCronJobs() });
@@ -515,6 +549,16 @@ export class BridgeServer {
     });
   }
 
+  private handleHasSecret(body: Record<string, unknown>, res: http.ServerResponse): void {
+    const name = typeof body.name === "string" ? body.name.trim().toUpperCase() : "";
+    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(name)) {
+      writeJson(res, 400, { ok: false, error: "Invalid app secret name" });
+      return;
+    }
+    const configured = Boolean(this.hasAppSecret?.(name));
+    writeJson(res, 200, { ok: true, configured });
+  }
+
   private async handleHttpFetch(
     body: Record<string, unknown>,
     res: http.ServerResponse
@@ -524,7 +568,15 @@ export class BridgeServer {
       return;
     }
 
-    const headers: Record<string, string> | undefined =
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(body.url.trim());
+    } catch {
+      writeJson(res, 400, { ok: false, error: "Invalid URL" });
+      return;
+    }
+
+    const rawHeaders: Record<string, string> | undefined =
       body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)
         ? Object.fromEntries(
             Object.entries(body.headers as Record<string, unknown>).filter(
@@ -533,18 +585,78 @@ export class BridgeServer {
           )
         : undefined;
 
+    const SECRET_RE = /\{\{SECRET:([A-Z][A-Z0-9_]{1,63})\}\}/g;
+    const injectedValues: string[] = [];
+    const resolveTemplate = (text: string): { ok: true; text: string } | { ok: false; error: string } => {
+      if (!text.includes("{{SECRET:")) return { ok: true, text };
+      let out = "";
+      let lastIdx = 0;
+      SECRET_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = SECRET_RE.exec(text)) !== null) {
+        out += text.slice(lastIdx, match.index);
+        const secretName = match[1];
+        if (!this.resolveAppSecret) {
+          return { ok: false, error: `App secret '${secretName}' is not configured` };
+        }
+        const resolved = this.resolveAppSecret(secretName, parsedUrl);
+        if (!resolved.ok) {
+          return { ok: false, error: resolved.error };
+        }
+        injectedValues.push(resolved.value);
+        out += resolved.value;
+        lastIdx = match.index + match[0].length;
+      }
+      out += text.slice(lastIdx);
+      return { ok: true, text: out };
+    };
+
+    // Resolve {{SECRET:NAME}} in URL query/path (never hostname) and request headers.
+    if (parsedUrl.hostname.includes("{{SECRET:")) {
+      writeJson(res, 403, { ok: false, error: "Secrets cannot be injected into hostnames" });
+      return;
+    }
+    const urlRes = resolveTemplate(body.url.trim());
+    if (!urlRes.ok) {
+      writeJson(res, 403, { ok: false, code: "SECRET_HOST_DENIED", error: urlRes.error });
+      return;
+    }
+
+    let finalHeaders: Record<string, string> | undefined;
+    if (rawHeaders) {
+      finalHeaders = {};
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        const hdrRes = resolveTemplate(v);
+        if (!hdrRes.ok) {
+          writeJson(res, 403, { ok: false, code: "SECRET_HOST_DENIED", error: hdrRes.error });
+          return;
+        }
+        finalHeaders[k] = hdrRes.text;
+      }
+    }
+
     const allowedInternalHosts = this.getAllowedInternalHosts
       ? await this.getAllowedInternalHosts()
       : this.staticAllowedInternalHosts;
 
+    const scrub = (msg: string): string => {
+      let clean = msg;
+      for (const val of injectedValues) {
+        if (val) clean = clean.replaceAll(val, "[REDACTED_SECRET]");
+      }
+      return clean;
+    };
+
     try {
       const response = await ssrfSafeFetch(
-        body.url,
+        urlRes.text,
         {
           method: typeof body.method === "string" ? body.method : undefined,
-          headers,
+          headers: finalHeaders,
           body: typeof body.body === "string" ? body.body : undefined,
           timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+          // Never follow redirects when a secret was injected to prevent redirect-based secret theft.
+          redirect: injectedValues.length > 0 || body.followRedirects === false ? "error" : undefined,
           maxBytes: typeof body.maxBytes === "number" ? body.maxBytes : undefined
         },
         allowedInternalHosts
@@ -558,10 +670,10 @@ export class BridgeServer {
       });
     } catch (err) {
       if (err instanceof SsrfBlockedError) {
-        writeJson(res, 403, { ok: false, code: err.code, error: err.message });
+        writeJson(res, 403, { ok: false, code: err.code, error: scrub(err.message) });
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = scrub(err instanceof Error ? err.message : String(err));
       writeJson(res, 502, { ok: false, error: message });
     }
   }
@@ -607,16 +719,19 @@ export class BridgeServer {
     writeJson(res, 200, { ok: true, job });
   }
 
-  private handleCronUnregister(
+  private async handleCronUnregister(
     body: Record<string, unknown>,
     res: http.ServerResponse
-  ): void {
+  ): Promise<void> {
     const name = typeof body.name === "string" ? body.name.trim() : "";
     if (!name) {
       writeJson(res, 400, { ok: false, error: "cron job name must be a non-empty string" });
       return;
     }
     const deleted = this.cronJobs.delete(name);
+    if (this.onCronUnregister) {
+      await this.onCronUnregister(name);
+    }
     writeJson(res, 200, { ok: true, deleted });
   }
 }

@@ -3,11 +3,17 @@ import type {
   ActivityCard,
   AgentAdapterId,
   AgentConfig,
+  AgentJobSummary,
+  AppSecretSummary,
   AppUserSummary,
   BudgetSummary,
   ChatMessageRecord,
   CheckpointSummary,
   CliToolStatus,
+  CronJobSummary,
+  CronRunSummary,
+  GitRemoteSummary,
+  InviteSummary,
   ManagedCli,
   CliAction,
   CliId,
@@ -15,12 +21,18 @@ import type {
   HealthStatus,
   LuaGateResult,
   MailLogRecord,
+  OriginIsolationStatus,
+  OwnerAlertConfig,
+  PendingApprovalSummary,
+  PreviewPersona,
   PublishMode,
   RestoreMode,
   SecretMetaSummary,
   SelectedElementContext,
   SiteConfig,
   StudioBootstrapPayload,
+  StudioRole,
+  StudioRoleAssignment,
   TableSchemaInfo,
   ThemeTokens
 } from "../shared/types.js";
@@ -176,6 +188,7 @@ export interface UpdateSettingsRequest {
   mailTo?: string;
   sitePassword?: string;
   allowedInternalHosts?: string[];
+  ownerAlerts?: Partial<OwnerAlertConfig>;
   agentConfig?: Partial<AgentConfig>;
 }
 
@@ -300,7 +313,9 @@ export type StudioWsEvent =
   | { type: "terminal:data"; sessionId?: string; data: string }
   | { type: "terminal:url"; sessionId?: string; url: string }
   | { type: "terminal:exit"; sessionId?: string; exitCode: number }
-  | { type: "terminal:error"; sessionId?: string; error: string };
+  | { type: "terminal:error"; sessionId?: string; error: string }
+  | { type: "approval_updated"; approvals: PendingApprovalSummary[] }
+  | { type: "cron_run"; run: CronRunSummary };
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
@@ -789,6 +804,140 @@ export const studioApi = {
     const match = disp.match(/filename="?([^"]+)"?/i);
     const filename = match?.[1] ?? "aloha-app-export.tar.gz";
     return { blob, filename };
+  },
+
+  async getObservability(): Promise<{
+    ok: boolean;
+    health: HealthStatus;
+    cronJobs: CronJobSummary[];
+    cronRuns: CronRunSummary[];
+    agentJobs: AgentJobSummary[];
+    errorEvents: ErrorEventRecord[];
+    mailLogs: MailLogRecord[];
+    pendingApprovals: PendingApprovalSummary[];
+    originIsolation: OriginIsolationStatus;
+    postgresConfigured: boolean;
+  }> {
+    return await requestJson("/api/observability");
+  },
+
+  async runCronJob(name: string): Promise<{ ok: boolean; jobs: CronJobSummary[]; runs: CronRunSummary[] }> {
+    return await requestJson(`/api/cron/${encodeURIComponent(name)}/run`, { method: "POST", body: "{}" });
+  },
+
+  async deleteCronJob(name: string): Promise<{ ok: boolean; jobs: CronJobSummary[] }> {
+    return await requestJson(`/api/cron/${encodeURIComponent(name)}`, { method: "DELETE" });
+  },
+
+  async sendTestAlert(): Promise<{ ok: boolean }> {
+    return await requestJson("/api/alerts/test", { method: "POST", body: "{}" });
+  },
+
+  async getAppSecrets(): Promise<{ ok: boolean; appSecrets: AppSecretSummary[] }> {
+    return await requestJson("/api/app-secrets");
+  },
+
+  async saveAppSecret(payload: {
+    name: string;
+    value?: string;
+    allowedHosts: string[];
+    description?: string;
+  }): Promise<{ ok: boolean; appSecrets: AppSecretSummary[] }> {
+    return await requestJson("/api/app-secrets", { method: "POST", body: JSON.stringify(payload) });
+  },
+
+  async deleteAppSecret(name: string): Promise<{ ok: boolean; appSecrets: AppSecretSummary[] }> {
+    return await requestJson(`/api/app-secrets?name=${encodeURIComponent(name)}`, { method: "DELETE" });
+  },
+
+  async getInvites(scope?: "studio" | "live"): Promise<{ ok: boolean; invites: InviteSummary[] }> {
+    const q = scope ? `?scope=${encodeURIComponent(scope)}` : "";
+    return await requestJson(`/api/invites${q}`);
+  },
+
+  async createInvite(payload: {
+    scope: "studio" | "live";
+    role: string;
+    label?: string;
+    maxUses?: number;
+    ttlSeconds?: number;
+  }): Promise<{ ok: boolean; invite: InviteSummary; token: string; url: string; invites: InviteSummary[] }> {
+    return await requestJson("/api/invites", { method: "POST", body: JSON.stringify(payload) });
+  },
+
+  async revokeInvite(id: string): Promise<{ ok: boolean; invites: InviteSummary[] }> {
+    return await requestJson(`/api/invites/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  async getRoles(): Promise<{ ok: boolean; roles: StudioRoleAssignment[]; originIsolation: OriginIsolationStatus }> {
+    return await requestJson("/api/roles");
+  },
+
+  async saveRole(payload: {
+    subject: string;
+    kind: "user" | "group";
+    role: StudioRole;
+  }): Promise<{ ok: boolean; roles: StudioRoleAssignment[] }> {
+    return await requestJson("/api/roles", { method: "POST", body: JSON.stringify(payload) });
+  },
+
+  async deleteRole(subject: string, kind: "user" | "group"): Promise<{ ok: boolean; roles: StudioRoleAssignment[] }> {
+    return await requestJson(
+      `/api/roles?subject=${encodeURIComponent(subject)}&kind=${encodeURIComponent(kind)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  async resolveApproval(
+    id: string,
+    decision: "approved" | "rejected"
+  ): Promise<{ ok: boolean; approvals: PendingApprovalSummary[] }> {
+    return await requestJson(`/api/approvals/${encodeURIComponent(id)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ decision })
+    });
+  },
+
+  async setPreviewPersona(persona: PreviewPersona): Promise<{
+    ok: boolean;
+    persona: PreviewPersona;
+    previewToken: string;
+    previewUrl: string;
+    sessionActive: boolean;
+  }> {
+    return await requestJson("/api/preview/persona", {
+      method: "POST",
+      body: JSON.stringify({ persona })
+    });
+  },
+
+  async syncLiveToPreview(mode: "schema_only" | "full"): Promise<{ ok: boolean; tablesCopied: number; mode: string }> {
+    return await requestJson("/api/data/sync-preview", {
+      method: "POST",
+      body: JSON.stringify({ mode })
+    });
+  },
+
+  async getGitRemote(): Promise<{ ok: boolean; remote: GitRemoteSummary }> {
+    return await requestJson("/api/git-remote");
+  },
+
+  async saveGitRemote(payload: {
+    url: string;
+    branch?: string;
+    enabled?: boolean;
+    token?: string;
+    clearToken?: boolean;
+  }): Promise<{ ok: boolean; remote: GitRemoteSummary }> {
+    return await requestJson("/api/git-remote", { method: "POST", body: JSON.stringify(payload) });
+  },
+
+  async pushGitRemote(): Promise<{ ok: boolean; remote: GitRemoteSummary }> {
+    return await requestJson("/api/git-remote/push", { method: "POST", body: "{}" });
+  },
+
+  async pullGitRemote(): Promise<{ ok: boolean; changed: boolean; remote: GitRemoteSummary }> {
+    return await requestJson("/api/git-remote/pull", { method: "POST", body: "{}" });
   }
 };
 
@@ -797,6 +946,13 @@ function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
   const payload = isRecord(raw.payload) ? raw.payload : isRecord(raw.data) ? raw.data : raw;
 
   switch (raw.type) {
+    case "approval_updated":
+      return {
+        type: "approval_updated",
+        approvals: Array.isArray(raw.approvals) ? (raw.approvals as PendingApprovalSummary[]) : []
+      };
+    case "cron_run":
+      return { type: "cron_run", run: (raw.run ?? payload) as CronRunSummary };
     case "checks_changed":
       return { type: "checks_changed" };
     case "health":

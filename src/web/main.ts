@@ -1,7 +1,13 @@
 import { WorkspaceChecks, testsPane } from "./workspace-checks.js";
 import { mountQuality, panels } from "./quality.js";
 import { mountCliManager } from "./cli-manager.js";
-import type { CliId } from "../shared/types.js";
+import {
+  bindApprovalBanner,
+  mountOpsSubtab,
+  mountSiteOperationsCards,
+  renderApprovalBannerHtml
+} from "./ops-and-access.js";
+import type { CliId, PreviewPersona } from "../shared/types.js";
 import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
   ApiError,
@@ -164,7 +170,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 // ==================== APPLICATION STATE ====================
 
 type PrimaryTab = "design" | "data" | "history" | "settings";
-type DataSubTab = "users" | "tables" | "mail";
+type DataSubTab = "users" | "tables" | "mail" | "ops";
 type ExpertSubTab = "files" | "diff" | "logs";
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
@@ -212,6 +218,7 @@ interface StudioState {
   mobilePreviewUnread: boolean;
   viewport: ViewportMode;
   previewRoute: string;
+  previewPersona: PreviewPersona;
   previewNonce: number;
   pickerEnabled: boolean;
   selectedElement: SelectedElementContext | null;
@@ -326,6 +333,7 @@ const state: StudioState = {
   mobilePreviewUnread: false,
   viewport: "desktop",
   previewRoute: "/",
+  previewPersona: "guest",
   previewNonce: 0,
   pickerEnabled: false,
   selectedElement: null,
@@ -654,12 +662,17 @@ function connectWebSocket(): void {
         dot.title = `Realtime connection: ${connState}`;
       }
       if (connState === "open") void refreshGuard();
-      if (connState === "open" && state.activeTab === "design") {
+      if (connState === "open" && state.activeTab === "design" && isStudioAdmin()) {
         attachWorkbenchSession(state.wbActiveSessionId);
       }
     });
   }
   wsClient.connect();
+}
+
+function isStudioAdmin(): boolean {
+  const role = state.bootstrap?.user?.role;
+  return !role || role === "admin";
 }
 
 function upsertById<T extends { id: string }>(arr: T[], item: T): T[] {
@@ -732,6 +745,15 @@ function handleWsEvent(event: StudioWsEvent): void {
       if (event.message.role === "assistant") {
         state.chatPending = false;
         state.activeRunId = null;
+      }
+      break;
+    case "approval_updated":
+      b.pendingApprovals = event.approvals;
+      renderApprovalBanner();
+      break;
+    case "cron_run":
+      if (state.activeTab === "data" && state.dataSubTab === "ops") {
+        renderMainBody();
       }
       break;
     case "checkpoint": {
@@ -914,6 +936,7 @@ function disposeWorkbenchXterm(): void {
 
 function attachWorkbenchSession(sessionId: string, label?: string): void {
   state.wbActiveSessionId = sessionId;
+  if (!isStudioAdmin()) return;
   const cols = wbXterm?.cols || 84;
   const rows = wbXterm?.rows || 28;
   wsClient?.send({
@@ -926,7 +949,7 @@ function attachWorkbenchSession(sessionId: string, label?: string): void {
 }
 
 function sendWorkbenchInput(data: string): void {
-  if (!data) return;
+  if (!data || !isStudioAdmin()) return;
   wsClient?.send({
     type: "terminal:input",
     sessionId: state.wbActiveSessionId,
@@ -937,6 +960,33 @@ function sendWorkbenchInput(data: string): void {
 function mountWorkbenchTerminal(): void {
   const container = document.getElementById("workbench-xterm");
   if (!container) return;
+  if (!isStudioAdmin()) {
+    disposeWorkbenchXterm();
+    const role = state.bootstrap?.user?.role || "viewer";
+    const desc =
+      role === "editor"
+        ? "You are signed in as a Studio Editor. You can inspect Preview, edit code in the Code drawer, and run draft checks; interactive shell access requires Studio Admin."
+        : "You are signed in as a Studio Viewer (read-only). You can inspect the Preview, Data & Mail, and History; editing, publishing, and shell access require a higher role.";
+    container.innerHTML = `
+      <div id="workbench-role-notice" class="workbench-role-notice">
+        <span class="role-pill">${escapeHtml(role)}</span>
+        <h3>Shell terminal requires Studio Admin</h3>
+        <p>${escapeHtml(desc)}</p>
+        <div class="ops-inline-actions">
+          <button type="button" class="btn btn-sm" id="btn-role-open-code">Open Code viewer</button>
+          <button type="button" class="btn btn-sm" id="btn-role-open-preview">View Preview</button>
+        </div>
+      </div>
+    `;
+    document.getElementById("btn-role-open-code")?.addEventListener("click", () => {
+      void toggleExpertDrawer();
+    });
+    document.getElementById("btn-role-open-preview")?.addEventListener("click", () => {
+      state.mobilePane = "preview";
+      renderMobilePaneSwitch();
+    });
+    return;
+  }
   if (wbXterm && container.querySelector(".xterm")) {
     try {
       wbFitAddon?.fit();
@@ -1192,6 +1242,7 @@ function renderRoot(): void {
     app.innerHTML = `
       <div id="studio-workspace-shell" class="studio-shell">
         <header id="topbar-root" class="topbar"></header>
+        <div id="approval-banner-root"></div>
         <main id="main-root" class="studio-main"></main>
         <div id="drawer-root"></div>
         <div id="expert-root"></div>
@@ -1202,11 +1253,29 @@ function renderRoot(): void {
   }
 
   renderTopbar();
+  renderApprovalBanner();
   renderMainBody();
   renderSideDrawer();
   renderExpertDrawer();
   renderModal();
   renderToasts();
+}
+
+function renderApprovalBanner(): void {
+  const host = document.getElementById("approval-banner-root");
+  const b = state.bootstrap;
+  if (!host || !b) return;
+  const approvals = b.pendingApprovals ?? [];
+  const role = b.user.role ?? "admin";
+  host.innerHTML = renderApprovalBannerHtml(approvals, role);
+  bindApprovalBanner(
+    host,
+    (nextApprovals) => {
+      b.pendingApprovals = nextApprovals;
+      renderApprovalBanner();
+    },
+    (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info")
+  );
 }
 
 // ==================== AUTH SIGN-IN SCREEN ====================
@@ -1370,6 +1439,7 @@ function renderTopbar(): void {
         <div class="site-subline">
           <span id="ws-status-dot" class="ws-dot is-${escapeHtml(state.wsState)}" title="Realtime connection: ${escapeHtml(state.wsState)}"></span>
           <span>ALOHA Live · Single-URL · Zero-Build</span>
+          ${b.user.role && b.user.role !== "admin" ? `<span class="role-pill" id="topbar-role-pill">${escapeHtml(b.user.role)}</span>` : ""}
         </div>
       </div>
     </div>
@@ -1410,7 +1480,7 @@ function renderTopbar(): void {
         config.liveHeld
           ? `<button id="btn-held" class="btn is-active" title="Manage live version in History">${icon("lock", 14)} Live held</button>`
           : isSafePublish ? `
-        <button id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" title="${pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
+        <button id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" ${!isStudioAdmin() ? "disabled" : ""} title="${!isStudioAdmin() ? "Publishing requires Studio Admin role" : pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
           ${icon(pendingCount > 0 ? "rocket" : "check", 14)}
           <span>${pendingCount > 0 ? "Publish" : "Published"}</span>
           ${pendingCount > 0 ? `<span class="count-pill">${escapeHtml(pendingCount)}</span>` : ""}
@@ -2386,8 +2456,30 @@ function renderPreviewChrome(): void {
       ${statusPill}
       <span class="preview-origin" title="${escapeHtml(displayUrl)}">${escapeHtml(displayUrl)}</span>
     </div>
-    <span class="pill" style="flex-shrink:0;">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
+    <div class="preview-chrome-right">
+      <select id="preview-persona-select" class="preview-persona-select" aria-label="Preview persona" title="Preview as role">
+        <option value="guest" ${state.previewPersona === "guest" ? "selected" : ""}>As: Guest</option>
+        <option value="member" ${state.previewPersona === "member" ? "selected" : ""}>As: Member</option>
+        <option value="admin" ${state.previewPersona === "admin" ? "selected" : ""}>As: Admin</option>
+      </select>
+      <span class="pill preview-theme-pill" style="flex-shrink:0;">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
+    </div>
   `;
+
+  chrome.querySelector<HTMLSelectElement>("#preview-persona-select")?.addEventListener("change", async (ev) => {
+    const persona = (ev.target as HTMLSelectElement).value as PreviewPersona;
+    try {
+      const res = await studioApi.setPreviewPersona(persona);
+      state.previewPersona = res.persona;
+      b.previewUrl = res.previewUrl;
+      b.previewToken = res.previewToken;
+      syncPreviewIframeSrc(true);
+      addToast(`Preview switched to ${persona}.`, "info");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Could not switch preview persona.", "danger");
+      renderPreviewChrome();
+    }
+  });
 }
 
 // ==================== SIDE DRAWER DISPATCHER (APPEARANCE / SKILLS / HEAL LOG / GUIDE) ====================
@@ -3344,6 +3436,10 @@ function renderDataTab(main: HTMLElement): void {
                 <span><span class="btn-label-desktop">Cloudron </span>Mail</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.mailLogs.length)}</span>
               </button>
+              <button type="button" class="subtab ${state.dataSubTab === "ops" ? "is-active" : ""}" data-data-sub="ops">
+                ${icon("clock", 14)}
+                <span>Ops</span>
+              </button>
             </div>
             <button id="btn-refresh-data" type="button" class="btn" title="Refresh data" ${state.dataLoading ? "disabled" : ""}>
               ${icon("refresh", 14)}
@@ -3356,7 +3452,9 @@ function renderDataTab(main: HTMLElement): void {
             ? renderUsersSubtabHtml()
             : state.dataSubTab === "tables"
               ? renderTablesSubtabHtml()
-              : renderMailSubtabHtml(b.config)
+              : state.dataSubTab === "mail"
+                ? renderMailSubtabHtml(b.config)
+                : `<div id="ops-subtab-host"></div>`
         }
       </div>
     </div>
@@ -3370,12 +3468,25 @@ function renderDataTab(main: HTMLElement): void {
   });
 
   document.getElementById("btn-refresh-data")?.addEventListener("click", () => {
+    if (state.dataSubTab === "ops") {
+      renderMainBody();
+      return;
+    }
     void refreshDataTab();
   });
 
   if (state.dataSubTab === "users") bindUsersEvents(main);
   else if (state.dataSubTab === "tables") bindTablesEvents(main);
-  else bindMailEvents();
+  else if (state.dataSubTab === "mail") bindMailEvents();
+  else {
+    const opsHost = main.querySelector<HTMLElement>("#ops-subtab-host");
+    if (opsHost) {
+      void mountOpsSubtab(opsHost, b.user.role ?? "admin", {
+        notify: (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info"),
+        onPreviewReload: () => reloadPreviewIframe()
+      });
+    }
+  }
 }
 
 function renderUsersSubtabHtml(): string {
@@ -4199,6 +4310,7 @@ function renderShareAiTab(main: HTMLElement): void {
     { id: "only_me", title: "Only Me", desc: "Protected by your Cloudron owner login", ic: "lock" },
     { id: "cloudron_team", title: "Cloudron Team", desc: "Signed-in users on your Cloudron server", ic: "users" },
     { id: "password", title: "Password", desc: "Shared link plus a site passphrase", ic: "key" },
+    { id: "invite", title: "Invite Links", desc: "Time-limited, revocable visitor invite links", ic: "external-link" },
     { id: "public", title: "Public", desc: "Open to everyone at /", ic: "globe" }
   ];
 
@@ -4391,6 +4503,9 @@ function renderShareAiTab(main: HTMLElement): void {
           }
         </section>
 
+        <!-- 2b. Invites, Studio Roles, Host-Scoped App Secrets, Owner Alerts & Git Sync -->
+        <div id="site-ops-panels"></div>
+
         <!-- 3. Zero Lock-in Export -->
         <section class="card card-pad toolbar-row">
           <div>
@@ -4412,6 +4527,26 @@ function renderShareAiTab(main: HTMLElement): void {
 
   mountQuality(main, escapeHtml);
   mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
+  const opsPanelsHost = main.querySelector<HTMLElement>("#site-ops-panels");
+  if (opsPanelsHost) {
+    mountSiteOperationsCards(
+      opsPanelsHost,
+      {
+        config: b.config,
+        role: b.user.role ?? "admin",
+        appSecrets: b.appSecrets ?? [],
+        originIsolation: b.originIsolation
+      },
+      {
+        notify: (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info"),
+        onConfigUpdated: (nextCfg) => {
+          b.config = nextCfg;
+          renderTopbar();
+        },
+        onPreviewReload: () => reloadPreviewIframe()
+      }
+    );
+  }
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
     pendingAccount = isAiAccount(id) ? id : null;

@@ -3,14 +3,14 @@ FROM ${BASE_IMAGE}
 
 ARG NODE_VERSION=24.24.0
 
-# Install OpenResty, LuaJIT, LuaRocks 5.1, Lapis, lsqlite3, etlua, pgmoon, sqlite3, zstd, curl, xz-utils, procps
+# Install OpenResty, LuaJIT, LuaRocks 5.1, Lapis, lsqlite3, etlua, pgmoon, sqlite3, postgresql-client, zstd, curl, xz-utils, procps
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     rm -f /etc/apt/sources.list.d/*redis*; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       curl xz-utils gnupg ca-certificates lsb-release build-essential git procps python3 \
-      sqlite3 libsqlite3-dev zstd \
+      sqlite3 libsqlite3-dev postgresql-client zstd \
       luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks \
       libssl-dev util-linux; \
     curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg; \

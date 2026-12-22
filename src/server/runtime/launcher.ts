@@ -1,12 +1,13 @@
 import { terminalJobsRunning } from "./terminal-activity.js";
 import net from "node:net";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAcpSession, type AcpRunResult } from "../agents/acp-adapter.js";
 
 const PTY_BRIDGE_PATH = resolve(fileURLToPath(new URL("../../../scripts/pty-bridge.py", import.meta.url)));
+const PYTHON3_BIN = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
 
 export interface RuntimeServiceSpec {
   id: "openresty-test" | "openresty-preview" | "openresty-live" | "openresty-next";
@@ -459,7 +460,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
     const cols = Math.min(240, Math.max(40, Number(spec.cols) || 100));
     const rows = Math.min(80, Math.max(12, Number(spec.rows) || 28));
     const pyArgs = ["-u", PTY_BRIDGE_PATH, String(cols), String(rows), spec.command, ...(spec.args ?? [])];
-    const child = spawn("python3", pyArgs, {
+    const child = spawn(PYTHON3_BIN, pyArgs, {
       cwd: spec.cwd,
       env: {
         HOME: spec.env.HOME || this.agentHome,

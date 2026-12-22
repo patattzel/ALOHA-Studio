@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import { promisify } from "node:util";
 import express from "express";
 import type { SiteConfig } from "../shared/types.js";
+import type { EventsDb } from "./db/events-db.js";
 import type { SelfHealService } from "./loops/self-heal.js";
 import { parseCookies, type StudioAuth } from "./security/studio-auth.js";
 import type { SecretVault } from "./security/vault.js";
@@ -241,6 +243,7 @@ export interface AppRouterOptions {
   studioAuth: StudioAuth;
   vault: SecretVault;
   selfHeal: SelfHealService;
+  eventsDb?: EventsDb;
   getSiteConfig: () => SiteConfig;
   previewErrorLogPath?: string;
 }
@@ -444,6 +447,50 @@ export class AppRouterServer {
       res.redirect(sanitizeRelativeReturnTo(req.query.returnTo));
     });
 
+    // 2c. Live-app invite link redemption
+    this.app.get("/__aloha_access/invite/:token", async (req, res) => {
+      const clientIp = getTrustedClientIp(req);
+      if (!this.checkIpRateLimit("invite", clientIp, 12, 60_000)) {
+        res.status(429).type("html").send(
+          `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>Too Many Attempts</h2><p>Please wait a minute and try again.</p></body></html>`
+        );
+        return;
+      }
+      if (!this.options.eventsDb) {
+        res.status(404).type("html").send(
+          `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>Invites Unavailable</h2></body></html>`
+        );
+        return;
+      }
+      const token = String(req.params.token ?? "").trim();
+      const redeemed = token ? this.options.eventsDb.redeemInvite(token, "live") : { ok: false as const, reason: "Invalid invite link" };
+      if (!redeemed.ok) {
+        res.status(403).type("html").send(
+          `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto"><h2>Invite Link Invalid</h2><p>${redeemed.reason.replace(/[<>&"]/g, "")}</p></body></html>`
+        );
+        return;
+      }
+
+      const invite = redeemed.invite;
+      const ttlSeconds = Math.max(300, Math.min(30 * 24 * 3600, Math.floor((new Date(invite.expiresAt).getTime() - Date.now()) / 1000)));
+      const visitorJwt = await this.options.studioAuth.signVisitorToken(
+        {
+          accessMode: "invite",
+          purpose: "visitor",
+          inviteId: invite.id,
+          inviteRole: invite.role,
+          inviteLabel: invite.label
+        },
+        ttlSeconds
+      );
+      const isHttps = this.options.studioAuth.detectHttps(req);
+      res.append(
+        "Set-Cookie",
+        `aloha_visitor_sid=${encodeURIComponent(visitorJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttlSeconds}${isHttps ? "; Secure" : ""}`
+      );
+      res.redirect("/");
+    });
+
     // 3. Main dual-origin proxy handler to OpenResty Preview / Live Unix sockets
     this.app.use(async (req, res) => {
       // Anti-spoofing: strip any client-sent X-Aloha-* and X-Forwarded-Host headers
@@ -474,8 +521,11 @@ export class AppRouterServer {
         );
       }
 
-      // Enforce 4-Mode Access Gate (when not authorized as Studio Preview)
+      // Enforce 5-Mode Access Gate (when not authorized as Studio Preview)
       let trustedUserHeaders: Record<string, string> = {};
+      if (previewAuthorized && previewClaims?.persona && previewClaims.persona !== "guest") {
+        trustedUserHeaders["x-aloha-preview-persona"] = previewClaims.persona;
+      }
       if (!previewAuthorized) {
         if (config.accessMode === "password") {
           const visitorJwt = cookies.aloha_visitor_sid;
@@ -484,10 +534,31 @@ export class AppRouterServer {
             : null;
           const storedHash = this.options.vault.getSecret("SITE_VISITOR_PASSWORD_HASH");
           const expectedVersion = storedHash ? computePasswordVersion(storedHash) : undefined;
-          if (!visitorValid || (expectedVersion && visitorValid.passwordVersion !== expectedVersion)) {
+          if (!visitorValid || visitorValid.accessMode === "invite" || (expectedVersion && visitorValid.passwordVersion !== expectedVersion)) {
             res.status(401).type("html").send(renderPasswordGateHtml());
             return;
           }
+        } else if (config.accessMode === "invite") {
+          const visitorJwt = cookies.aloha_visitor_sid;
+          const visitorValid = visitorJwt
+            ? await this.options.studioAuth.verifyVisitorToken(visitorJwt, "visitor")
+            : null;
+          const inviteActive =
+            visitorValid &&
+            visitorValid.accessMode === "invite" &&
+            (!visitorValid.inviteId ||
+              !this.options.eventsDb ||
+              !this.options.eventsDb.listInvites("live").find((i) => i.id === visitorValid.inviteId)?.revokedAt);
+          if (!inviteActive) {
+            res.status(403).type("html").send(
+              `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto">` +
+                `<h2>Invite Required</h2><p>This site is restricted to invited visitors. Ask the site owner for a valid invite link.</p>` +
+                `</body></html>`
+            );
+            return;
+          }
+          if (visitorValid.inviteRole) trustedUserHeaders["x-aloha-invite-role"] = String(visitorValid.inviteRole);
+          if (visitorValid.inviteLabel) trustedUserHeaders["x-aloha-invite-label"] = String(visitorValid.inviteLabel);
         } else if (config.accessMode === "only_me" || config.accessMode === "cloudron_team") {
           const liveSsoJwt = cookies.aloha_live_sso;
           const liveSsoClaims = liveSsoJwt
@@ -505,6 +576,7 @@ export class AppRouterServer {
                 email: studioUser.email,
                 role:
                   studioUser.authMode === "dev" ||
+                  studioUser.role === "admin" ||
                   (studioUser.groups ?? []).some((g) => ["admin", "admins", "owners"].includes(g.toLowerCase()))
                     ? "admin"
                     : "member"
@@ -660,6 +732,7 @@ export class AppRouterServer {
             return Array.isArray(value) ? value.map(fix) : fix(value);
           };
 
+          const isSse = ct.includes("text/event-stream");
           if (!isHtml) {
             res.status(status);
             for (const [k, v] of Object.entries(upstreamRes.headers)) {
@@ -667,6 +740,34 @@ export class AppRouterServer {
               if (v !== undefined && lower !== "transfer-encoding") {
                 res.setHeader(k, lower === "location" ? (rewriteLocation(v) ?? v) : v);
               }
+            }
+            if (isSse) {
+              res.setHeader("cache-control", "no-cache, no-transform");
+              res.setHeader("x-accel-buffering", "no");
+              res.setHeader("connection", "keep-alive");
+              req.socket.setTimeout(0);
+              res.flushHeaders();
+              const abortUpstream = () => {
+                upstreamReq.destroy();
+                done();
+              };
+              req.once("close", abortUpstream);
+              upstreamRes.once("end", () => {
+                req.off("close", abortUpstream);
+                if (!res.writableEnded) res.end();
+                done();
+              });
+              upstreamRes.on("error", () => {
+                req.off("close", abortUpstream);
+                if (!res.writableEnded) res.end();
+                done();
+              });
+              upstreamRes.on("data", (chunk: Buffer) => {
+                if (!res.writableEnded) {
+                  res.write(chunk);
+                }
+              });
+              return;
             }
             upstreamRes.on("error", done);
             upstreamRes.once("end", done);
@@ -786,12 +887,105 @@ export class AppRouterServer {
     });
   }
 
+  async handleUpgrade(req: http.IncomingMessage, clientSocket: Duplex, head: Buffer): Promise<void> {
+    try {
+      const config = this.options.getSiteConfig();
+      const cookies = parseCookies(req.headers.cookie);
+      const urlObj = new URL(req.url || "/", "http://localhost");
+      const queryToken = urlObj.searchParams.get("__aloha_preview_token");
+      const previewToken = queryToken ?? cookies.aloha_preview_token ?? null;
+      const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
+      const previewAuthorized = Boolean(previewClaims);
+
+      if (!previewAuthorized && config.accessMode !== "public") {
+        let allowed = false;
+        if (config.accessMode === "password" || config.accessMode === "invite") {
+          const visitorValid = cookies.aloha_visitor_sid
+            ? await this.options.studioAuth.verifyVisitorToken(cookies.aloha_visitor_sid, "visitor")
+            : null;
+          allowed = Boolean(
+            visitorValid &&
+              (config.accessMode === "invite"
+                ? visitorValid.accessMode === "invite"
+                : visitorValid.accessMode !== "invite")
+          );
+        } else if (config.accessMode === "only_me" || config.accessMode === "cloudron_team") {
+          const ssoClaims = cookies.aloha_live_sso
+            ? await this.options.studioAuth.verifyVisitorToken(cookies.aloha_live_sso, "live_sso")
+            : null;
+          const studioUser = ssoClaims?.ssoUser ? null : await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
+          const role = ssoClaims?.ssoUser?.role ?? (studioUser?.authMode === "dev" || studioUser?.role === "admin" ? "admin" : studioUser ? "member" : null);
+          allowed = Boolean(role && (config.accessMode === "cloudron_team" || role === "admin"));
+        }
+        if (!allowed) {
+          clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          clientSocket.destroy();
+          return;
+        }
+      }
+
+      const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
+      urlObj.searchParams.delete("__aloha_preview_token");
+      urlObj.searchParams.delete("aloha_preview");
+      const targetPath = `${urlObj.pathname}${urlObj.search}`;
+
+      const prefix = "aloha_draft_";
+      const reserved = /^(?:__Host-aloha_studio|aloha_(?:studio_sid|preview_token|visitor_sid|live_sso))=/;
+      const filteredCookie = (req.headers.cookie || "")
+        .split(/;\s*/)
+        .filter(Boolean)
+        .flatMap((pair) => {
+          if (previewAuthorized) return pair.startsWith(prefix) ? [pair.slice(prefix.length)] : [];
+          return reserved.test(pair) || pair.startsWith(prefix) ? [] : [pair];
+        })
+        .join("; ");
+
+      const headerLines: string[] = [`${req.method || "GET"} ${targetPath} HTTP/1.1`];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i];
+        const value = req.rawHeaders[i + 1];
+        const lower = name.toLowerCase();
+        if (lower.startsWith("x-aloha-") || lower === "x-forwarded-host" || lower === "cookie") continue;
+        if (previewAuthorized && (lower === "authorization" || lower === "referer")) continue;
+        headerLines.push(`${name}: ${value}`);
+      }
+      if (filteredCookie) headerLines.push(`Cookie: ${filteredCookie}`);
+      headerLines.push("", "");
+
+      const upstream = net.createConnection({ path: socketPath }, () => {
+        upstream.write(headerLines.join("\r\n"));
+        if (head && head.length > 0) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on("error", () => {
+        if (!clientSocket.destroyed) {
+          clientSocket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+          clientSocket.destroy();
+        }
+      });
+      clientSocket.on("error", () => upstream.destroy());
+      clientSocket.on("close", () => upstream.destroy());
+      upstream.on("close", () => {
+        if (!clientSocket.destroyed) clientSocket.destroy();
+      });
+    } catch {
+      if (!clientSocket.destroyed) {
+        clientSocket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
+        clientSocket.destroy();
+      }
+    }
+  }
+
   async start(): Promise<{ port: number }> {
     if (this.server) return { port: this.boundPort };
     const host = this.options.host ?? "0.0.0.0";
     const port = this.options.port ?? 3001;
 
     this.server = http.createServer(this.app);
+    this.server.on("upgrade", (req, socket, head) => {
+      void this.handleUpgrade(req, socket, head);
+    });
     await new Promise<void>((resolve, reject) => {
       this.server!.once("error", reject);
       this.server!.listen(port, host, () => resolve());
@@ -808,6 +1002,7 @@ export class AppRouterServer {
     this.boundPort = 0;
     await new Promise<void>((resolve, reject) => {
       srv.close((err) => (err ? reject(err) : resolve()));
+      srv.closeAllConnections?.();
     });
   }
 }

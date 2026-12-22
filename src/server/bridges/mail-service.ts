@@ -29,6 +29,7 @@ export interface MailServiceConfig {
   imapSecure?: boolean;
   webhookPath?: string;
   webhookSecret?: string;
+  onWebhookFailure?: (info: { from: string; subject: string; error: string }) => void | Promise<void>;
 }
 
 export interface SendMailInput {
@@ -467,12 +468,15 @@ export class MailService {
   private readonly webhookPath: string;
   private readonly webhookSecret?: string;
 
+  private readonly onWebhookFailure?: (info: { from: string; subject: string; error: string }) => void | Promise<void>;
+
   private imapTimer: NodeJS.Timeout | null = null;
   private imapPollingInFlight = false;
 
   constructor(config: MailServiceConfig = {}) {
     this.env = config.env ?? process.env;
     this.logger = config.logger;
+    this.onWebhookFailure = config.onWebhookFailure;
 
     this.smtpServer = config.smtpServer ?? this.env.CLOUDRON_MAIL_SMTP_SERVER;
     const envSmtpPort = this.env.CLOUDRON_MAIL_SMTP_PORT
@@ -795,6 +799,16 @@ export class MailService {
         createdAt
       });
 
+      if (!ok) {
+        await Promise.resolve(
+          this.onWebhookFailure?.({
+            from: payload.from,
+            subject: payload.subject,
+            error: `Webhook HTTP ${response.statusCode}`
+          })
+        ).catch(() => undefined);
+      }
+
       return {
         ok,
         id,
@@ -815,6 +829,13 @@ export class MailService {
         errorMessage,
         createdAt
       });
+      await Promise.resolve(
+        this.onWebhookFailure?.({
+          from: payload.from,
+          subject: payload.subject,
+          error: errorMessage
+        })
+      ).catch(() => undefined);
       return { ok: false, id, errorMessage };
     }
   }

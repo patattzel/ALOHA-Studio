@@ -25,6 +25,7 @@ const MAX_AGENT_LOG_BYTES = 500 * 1024;
 export interface AgentRunInput {
   prompt: string;
   trigger: "user-prompt" | "self-heal" | "auto-review";
+  requestId?: string;
   selectedElement?: SelectedElementContext | null;
   modelOverride?: string;
   subjectHint?: string;
@@ -40,6 +41,7 @@ export interface AgentRunOutcome {
   costUsd: number;
   checkpoint?: CheckpointSummary;
   errorMessage?: string;
+  deduplicated?: boolean;
 }
 
 export type OrchestratorBroadcaster = (event: Record<string, unknown>) => void;
@@ -49,6 +51,7 @@ export class AgentOrchestrator {
   private mutex: Promise<void> = Promise.resolve();
   private activeRunId: string | null = null;
   private onCheckpointCreated?: (checkpoint: CheckpointSummary) => void;
+  private readonly approvalWaiters = new Map<string, (decision: "approved" | "rejected" | "expired") => void>();
 
   constructor(
     private readonly deps: {
@@ -65,6 +68,7 @@ export class AgentOrchestrator {
       kernboxEnabled: boolean;
       onReloadPreview: () => Promise<void>;
       broadcast: OrchestratorBroadcaster;
+      onBudgetReached?: (todayUsd: number, dailyCapUsd: number) => void | Promise<void>;
     }
   ) {}
 
@@ -78,6 +82,59 @@ export class AgentOrchestrator {
 
   getActiveRunId(): string | null {
     return this.activeRunId;
+  }
+
+  recoverOnStartup(): { interruptedRuns: number; interruptedJobs: number } {
+    const recovered = this.deps.eventsDb.recoverInterruptedRuns();
+    if (recovered.interruptedRuns > 0 || recovered.interruptedJobs > 0) {
+      const card = this.deps.eventsDb.addActivityCard({
+        runId: "recovery",
+        kind: "status",
+        title: "Recovered after Studio restart",
+        detail: `Marked ${recovered.interruptedJobs} interrupted job(s) and ${recovered.interruptedRuns} run(s) cleanly.`
+      });
+      this.deps.broadcast({ type: "card", card });
+    }
+    return recovered;
+  }
+
+  requestApproval(input: {
+    kind: "acp_permission" | "cleanup" | "publish" | "custom";
+    title: string;
+    detail: string;
+    ttlMs?: number;
+  }): { approval: import("../../shared/types.js").PendingApprovalSummary; decision: Promise<"approved" | "rejected" | "expired"> } {
+    const ttlMs = Math.max(5_000, Math.min(30 * 60 * 1000, input.ttlMs ?? 5 * 60 * 1000));
+    const approval = this.deps.eventsDb.createPendingApproval({ ...input, ttlMs });
+    this.deps.broadcast({ type: "approval_updated", approvals: this.deps.eventsDb.listPendingApprovals(false) });
+
+    const decision = new Promise<"approved" | "rejected" | "expired">((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.approvalWaiters.delete(approval.id)) {
+          this.deps.eventsDb.resolvePendingApproval(approval.id, "expired", "timeout");
+          this.deps.broadcast({ type: "approval_updated", approvals: this.deps.eventsDb.listPendingApprovals(false) });
+          resolve("expired");
+        }
+      }, ttlMs);
+      timer.unref();
+      this.approvalWaiters.set(approval.id, (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      });
+    });
+
+    return { approval, decision };
+  }
+
+  resolveApproval(id: string, decision: "approved" | "rejected", resolvedBy: string) {
+    const updated = this.deps.eventsDb.resolvePendingApproval(id, decision, resolvedBy);
+    const waiter = this.approvalWaiters.get(id);
+    if (waiter) {
+      this.approvalWaiters.delete(id);
+      waiter(decision);
+    }
+    this.deps.broadcast({ type: "approval_updated", approvals: this.deps.eventsDb.listPendingApprovals(false) });
+    return updated;
   }
 
   private appendCoordinationLog(line: string): void {
@@ -211,7 +268,37 @@ export class AgentOrchestrator {
   }
 
   enqueueRun(input: AgentRunInput): Promise<AgentRunOutcome> {
-    return this.withWorkspaceLock(() => this.executeRun(input));
+    const { job, deduplicated } = this.deps.eventsDb.enqueueAgentJob({
+      requestId: input.requestId,
+      trigger: input.trigger,
+      promptPreview: input.prompt
+    });
+    if (deduplicated) {
+      return Promise.resolve({
+        runId: job.id,
+        ok: job.status === "completed" || job.status === "running" || job.status === "queued",
+        summary: `Request '${job.requestId}' was already accepted (status: ${job.status}).`,
+        costUsd: 0,
+        deduplicated: true,
+        errorMessage: job.errorMessage ?? undefined
+      });
+    }
+    return this.withWorkspaceLock(async () => {
+      this.deps.eventsDb.updateAgentJobStatus(job.id, "running");
+      try {
+        const outcome = await this.executeRun(input);
+        this.deps.eventsDb.updateAgentJobStatus(
+          job.id,
+          outcome.ok ? "completed" : "failed",
+          outcome.ok ? null : outcome.errorMessage ?? outcome.summary
+        );
+        return outcome;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.deps.eventsDb.updateAgentJobStatus(job.id, "failed", msg);
+        throw err;
+      }
+    });
   }
 
   withWorkspaceLock<T>(work: () => Promise<T>): Promise<T> {
@@ -273,6 +360,7 @@ export class AgentOrchestrator {
       this.emitCard(run.id, "error", "Daily AI budget cap reached", msg);
       this.activeRunId = null;
       this.deps.broadcast({ type: "run_end", runId: run.id, status: "blocked", costUsd: 0, summary: msg });
+      await Promise.resolve(this.deps.onBudgetReached?.(budgetBefore.todayUsd, config.dailyBudgetUsd)).catch(() => undefined);
       return { runId: run.id, ok: false, summary: msg, costUsd: 0, errorMessage: msg };
     }
 

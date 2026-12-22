@@ -23,19 +23,24 @@ const MAX_PENDING_STATES = 1000;
 const DEV_AUTH_RATE_LIMIT_MAX = 10;
 const DEV_AUTH_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 
+import type { PreviewPersona, StudioRole } from "../../shared/types.js";
+
 export interface StudioUser {
   id: string;
   username: string;
   name: string;
   email?: string;
   groups?: string[];
-  authMode: "oidc" | "dev";
+  authMode: "oidc" | "dev" | "invite";
+  role?: StudioRole;
+  inviteId?: string;
 }
 
 export interface PreviewTokenPayload {
   sub?: string;
   mode?: "preview" | "live";
   commitSha?: string | null;
+  persona?: PreviewPersona;
   [key: string]: unknown;
 }
 
@@ -58,9 +63,12 @@ export type VisitorTokenPurpose = "visitor" | "live_handoff" | "live_sso";
 
 export interface VisitorTokenPayload {
   siteId?: string;
-  accessMode?: "password" | "only_me" | "cloudron_team";
+  accessMode?: "password" | "only_me" | "cloudron_team" | "invite";
   version?: number;
   passwordVersion?: string;
+  inviteId?: string;
+  inviteRole?: string;
+  inviteLabel?: string;
   ssoUser?: VisitorSsoUser;
   purpose?: VisitorTokenPurpose;
   ttlSeconds?: number;
@@ -454,7 +462,9 @@ export class StudioAuth {
       name: string;
       email?: string;
       groups?: string[];
-      authMode: "oidc" | "dev";
+      authMode: "oidc" | "dev" | "invite";
+      role?: StudioRole;
+      inviteId?: string;
     } = {
       typ: TYP_STUDIO_SESSION,
       sub: user.id,
@@ -467,6 +477,12 @@ export class StudioAuth {
     }
     if (user.groups) {
       claims.groups = user.groups;
+    }
+    if (user.role) {
+      claims.role = user.role;
+    }
+    if (user.inviteId) {
+      claims.inviteId = user.inviteId;
     }
 
     return new SignJWT(claims)
@@ -489,10 +505,15 @@ export class StudioAuth {
         typeof payload.sub !== "string" ||
         typeof payload.username !== "string" ||
         typeof payload.name !== "string" ||
-        (payload.authMode !== "oidc" && payload.authMode !== "dev")
+        (payload.authMode !== "oidc" && payload.authMode !== "dev" && payload.authMode !== "invite")
       ) {
         return null;
       }
+
+      const role =
+        payload.role === "admin" || payload.role === "editor" || payload.role === "viewer"
+          ? payload.role
+          : undefined;
 
       return {
         id: payload.sub,
@@ -502,7 +523,9 @@ export class StudioAuth {
         groups: Array.isArray(payload.groups)
           ? payload.groups.filter((g): g is string => typeof g === "string")
           : undefined,
-        authMode: payload.authMode
+        authMode: payload.authMode,
+        role,
+        inviteId: typeof payload.inviteId === "string" ? payload.inviteId : undefined
       };
     } catch {
       return null;

@@ -29,7 +29,9 @@ import type {
 import { validateAppDirectory } from "../security/lua-gate.js";
 
 const execFileAsync = promisify(execFile);
-const VALID_SNAPSHOT_NAME = /^snap_[0-9]+_[a-f0-9]+\.sqlite\.zst$/;
+const VALID_SNAPSHOT_NAME = /^snap_[0-9]+_[a-f0-9]+\.(?:sqlite|pg)\.zst$/;
+const VALID_UPLOADS_SNAPSHOT_NAME = /^snap_[0-9]+_[a-f0-9]+\.uploads\.tar\.zst$/;
+const MAX_UPLOADS_SNAPSHOT_BYTES = 100 * 1024 * 1024; // 100 MiB
 
 export class WorkspaceChanged extends Error {
   constructor() { super("Workspace changed during testing. Run checks again."); }
@@ -53,6 +55,8 @@ export interface TimeMachineOptions {
   appRepoDir: string;
   publishedDir: string;
   appDbPath: string;
+  uploadsDir?: string;
+  postgresUrl?: string;
   snapshotsDir: string;
   gitDir?: string;
   templatesDir: string;
@@ -245,13 +249,78 @@ export class TimeMachine {
     }
   }
 
-  async takeDbSnapshot(): Promise<{ filename: string; bytes: number } | null> {
-    if (!existsSync(this.options.appDbPath)) {
+  private measureDirBytes(dir: string, cap: number): { files: number; bytes: number; exceeded: boolean } {
+    let files = 0;
+    let bytes = 0;
+    const walk = (cur: string): boolean => {
+      for (const entry of readdirSync(cur)) {
+        const full = join(cur, entry);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          if (!walk(full)) return false;
+        } else if (st.isFile()) {
+          files += 1;
+          bytes += st.size;
+          if (bytes > cap) return false;
+        }
+      }
+      return true;
+    };
+    const ok = existsSync(dir) ? walk(dir) : true;
+    return { files, bytes, exceeded: !ok };
+  }
+
+  private async takeUploadsSnapshot(stamp: string, uid: string): Promise<string | null> {
+    const uploadsDir = this.options.uploadsDir;
+    if (!uploadsDir || !existsSync(uploadsDir)) return null;
+    const stats = this.measureDirBytes(uploadsDir, MAX_UPLOADS_SNAPSHOT_BYTES);
+    if (stats.files === 0 || stats.exceeded) return null;
+
+    const tarTmp = join(this.options.snapshotsDir, `snap_${stamp}_${uid}.uploads.tar`);
+    const zstName = `snap_${stamp}_${uid}.uploads.tar.zst`;
+    const zstPath = join(this.options.snapshotsDir, zstName);
+    try {
+      await execFileAsync("tar", ["-cf", tarTmp, "-C", uploadsDir, "."], { timeout: 30_000 });
+      await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, tarTmp], { timeout: 30_000 });
+      chmodSync(zstPath, 0o600);
+      return zstName;
+    } catch {
+      rmSync(zstPath, { force: true });
+      return null;
+    } finally {
+      rmSync(tarTmp, { force: true });
+    }
+  }
+
+  async takeDbSnapshot(): Promise<{ filename: string; bytes: number; uploadsFilename?: string | null } | null> {
+    const pgUrl = this.options.postgresUrl?.trim();
+    if (!pgUrl && !existsSync(this.options.appDbPath)) {
       return null;
     }
     mkdirSync(this.options.snapshotsDir, { recursive: true, mode: 0o700 });
     const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
     const uid = crypto.randomBytes(4).toString("hex");
+
+    if (pgUrl) {
+      const rawTmp = join(this.options.snapshotsDir, `snap_${stamp}_${uid}.pg.dump`);
+      const zstName = `snap_${stamp}_${uid}.pg.zst`;
+      const zstPath = join(this.options.snapshotsDir, zstName);
+      try {
+        await execFileAsync("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "-f", rawTmp, pgUrl], {
+          timeout: 60_000
+        });
+        await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, rawTmp], { timeout: 30_000 });
+        chmodSync(zstPath, 0o600);
+        const size = statSync(zstPath).size;
+        const uploadsFilename = await this.takeUploadsSnapshot(stamp, uid);
+        this.pruneSnapshots();
+        return { filename: zstName, bytes: size, uploadsFilename };
+      } finally {
+        rmSync(rawTmp, { force: true });
+      }
+    }
+
     const rawTmp = join(this.options.snapshotsDir, `snap_${stamp}_${uid}.sqlite`);
     const zstName = `snap_${stamp}_${uid}.sqlite.zst`;
     const zstPath = join(this.options.snapshotsDir, zstName);
@@ -264,8 +333,9 @@ export class TimeMachine {
       await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, rawTmp], { timeout: 30_000 });
       chmodSync(zstPath, 0o600);
       const size = statSync(zstPath).size;
+      const uploadsFilename = await this.takeUploadsSnapshot(stamp, uid);
       this.pruneSnapshots();
-      return { filename: zstName, bytes: size };
+      return { filename: zstName, bytes: size, uploadsFilename };
     } finally {
       rmSync(rawTmp, { force: true });
     }
@@ -277,11 +347,54 @@ export class TimeMachine {
         .filter((f) => VALID_SNAPSHOT_NAME.test(f))
         .sort()
         .reverse();
+      const keepPrefixes = new Set(files.slice(0, this.maxSnapshots).map((f) => f.replace(/\.(?:sqlite|pg)\.zst$/, "")));
       for (const stale of files.slice(this.maxSnapshots)) {
         rmSync(join(this.options.snapshotsDir, stale), { force: true });
       }
+      for (const up of readdirSync(this.options.snapshotsDir).filter((f) => VALID_UPLOADS_SNAPSHOT_NAME.test(f))) {
+        const prefix = up.replace(/\.uploads\.tar\.zst$/, "");
+        if (!keepPrefixes.has(prefix)) {
+          rmSync(join(this.options.snapshotsDir, up), { force: true });
+        }
+      }
     } catch {
       // ignore pruning failures
+    }
+  }
+
+  async syncLiveToPreview(previewDbPath: string, mode: "schema_only" | "full"): Promise<{ tablesCopied: number; mode: "schema_only" | "full" }> {
+    if (!existsSync(this.options.appDbPath)) {
+      throw new Error("Live SQLite database does not exist yet.");
+    }
+    const tmpCopy = `${previewDbPath}.sync.${Date.now()}`;
+    try {
+      mkdirSync(dirname(previewDbPath), { recursive: true, mode: 0o2770 });
+      const escaped = tmpCopy.replace(/'/g, "''");
+      await execFileAsync("sqlite3", [this.options.appDbPath, `VACUUM INTO '${escaped}';`], { timeout: 30_000 });
+      const tableList = await execFileAsync(
+        "sqlite3",
+        [tmpCopy, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"],
+        { timeout: 10_000 }
+      );
+      const tables = tableList.stdout
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (mode === "schema_only" && tables.length > 0) {
+        const stmts = [
+          "PRAGMA foreign_keys = OFF;",
+          ...tables.filter((t) => t !== "_aloha_migrations").map((t) => `DELETE FROM "${t.replace(/"/g, '""')}";`),
+          "PRAGMA foreign_keys = ON;"
+        ].join("\n");
+        await execFileAsync("sqlite3", [tmpCopy, stmts], { timeout: 15_000 });
+      }
+      chmodSync(tmpCopy, 0o660);
+      rmSync(`${previewDbPath}-wal`, { force: true });
+      rmSync(`${previewDbPath}-shm`, { force: true });
+      renameSync(tmpCopy, previewDbPath);
+      return { tablesCopied: tables.length, mode };
+    } finally {
+      rmSync(tmpCopy, { force: true });
     }
   }
 
@@ -318,6 +431,7 @@ export class TimeMachine {
         `Model: ${opts.model}`,
         `Trigger: ${opts.trigger}`,
         ...(snap ? [`Snapshot-DB: ${snap.filename}`] : []),
+        ...(snap?.uploadsFilename ? [`Snapshot-Uploads: ${snap.uploadsFilename}`] : []),
         `Cost-USD: ${opts.costUsd.toFixed(4)}`
       ].join("\n");
 
@@ -344,6 +458,7 @@ export class TimeMachine {
         model: opts.model,
         snapshotDb: snap?.filename ?? null,
         snapshotBytes: snap?.bytes ?? null,
+        snapshotUploads: snap?.uploadsFilename ?? null,
         costUsd: opts.costUsd,
         createdAt,
         isPublished: publish,
@@ -506,6 +621,7 @@ export class TimeMachine {
         return m ? m[1].trim() : null;
       };
       const snapName = getTrailer("Snapshot-DB");
+      const uploadsSnapName = getTrailer("Snapshot-Uploads");
       let snapshotBytes: number | null = null;
       if (snapName) {
         const snapPath = join(this.options.snapshotsDir, snapName);
@@ -527,6 +643,7 @@ export class TimeMachine {
         model: getTrailer("Model") ?? "default",
         snapshotDb: snapName,
         snapshotBytes,
+        snapshotUploads: uploadsSnapName,
         costUsd: costRaw ? Number.parseFloat(costRaw) || 0 : 0,
         createdAt,
         isPublished: publishedCommitSha === sha,
@@ -587,6 +704,34 @@ export class TimeMachine {
       throw new Error(`Checkpoint ${opts.sha} not found`);
     }
 
+    const restoreUploadsIfPresent = async () => {
+      if (!this.options.uploadsDir || !target.snapshotUploads || !VALID_UPLOADS_SNAPSHOT_NAME.test(target.snapshotUploads)) {
+        return;
+      }
+      const snapRoot = resolve(this.options.snapshotsDir);
+      const upZstPath = resolve(snapRoot, target.snapshotUploads);
+      if (!upZstPath.startsWith(snapRoot + "/") || !existsSync(upZstPath)) return;
+      const tmpTar = join(snapRoot, `.uploads-restore-${Date.now()}.tar`);
+      const stageDir = join(dirname(this.options.uploadsDir), `.uploads-stage-${Date.now()}`);
+      try {
+        await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpTar, upZstPath], { timeout: 30_000 });
+        mkdirSync(stageDir, { recursive: true, mode: 0o2770 });
+        await execFileAsync("tar", ["-xf", tmpTar, "-C", stageDir], { timeout: 30_000 });
+        // Replace existing contents in place while keeping directory ownership/mode intact
+        mkdirSync(this.options.uploadsDir, { recursive: true, mode: 0o2770 });
+        for (const entry of readdirSync(this.options.uploadsDir)) {
+          rmSync(join(this.options.uploadsDir, entry), { recursive: true, force: true });
+        }
+        for (const entry of readdirSync(stageDir)) {
+          cpSync(join(stageDir, entry), join(this.options.uploadsDir, entry), { recursive: true });
+        }
+        this.setGroupWritableRecursive(this.options.uploadsDir);
+      } finally {
+        rmSync(tmpTar, { force: true });
+        rmSync(stageDir, { recursive: true, force: true });
+      }
+    };
+
     const restoreData = async () => {
       if (!target.snapshotDb || !VALID_SNAPSHOT_NAME.test(target.snapshotDb)) {
         throw new Error(`Checkpoint ${target.shortSha} does not have a valid database snapshot`);
@@ -596,6 +741,24 @@ export class TimeMachine {
       if (!zstPath.startsWith(snapRoot + "/") || !existsSync(zstPath)) {
         throw new Error(`Snapshot file missing or invalid: ${target.snapshotDb}`);
       }
+
+      if (target.snapshotDb.endsWith(".pg.zst")) {
+        const pgUrl = this.options.postgresUrl?.trim();
+        if (!pgUrl) throw new Error("PostgreSQL URL not configured for restoring a Postgres snapshot");
+        const tmpDump = join(snapRoot, `.pg-restore-${Date.now()}.dump`);
+        try {
+          await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpDump, zstPath], { timeout: 30_000 });
+          if (opts.beforeDatabaseSwap) await opts.beforeDatabaseSwap();
+          await execFileAsync("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-acl", "-d", pgUrl, tmpDump], {
+            timeout: 60_000
+          });
+          await restoreUploadsIfPresent();
+        } finally {
+          rmSync(tmpDump, { force: true });
+        }
+        return;
+      }
+
       const tmpRestoreDb = `${this.options.appDbPath}.restore.${Date.now()}`;
       try {
         await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpRestoreDb, zstPath], { timeout: 30_000 });
@@ -616,6 +779,7 @@ export class TimeMachine {
         rmSync(`${this.options.appDbPath}-wal`, { force: true });
         rmSync(`${this.options.appDbPath}-shm`, { force: true });
         renameSync(tmpRestoreDb, this.options.appDbPath);
+        await restoreUploadsIfPresent();
       } finally {
         rmSync(tmpRestoreDb, { force: true });
       }

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.0] - 2026-12-22
+
+- Scheduled jobs registered via `aloha.cron` now run automatically on schedule against the live worker with persistent run history, manual execution, and removal in Data & Mail → Ops.
+- Receive rate-limited owner email alerts via Cloudron Mail on auto-rollbacks, daily AI budget limits, cron failures, and inbound mail webhook failures.
+- Store host-scoped external API keys (`{{SECRET:NAME}}`) in Site & Access; keys are injected only by the control plane for matching allowed hosts and never exposed to app code. The Lua SDK (`v0.2.0`) also adds `aloha.http.has_secret`, `aloha.db.migrate`, `aloha.csv`, and `aloha.ical`.
+- Time Machine snapshots now include `uploads/` alongside SQLite or PostgreSQL (`pg_dump`/`pg_restore`), release checks test migrations against an isolated live-DB copy, and Data & Mail → Ops adds 1-click Live→Preview DB sync.
+- Live apps now support unbuffered Server-Sent Events (`text/event-stream`) and WebSocket upgrades through the ALOHA router.
+- Collaborate safely with graded Studio roles (`admin`, `editor`, `viewer`), revocable time- and use-limited invite links for Studio and Live sites (`Invite only` access mode), a mobile/desktop pending-approval banner, durable restart-safe agent jobs, a Preview persona switcher (`Guest`/`Member`/`Admin`), and optional HTTPS Git remote sync.
+
 ## [0.10.1] - 2026-12-20
 
 - Studio refreshes the review result after a connection interruption or a return from the background on a phone. See the current step and elapsed time in the guard log.

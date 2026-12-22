@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { DataReview } from "./data-review.js";
 import { serveAgent } from "./agents/local-tools.js";
 import { installGuides, projectContext, writeContext } from "./agents/workspace-guide.js";
@@ -12,10 +14,12 @@ import type { SiteConfig } from "../shared/types.js";
 import { reviewScreenshots } from "./agents/visual-review.js";
 import { AgentOrchestrator } from "./agents/agent-orchestrator.js";
 import { AppRouterServer } from "./app-router.js";
-import { BridgeServer } from "./bridges/bridge-server.js";
+import { BridgeServer, matchesAllowedHost } from "./bridges/bridge-server.js";
 import { MailService } from "./bridges/mail-service.js";
 import { DataInspector } from "./data-inspector.js";
 import { EventsDb } from "./db/events-db.js";
+import { CronScheduler } from "./loops/cron-scheduler.js";
+import { OwnerAlertService } from "./loops/owner-alerts.js";
 import { SelfHealService } from "./loops/self-heal.js";
 import { LocalDirectRuntimeBackend, SocketLauncherBackend, type RuntimeBackend } from "./runtime/launcher.js";
 import { CheckFailure, Kernbox } from "./runtime/kernbox.js";
@@ -24,8 +28,10 @@ import { LlmProxyServer, type LlmProxyUpstreamUrls } from "./security/llm-proxy.
 import { StudioAuth } from "./security/studio-auth.js";
 import { SecretVault } from "./security/vault.js";
 import { StudioServer, type StudioServerOptions } from "./studio-server.js";
+import { GitRemoteManager } from "./versioning/git-remote.js";
 import { TimeMachine, WorkspaceChanged } from "./versioning/time-machine.js";
 
+const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
 export interface AlohaPlatformOptions {
@@ -56,6 +62,8 @@ export interface AlohaPlatformHandle {
   dataInspector: DataInspector;
   orchestrator: AgentOrchestrator;
   selfHeal: SelfHealService;
+  cronScheduler: CronScheduler;
+  ownerAlerts: OwnerAlertService;
   openresty: OpenRestyManager;
   appRouter: AppRouterServer;
   studioServer: StudioServer;
@@ -254,13 +262,55 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const liveSocketPath = join(runDir, "live-sockets", "live.sock");
   const launcherSocketPath = env.ALOHA_LAUNCHER_SOCKET || join(runDir, "launcher.sock");
 
+  let ownerAlertsRef: OwnerAlertService | null = null;
   const mailService = new MailService({
     env,
     webhookSecret: bridgeToken,
     logger: (record) => {
       eventsDb.addMailLog(record);
+    },
+    onWebhookFailure: async ({ from, subject, error }) => {
+      await ownerAlertsRef?.notify({
+        kind: "mail_hook_failure",
+        key: `mail_hook:${subject.slice(0, 40)}`,
+        subject: "Inbound mail hook failed",
+        body: `Inbound email from ${from} ("${subject}") could not be delivered to /_hooks/mail.\nError: ${error}`
+      });
     }
   });
+
+  const ownerAlerts = new OwnerAlertService({
+    mailService,
+    eventsDb,
+    getSiteConfig,
+    broadcast: (ev) => studioServerRef?.broadcast(ev)
+  });
+  ownerAlertsRef = ownerAlerts;
+
+  const resolveAppSecret = (name: string, targetUrl: URL): { ok: true; value: string } | { ok: false; error: string } => {
+    const cleanName = name.trim().toUpperCase();
+    const policy = eventsDb.getAppSecretPolicy(cleanName);
+    if (!policy) {
+      return { ok: false, error: `App secret '${cleanName}' has no host policy configured` };
+    }
+    const hostAllowed = policy.allowedHosts.some((pattern) => matchesAllowedHost(targetUrl, pattern));
+    if (!hostAllowed) {
+      return {
+        ok: false,
+        error: `App secret '${cleanName}' is not allowed for host '${targetUrl.host}'`
+      };
+    }
+    const value = vault.getSecret(`APP_SECRET_${cleanName}`);
+    if (!value) {
+      return { ok: false, error: `App secret '${cleanName}' value is missing in vault` };
+    }
+    return { ok: true, value };
+  };
+
+  const hasAppSecret = (name: string): boolean => {
+    const cleanName = name.trim().toUpperCase();
+    return Boolean(eventsDb.getAppSecretPolicy(cleanName) && vault.getSecret(`APP_SECRET_${cleanName}`));
+  };
 
   const bridgeServer = new BridgeServer({
     socketPath: bridgeSocketPath,
@@ -270,7 +320,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     getAllowedInternalHosts: () => getSiteConfig().allowedInternalHosts,
     onCronRegister: (job) => {
       eventsDb.upsertCronJob(job.name, job.schedule, job.path);
-    }
+    },
+    onCronUnregister: (name) => {
+      eventsDb.deleteCronJob(name);
+    },
+    resolveAppSecret,
+    hasAppSecret
   });
 
   const sandbox = (dir: string, sockets: string) => {
@@ -279,7 +334,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     const mail = new MailService({ env: {}, webhookSecret: token });
     return {
       mail,
-      bridge: new BridgeServer({ socketPath: socket, bridgeToken: token, mailService: mail, offline: true }),
+      bridge: new BridgeServer({ socketPath: socket, bridgeToken: token, mailService: mail, offline: true, hasAppSecret }),
       config: {
         dbPath: join(dir, "test.db"), uploadsDir: join(dir, "uploads"),
         bridgeToken: token, bridgeSocketPath: socket, cronToken: crypto.randomBytes(32).toString("hex"),
@@ -366,11 +421,21 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     appRepoDir,
     publishedDir,
     appDbPath,
+    uploadsDir,
+    postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
     snapshotsDir,
     gitDir: join(studioDir, "app-repo.git"),
     templatesDir: join(REPO_ROOT, "templates"),
     vendorDir: join(REPO_ROOT, "vendor", "static"),
     luaSdkDir: join(REPO_ROOT, "lua")
+  });
+
+  const gitRemote = new GitRemoteManager({
+    gitDir: join(studioDir, "app-repo.git"),
+    workTree: appRepoDir,
+    tempDir: join(studioDir, "tmp-git"),
+    getAllowedInternalHosts: () => getSiteConfig().allowedInternalHosts,
+    allowLocalPathForTests: Boolean(env.ALOHA_ALLOW_LOCAL_GIT_REMOTE)
   });
 
   dataReview = new DataReview(timeMachine, () => active?.appRoot);
@@ -400,11 +465,13 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const reviews = join(appBaseDir, "reviews");
   const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean, revision: number | undefined) => {
     const account = baseline ? null : getSiteConfig().agentConfig.accountAdapter;
+    const uiEnv: Record<string, string> = { PATH: process.env.PATH!, HOME: process.env.HOME || "/tmp" };
+    if (process.env.PLAYWRIGHT_BROWSERS_PATH) uiEnv.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
     const result = await runtimeBackend.runShortTask({
       command: join(REPO_ROOT, "scripts", "aloha-ui.mjs"),
       args: [socketPath, "--review"],
       cwd: root,
-      env: { PATH: process.env.PATH!, HOME: process.env.HOME || "/tmp" },
+      env: uiEnv,
       timeoutMs: 120_000
     });
     if (result.timedOut) throw Error("Firefox checks timed out. Live version unchanged.");
@@ -428,6 +495,49 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       if (account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
     }
     return lines.join("\n").slice(0, 3000) + (account ? "\nVisual review passed" : "");
+  };
+
+  const checkLiveDbMigrationCopy = async (root: string, data: string, socketPath: string): Promise<string | null> => {
+    if (env.CLOUDRON_POSTGRESQL_URL || !existsSync(appDbPath)) return null;
+    const migrationDb = join(data, "migration-check.db");
+    const migSandbox = sandbox(join(data, "migration-run"), "checks");
+    migSandbox.config.dbPath = migrationDb;
+    try {
+      mkdirSync(join(data, "migration-run"), { recursive: true, mode: 0o2770 });
+      const escaped = migrationDb.replace(/'/g, "''");
+      await execFileAsync("sqlite3", [appDbPath, `VACUUM INTO '${escaped}';`], { timeout: 20_000 });
+      const tableCheck = await execFileAsync(
+        "sqlite3",
+        [migrationDb, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"],
+        { timeout: 10_000 }
+      );
+      if (Number.parseInt(tableCheck.stdout.trim(), 10) <= 0) return null;
+      chmodSync(migrationDb, 0o660);
+      await migSandbox.bridge.start();
+      try {
+        await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, migSandbox);
+        if (!(await probeUnixHealth(socketPath, "/"))) {
+          throw new CheckFailure("Candidate failed against a copy of the live database schema. Live version unchanged.");
+        }
+      } finally {
+        try { await runtimeBackend.stopService("openresty-test"); }
+        finally { await migSandbox.bridge.stop(); }
+      }
+      const integrity = await execFileAsync("sqlite3", [migrationDb, "PRAGMA integrity_check;"], { timeout: 15_000 });
+      if (integrity.stdout.trim().toLowerCase() !== "ok") {
+        throw new CheckFailure("Migration check failed SQLite integrity_check on a copy of the live database.");
+      }
+      const fk = await execFileAsync("sqlite3", [migrationDb, "PRAGMA foreign_key_check;"], { timeout: 15_000 });
+      if (fk.stdout.trim().length > 0) {
+        throw new CheckFailure("Migration check detected broken foreign keys on a copy of the live database.");
+      }
+      return "Live-DB copy migration check passed";
+    } finally {
+      rmSync(migrationDb, { force: true });
+      rmSync(`${migrationDb}-wal`, { force: true });
+      rmSync(`${migrationDb}-shm`, { force: true });
+      rmSync(join(data, "migration-run"), { recursive: true, force: true });
+    }
   };
 
   const runChecks = async (tree: string, record: Report, revision: number | undefined, baseline = false) => {
@@ -460,6 +570,11 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       } finally {
         try { await runtimeBackend.stopService("openresty-test"); }
         finally { await test.bridge.stop(); }
+      }
+      if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+      if (!baseline) {
+        const migResult = await checkLiveDbMigrationCopy(root, data, socketPath);
+        if (migResult) results.push(migResult);
       }
       if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
       if (!baseline && kernbox.enabled) results.push(await kernbox.run(tree, test.config.dbPath));
@@ -557,8 +672,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     return false;
   };
 
+  let cronScheduler: CronScheduler | null = null;
   let stopAgent: (() => Promise<void>) | undefined;
   const stopPartial = async () => {
+    cronScheduler?.stop();
     await stopAgent?.();
     if (startedMailPolling) mailService.stopImapPolling();
     if (studioServer) await studioServer.stop().catch(() => undefined);
@@ -612,10 +729,18 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       },
       broadcast: (ev) => {
         studioServerRef?.broadcast(ev);
+      },
+      onBudgetReached: async (todayUsd, dailyCapUsd) => {
+        await ownerAlerts.notify({
+          kind: "budget_cap",
+          key: `budget:${new Date().toISOString().slice(0, 10)}`,
+          subject: "Daily AI budget cap reached",
+          body: `Today's metered AI spend (\$${todayUsd.toFixed(2)}) reached your daily cap of \$${dailyCapUsd.toFixed(2)}.`
+        });
       }
     });
 
-
+    orchestrator.recoverOnStartup();
 
     const selfHeal = new SelfHealService({
       eventsDb,
@@ -627,7 +752,33 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       broadcast: (ev) => {
         studioServerRef?.broadcast(ev);
       },
-      isWorkspaceActivelyEdited: () => orchestrator.isBusy()
+      isWorkspaceActivelyEdited: () => orchestrator.isBusy(),
+      onRollbackAlert: async ({ route, errorClass, rolledBackToSha }) => {
+        await ownerAlerts.notify({
+          kind: "rollback",
+          key: `rollback:${route}:${errorClass}`,
+          subject: `Auto-rollback triggered on ${route}`,
+          body: `Repeated ${errorClass} errors on ${route} tripped the self-healing circuit breaker. Live site was safely restored to ${rolledBackToSha?.slice(0, 7) ?? "the previous working version"}.`
+        });
+      }
+    });
+
+    cronScheduler = new CronScheduler({
+      eventsDb,
+      getLiveSocketPath: () => active?.socketPath,
+      cronToken,
+      bridgeToken,
+      onRunCompleted: (run) => {
+        studioServerRef?.broadcast({ type: "cron_run", run });
+      },
+      onJobFailed: async (res) => {
+        await ownerAlerts.notify({
+          kind: "cron_failure",
+          key: `cron:${res.jobName}`,
+          subject: `Scheduled job '${res.jobName}' failed`,
+          body: `Cron job '${res.jobName}' (${res.path}) failed.\nError: ${res.errorMessage ?? `HTTP ${res.statusCode}`}`
+        });
+      }
     });
 
     orchestrator.setPostCommitHook((cp) => {
@@ -663,6 +814,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       studioAuth,
       vault,
       selfHeal,
+      eventsDb,
       getSiteConfig,
       previewErrorLogPath: join(runDir, "nginx-preview", "logs", "error.log")
     });
@@ -690,6 +842,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       host,
       port: requestedStudioPort,
       previewMail: preview.mail,
+      previewDbPath: preview.config.dbPath,
       kernboxEnabled: kernbox.enabled,
       webDistDir: join(REPO_ROOT, "dist", "web"),
       toolsDir,
@@ -701,6 +854,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       dataInspector,
       orchestrator,
       selfHeal,
+      cronScheduler,
+      ownerAlerts,
+      gitRemote,
       mailService,
       bridgeServer,
       llmProxy,
@@ -714,6 +870,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       allowedStudioUsers,
       allowedStudioGroups,
       liveAppHandler: appRouter.getExpressApp(),
+      liveUpgradeHandler: (req, socket, head) => appRouter!.handleUpgrade(req, socket, head),
       getOpenRestySocketsHealth: async () => ({
         preview: await checkPreviewHealth().catch(()=>false),
         live: await probeUnixHealth(active!.socketPath)
@@ -736,6 +893,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     mailService.startImapPolling(() => active!.socketPath, 30_000);
     startedMailPolling = true;
+    cronScheduler.start();
 
     let repoWatcher: FSWatcher | null = null;
     let reloadDebounce: NodeJS.Timeout | null = null;
@@ -841,6 +999,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       dataInspector,
       orchestrator,
       selfHeal,
+      cronScheduler,
+      ownerAlerts,
       openresty,
       appRouter,
       studioServer,

@@ -108,4 +108,13 @@ function M.delete(url, opts)
   return M.request(req_opts)
 end
 
+function M.has_secret(name)
+  local clean = util.trim(name):upper()
+  if clean == "" then
+    return false
+  end
+  local res = bridge.post("/internal/http/has-secret", { name = clean })
+  return type(res) == "table" and res.configured == true
+end
+
 return M

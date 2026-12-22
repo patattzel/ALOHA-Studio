@@ -1,14 +1,21 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type {
   ActivityCard,
+  AgentJobSummary,
+  AppSecretSummary,
   ChatMessageRecord,
+  CronRunSummary,
   ErrorEventRecord,
+  InviteSummary,
   MailLogRecord,
+  PendingApprovalSummary,
   SelectedElementContext,
-  SiteConfig
+  SiteConfig,
+  StudioRole,
+  StudioRoleAssignment
 } from "../../shared/types.js";
 
 export interface AgentRunRecord {
@@ -17,7 +24,7 @@ export interface AgentRunRecord {
   provider: string;
   model: string;
   trigger: string;
-  status: "running" | "completed" | "failed" | "blocked";
+  status: "running" | "completed" | "failed" | "blocked" | "interrupted";
   rawLog: string;
   costUsd: number;
   startedAt: string;
@@ -31,6 +38,8 @@ export interface CronJobRecord {
   lastRunAt: string | null;
   createdAt: string;
 }
+
+export type CronRunRecord = CronRunSummary;
 
 export class EventsDb {
   private readonly db: DatabaseSync;
@@ -128,6 +137,74 @@ export class EventsDb {
         path TEXT NOT NULL,
         last_run_at TEXT,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS cron_runs (
+        id TEXT PRIMARY KEY,
+        job_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        trigger TEXT NOT NULL,
+        status_code INTEGER NOT NULL,
+        ok INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        response_preview TEXT NOT NULL DEFAULT '',
+        error_message TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_jobs (
+        id TEXT PRIMARY KEY,
+        request_id TEXT UNIQUE,
+        trigger TEXT NOT NULL,
+        prompt_preview TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS pending_approvals (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        resolved_at TEXT,
+        resolved_by TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS invites (
+        id TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        scope TEXT NOT NULL,
+        role TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        max_uses INTEGER NOT NULL DEFAULT 1,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'owner'
+      );
+
+      CREATE TABLE IF NOT EXISTS studio_roles (
+        subject TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        role TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (subject, kind)
+      );
+
+      CREATE TABLE IF NOT EXISTS app_secret_policies (
+        name TEXT PRIMARY KEY,
+        allowed_hosts_json TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
       );
     `);
   }
@@ -698,6 +775,15 @@ export class EventsDb {
       .run(new Date().toISOString(), name);
   }
 
+  markCronJobRun(name: string): void {
+    this.markCronJobRan(name);
+  }
+
+  deleteCronJob(name: string): boolean {
+    const res = this.db.prepare("DELETE FROM cron_jobs WHERE name = ?").run(name);
+    return Number(res.changes) > 0;
+  }
+
   listCronJobs(): CronJobRecord[] {
     const rows = this.db
       .prepare("SELECT name, schedule, path, last_run_at, created_at FROM cron_jobs ORDER BY name ASC")
@@ -715,5 +801,606 @@ export class EventsDb {
       lastRunAt: row.last_run_at,
       createdAt: row.created_at
     }));
+  }
+
+  addCronRun(entry: Omit<CronRunRecord, "id"> & { id?: string }): CronRunRecord {
+    const record: CronRunRecord = {
+      id: entry.id ?? randomUUID(),
+      jobName: entry.jobName,
+      path: entry.path,
+      trigger: entry.trigger,
+      statusCode: entry.statusCode,
+      ok: entry.ok,
+      durationMs: entry.durationMs,
+      responsePreview: entry.responsePreview.slice(0, 500),
+      errorMessage: entry.errorMessage ?? null,
+      startedAt: entry.startedAt,
+      finishedAt: entry.finishedAt
+    };
+    this.db
+      .prepare(
+        `INSERT INTO cron_runs (id, job_name, path, trigger, status_code, ok, duration_ms, response_preview, error_message, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        record.id,
+        record.jobName,
+        record.path,
+        record.trigger,
+        record.statusCode,
+        record.ok ? 1 : 0,
+        record.durationMs,
+        record.responsePreview,
+        record.errorMessage,
+        record.startedAt,
+        record.finishedAt
+      );
+    // Keep bounded history (last 200 runs)
+    this.db
+      .prepare(
+        `DELETE FROM cron_runs WHERE id NOT IN (SELECT id FROM cron_runs ORDER BY started_at DESC LIMIT 200)`
+      )
+      .run();
+    return record;
+  }
+
+  listCronRuns(limit = 50): CronRunRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, job_name, path, trigger, status_code, ok, duration_ms, response_preview, error_message, started_at, finished_at
+         FROM cron_runs ORDER BY started_at DESC LIMIT ?`
+      )
+      .all(limit) as Array<{
+      id: string;
+      job_name: string;
+      path: string;
+      trigger: "scheduled" | "manual";
+      status_code: number;
+      ok: number;
+      duration_ms: number;
+      response_preview: string;
+      error_message: string | null;
+      started_at: string;
+      finished_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      jobName: r.job_name,
+      path: r.path,
+      trigger: r.trigger,
+      statusCode: r.status_code,
+      ok: r.ok === 1,
+      durationMs: r.duration_ms,
+      responsePreview: r.response_preview,
+      errorMessage: r.error_message,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at
+    }));
+  }
+
+  // --- Persistent Agent Job Queue & Crash Recovery ---
+
+  enqueueAgentJob(input: {
+    id?: string;
+    requestId?: string | null;
+    trigger: string;
+    promptPreview: string;
+  }): { job: AgentJobSummary; deduplicated: boolean } {
+    const reqId = input.requestId?.trim() || null;
+    if (reqId) {
+      const existing = this.getAgentJobByRequestId(reqId);
+      if (existing) {
+        return { job: existing, deduplicated: true };
+      }
+    }
+    const now = new Date().toISOString();
+    const job: AgentJobSummary = {
+      id: input.id ?? randomUUID(),
+      requestId: reqId,
+      trigger: input.trigger,
+      promptPreview: input.promptPreview.replace(/\s+/g, " ").trim().slice(0, 240),
+      status: "queued",
+      attempts: 1,
+      errorMessage: null,
+      createdAt: now,
+      startedAt: null,
+      finishedAt: null
+    };
+    this.db
+      .prepare(
+        `INSERT INTO agent_jobs (id, request_id, trigger, prompt_preview, status, attempts, error_message, created_at, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(job.id, job.requestId, job.trigger, job.promptPreview, job.status, job.attempts, null, job.createdAt, null, null);
+    return { job, deduplicated: false };
+  }
+
+  getAgentJobByRequestId(requestId: string): AgentJobSummary | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, request_id, trigger, prompt_preview, status, attempts, error_message, created_at, started_at, finished_at
+         FROM agent_jobs WHERE request_id = ?`
+      )
+      .get(requestId) as
+      | {
+          id: string;
+          request_id: string | null;
+          trigger: string;
+          prompt_preview: string;
+          status: AgentJobSummary["status"];
+          attempts: number;
+          error_message: string | null;
+          created_at: string;
+          started_at: string | null;
+          finished_at: string | null;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      requestId: r.request_id,
+      trigger: r.trigger,
+      promptPreview: r.prompt_preview,
+      status: r.status,
+      attempts: r.attempts,
+      errorMessage: r.error_message,
+      createdAt: r.created_at,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at
+    };
+  }
+
+  updateAgentJobStatus(id: string, status: AgentJobSummary["status"], errorMessage?: string | null): void {
+    const now = new Date().toISOString();
+    if (status === "running") {
+      this.db
+        .prepare("UPDATE agent_jobs SET status = ?, started_at = COALESCE(started_at, ?) WHERE id = ?")
+        .run(status, now, id);
+    } else if (status === "completed" || status === "failed" || status === "interrupted") {
+      this.db
+        .prepare("UPDATE agent_jobs SET status = ?, error_message = ?, finished_at = ? WHERE id = ?")
+        .run(status, errorMessage ?? null, now, id);
+    } else {
+      this.db
+        .prepare("UPDATE agent_jobs SET status = ?, error_message = ? WHERE id = ?")
+        .run(status, errorMessage ?? null, id);
+    }
+  }
+
+  listAgentJobs(limit = 40): AgentJobSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, request_id, trigger, prompt_preview, status, attempts, error_message, created_at, started_at, finished_at
+         FROM agent_jobs ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(limit) as Array<{
+      id: string;
+      request_id: string | null;
+      trigger: string;
+      prompt_preview: string;
+      status: AgentJobSummary["status"];
+      attempts: number;
+      error_message: string | null;
+      created_at: string;
+      started_at: string | null;
+      finished_at: string | null;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      requestId: r.request_id,
+      trigger: r.trigger,
+      promptPreview: r.prompt_preview,
+      status: r.status,
+      attempts: r.attempts,
+      errorMessage: r.error_message,
+      createdAt: r.created_at,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at
+    }));
+  }
+
+  recoverInterruptedRuns(): { interruptedRuns: number; interruptedJobs: number } {
+    const now = new Date().toISOString();
+    const r1 = this.db
+      .prepare("UPDATE agent_runs SET status = 'failed', finished_at = ? WHERE status = 'running'")
+      .run(now);
+    const r2 = this.db
+      .prepare(
+        "UPDATE agent_jobs SET status = 'interrupted', error_message = COALESCE(error_message, 'Studio restarted before completion'), finished_at = ? WHERE status IN ('running', 'queued', 'awaiting_approval')"
+      )
+      .run(now);
+    const r3 = this.db
+      .prepare(
+        "UPDATE pending_approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'"
+      )
+      .run(now);
+    void r3;
+    return {
+      interruptedRuns: Number(r1.changes),
+      interruptedJobs: Number(r2.changes)
+    };
+  }
+
+  // --- Mobile Approval Gate ---
+
+  createPendingApproval(input: {
+    kind: PendingApprovalSummary["kind"];
+    title: string;
+    detail: string;
+    ttlMs?: number;
+  }): PendingApprovalSummary {
+    const now = Date.now();
+    const ttl = Math.max(5_000, Math.min(30 * 60 * 1000, input.ttlMs ?? 5 * 60 * 1000));
+    const rec: PendingApprovalSummary = {
+      id: randomUUID(),
+      kind: input.kind,
+      title: input.title.slice(0, 160),
+      detail: input.detail.slice(0, 800),
+      status: "pending",
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + ttl).toISOString(),
+      resolvedAt: null,
+      resolvedBy: null
+    };
+    this.db
+      .prepare(
+        `INSERT INTO pending_approvals (id, kind, title, detail, status, created_at, expires_at, resolved_at, resolved_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`
+      )
+      .run(rec.id, rec.kind, rec.title, rec.detail, rec.status, rec.createdAt, rec.expiresAt);
+    return rec;
+  }
+
+  listPendingApprovals(includeResolved = false, limit = 30): PendingApprovalSummary[] {
+    const now = new Date().toISOString();
+    this.db
+      .prepare("UPDATE pending_approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending' AND expires_at <= ?")
+      .run(now, now);
+    const rows = this.db
+      .prepare(
+        `SELECT id, kind, title, detail, status, created_at, expires_at, resolved_at, resolved_by
+         FROM pending_approvals
+         WHERE (? = 1 OR status = 'pending')
+         ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(includeResolved ? 1 : 0, limit) as Array<{
+      id: string;
+      kind: PendingApprovalSummary["kind"];
+      title: string;
+      detail: string;
+      status: PendingApprovalSummary["status"];
+      created_at: string;
+      expires_at: string;
+      resolved_at: string | null;
+      resolved_by: string | null;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      title: r.title,
+      detail: r.detail,
+      status: r.status,
+      createdAt: r.created_at,
+      expiresAt: r.expires_at,
+      resolvedAt: r.resolved_at,
+      resolvedBy: r.resolved_by
+    }));
+  }
+
+  resolvePendingApproval(
+    id: string,
+    decision: "approved" | "rejected" | "expired",
+    resolvedBy: string
+  ): PendingApprovalSummary | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE pending_approvals SET status = ?, resolved_at = ?, resolved_by = ?
+         WHERE id = ? AND status = 'pending'`
+      )
+      .run(decision, now, resolvedBy, id);
+    const r = this.db
+      .prepare(
+        `SELECT id, kind, title, detail, status, created_at, expires_at, resolved_at, resolved_by
+         FROM pending_approvals WHERE id = ?`
+      )
+      .get(id) as
+      | {
+          id: string;
+          kind: PendingApprovalSummary["kind"];
+          title: string;
+          detail: string;
+          status: PendingApprovalSummary["status"];
+          created_at: string;
+          expires_at: string;
+          resolved_at: string | null;
+          resolved_by: string | null;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      kind: r.kind,
+      title: r.title,
+      detail: r.detail,
+      status: r.status,
+      createdAt: r.created_at,
+      expiresAt: r.expires_at,
+      resolvedAt: r.resolved_at,
+      resolvedBy: r.resolved_by
+    };
+  }
+
+  // --- Invite Links (Studio & Live App) ---
+
+  private hashInviteToken(token: string): string {
+    return createHash("sha256").update(token, "utf8").digest("hex");
+  }
+
+  createInvite(input: {
+    scope: "studio" | "live";
+    role: string;
+    label?: string;
+    maxUses?: number;
+    ttlSeconds?: number;
+    createdBy?: string;
+  }): { invite: InviteSummary; token: string } {
+    const token = randomBytes(24).toString("base64url");
+    const tokenHash = this.hashInviteToken(token);
+    const now = Date.now();
+    // Bounded 1 minute to 90 days (default 7 days)
+    const ttlSec = Math.max(60, Math.min(90 * 24 * 3600, Math.floor(input.ttlSeconds ?? 7 * 24 * 3600)));
+    const maxUses = Math.max(1, Math.min(1000, Math.floor(input.maxUses ?? 1)));
+    const invite: InviteSummary = {
+      id: randomUUID(),
+      scope: input.scope,
+      role: input.role,
+      label: (input.label ?? "").trim().slice(0, 80),
+      maxUses,
+      usedCount: 0,
+      expiresAt: new Date(now + ttlSec * 1000).toISOString(),
+      revokedAt: null,
+      createdAt: new Date(now).toISOString(),
+      createdBy: (input.createdBy ?? "owner").slice(0, 80)
+    };
+    this.db
+      .prepare(
+        `INSERT INTO invites (id, token_hash, scope, role, label, max_uses, used_count, expires_at, revoked_at, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)`
+      )
+      .run(
+        invite.id,
+        tokenHash,
+        invite.scope,
+        invite.role,
+        invite.label,
+        invite.maxUses,
+        invite.expiresAt,
+        invite.createdAt,
+        invite.createdBy
+      );
+    return { invite, token };
+  }
+
+  redeemInvite(token: string, expectedScope: "studio" | "live"): { ok: true; invite: InviteSummary } | { ok: false; reason: string } {
+    const tokenHash = this.hashInviteToken(token);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT id, scope, role, label, max_uses, used_count, expires_at, revoked_at, created_at, created_by
+           FROM invites WHERE token_hash = ?`
+        )
+        .get(tokenHash) as
+        | {
+            id: string;
+            scope: "studio" | "live";
+            role: string;
+            label: string;
+            max_uses: number;
+            used_count: number;
+            expires_at: string;
+            revoked_at: string | null;
+            created_at: string;
+            created_by: string;
+          }
+        | undefined;
+      if (!row || row.scope !== expectedScope) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "Invalid invite link" };
+      }
+      if (row.revoked_at) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "This invite link has been revoked" };
+      }
+      if (new Date(row.expires_at).getTime() <= Date.now()) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "This invite link has expired" };
+      }
+      if (row.used_count >= row.max_uses) {
+        this.db.exec("ROLLBACK");
+        return { ok: false, reason: "This invite link has reached its usage limit" };
+      }
+      this.db.prepare("UPDATE invites SET used_count = used_count + 1 WHERE id = ?").run(row.id);
+      this.db.exec("COMMIT");
+      return {
+        ok: true,
+        invite: {
+          id: row.id,
+          scope: row.scope,
+          role: row.role,
+          label: row.label,
+          maxUses: row.max_uses,
+          usedCount: row.used_count + 1,
+          expiresAt: row.expires_at,
+          revokedAt: row.revoked_at,
+          createdAt: row.created_at,
+          createdBy: row.created_by
+        }
+      };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  listInvites(scope?: "studio" | "live"): InviteSummary[] {
+    const rows = (scope
+      ? this.db
+          .prepare(
+            `SELECT id, scope, role, label, max_uses, used_count, expires_at, revoked_at, created_at, created_by
+             FROM invites WHERE scope = ? ORDER BY created_at DESC LIMIT 100`
+          )
+          .all(scope)
+      : this.db
+          .prepare(
+            `SELECT id, scope, role, label, max_uses, used_count, expires_at, revoked_at, created_at, created_by
+             FROM invites ORDER BY created_at DESC LIMIT 100`
+          )
+          .all()) as Array<{
+      id: string;
+      scope: "studio" | "live";
+      role: string;
+      label: string;
+      max_uses: number;
+      used_count: number;
+      expires_at: string;
+      revoked_at: string | null;
+      created_at: string;
+      created_by: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      scope: r.scope,
+      role: r.role,
+      label: r.label,
+      maxUses: r.max_uses,
+      usedCount: r.used_count,
+      expiresAt: r.expires_at,
+      revokedAt: r.revoked_at,
+      createdAt: r.created_at,
+      createdBy: r.created_by
+    }));
+  }
+
+  revokeInvite(id: string): boolean {
+    const res = this.db
+      .prepare("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?")
+      .run(new Date().toISOString(), id);
+    return Number(res.changes) > 0;
+  }
+
+  // --- Graded Studio Role Assignments ---
+
+  listStudioRoles(): StudioRoleAssignment[] {
+    const rows = this.db
+      .prepare("SELECT subject, kind, role, updated_at FROM studio_roles ORDER BY kind ASC, subject ASC")
+      .all() as Array<{
+      subject: string;
+      kind: "user" | "group";
+      role: StudioRole;
+      updated_at: string;
+    }>;
+    return rows.map((r) => ({
+      subject: r.subject,
+      kind: r.kind,
+      role: r.role,
+      updatedAt: r.updated_at
+    }));
+  }
+
+  upsertStudioRole(subject: string, kind: "user" | "group", role: StudioRole): StudioRoleAssignment {
+    const cleanSubject = subject.trim().toLowerCase();
+    if (!cleanSubject || cleanSubject.length > 120) {
+      throw new Error("Subject must be a non-empty username, email, or group name");
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO studio_roles (subject, kind, role, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(subject, kind) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`
+      )
+      .run(cleanSubject, kind, role, now);
+    return { subject: cleanSubject, kind, role, updatedAt: now };
+  }
+
+  deleteStudioRole(subject: string, kind: "user" | "group"): boolean {
+    const res = this.db
+      .prepare("DELETE FROM studio_roles WHERE subject = ? AND kind = ?")
+      .run(subject.trim().toLowerCase(), kind);
+    return Number(res.changes) > 0;
+  }
+
+  // --- App Secret Policies (Host-Scoped Credential Injection for aloha.http) ---
+
+  listAppSecretPolicies(): Array<{ name: string; allowedHosts: string[]; description: string; updatedAt: string }> {
+    const rows = this.db
+      .prepare("SELECT name, allowed_hosts_json, description, updated_at FROM app_secret_policies ORDER BY name ASC")
+      .all() as Array<{
+      name: string;
+      allowed_hosts_json: string;
+      description: string;
+      updated_at: string;
+    }>;
+    return rows.map((r) => ({
+      name: r.name,
+      allowedHosts: JSON.parse(r.allowed_hosts_json) as string[],
+      description: r.description,
+      updatedAt: r.updated_at
+    }));
+  }
+
+  getAppSecretPolicy(name: string): { name: string; allowedHosts: string[]; description: string; updatedAt: string } | null {
+    const r = this.db
+      .prepare("SELECT name, allowed_hosts_json, description, updated_at FROM app_secret_policies WHERE name = ?")
+      .get(name) as
+      | { name: string; allowed_hosts_json: string; description: string; updated_at: string }
+      | undefined;
+    if (!r) return null;
+    return {
+      name: r.name,
+      allowedHosts: JSON.parse(r.allowed_hosts_json) as string[],
+      description: r.description,
+      updatedAt: r.updated_at
+    };
+  }
+
+  upsertAppSecretPolicy(name: string, allowedHosts: string[], description = ""): AppSecretSummary {
+    const cleanName = name.trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(cleanName)) {
+      throw new Error("App secret name must match ^[A-Z][A-Z0-9_]{1,63}$ (e.g. STRIPE_KEY)");
+    }
+    const cleanHosts = Array.from(
+      new Set(
+        allowedHosts
+          .map((h) => h.trim().toLowerCase())
+          .filter((h) => h.length > 0 && h !== "*" && !h.includes("/") && !h.includes("://"))
+      )
+    );
+    if (cleanHosts.length === 0) {
+      throw new Error("At least one specific allowed target host is required (e.g. api.stripe.com)");
+    }
+    for (const h of cleanHosts) {
+      if (!/^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$/.test(h) &&
+          !/^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/.test(h)) {
+        throw new Error(`Invalid allowed host pattern: ${h}`);
+      }
+    }
+    const now = new Date().toISOString();
+    const cleanDesc = description.trim().slice(0, 160);
+    this.db
+      .prepare(
+        `INSERT INTO app_secret_policies (name, allowed_hosts_json, description, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET allowed_hosts_json = excluded.allowed_hosts_json, description = excluded.description, updated_at = excluded.updated_at`
+      )
+      .run(cleanName, JSON.stringify(cleanHosts), cleanDesc, now);
+    return { name: cleanName, allowedHosts: cleanHosts, description: cleanDesc, configured: true, updatedAt: now };
+  }
+
+  deleteAppSecretPolicy(name: string): boolean {
+    const res = this.db.prepare("DELETE FROM app_secret_policies WHERE name = ?").run(name.trim().toUpperCase());
+    return Number(res.changes) > 0;
   }
 }

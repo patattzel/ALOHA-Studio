@@ -1,4 +1,8 @@
-export type AccessMode = "only_me" | "cloudron_team" | "password" | "public";
+export type AccessMode = "only_me" | "cloudron_team" | "password" | "invite" | "public";
+
+export type StudioRole = "admin" | "editor" | "viewer";
+
+export type PreviewPersona = "guest" | "member" | "admin";
 
 export type PublishMode = "safe" | "turbo";
 
@@ -30,6 +34,15 @@ export type RestoreMode = "code_only" | "code_and_data";
 export type HealthState = "healthy" | "healing" | "reviewing" | "rolled_back" | "error";
 
 export type MailDirection = "outbound" | "inbound";
+
+export interface OwnerAlertConfig {
+  enabled: boolean;
+  email: string;
+  onRollback: boolean;
+  onBudgetCap: boolean;
+  onCronFailure: boolean;
+  onMailHookFailure: boolean;
+}
 
 export interface ThemeTokens {
   preset: ThemePresetId;
@@ -64,6 +77,7 @@ export interface SiteConfig {
   mailTo: string;
   postgresConfigured: boolean;
   allowedInternalHosts: string[];
+  ownerAlerts?: OwnerAlertConfig;
   agentConfig: AgentConfig;
 }
 
@@ -124,6 +138,7 @@ export interface CheckpointSummary {
   model: string;
   snapshotDb: string | null;
   snapshotBytes: number | null;
+  snapshotUploads?: string | null;
   costUsd: number;
   createdAt: string;
   isPublished: boolean;
@@ -202,6 +217,98 @@ export interface SecretMetaSummary {
   valueLength: number;
 }
 
+export interface AppSecretSummary {
+  name: string;
+  allowedHosts: string[];
+  description?: string;
+  configured: boolean;
+  updatedAt: string;
+}
+
+export interface CronJobSummary {
+  name: string;
+  schedule: string;
+  path: string;
+  lastRunAt: string | null;
+  createdAt: string;
+}
+
+export interface CronRunSummary {
+  id: string;
+  jobName: string;
+  path: string;
+  trigger: "scheduled" | "manual";
+  statusCode: number;
+  ok: boolean;
+  durationMs: number;
+  responsePreview: string;
+  errorMessage: string | null;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface InviteSummary {
+  id: string;
+  scope: "studio" | "live";
+  role: string;
+  label: string;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface StudioRoleAssignment {
+  subject: string;
+  kind: "user" | "group";
+  role: StudioRole;
+  updatedAt: string;
+}
+
+export interface PendingApprovalSummary {
+  id: string;
+  kind: "acp_permission" | "cleanup" | "publish" | "custom";
+  title: string;
+  detail: string;
+  status: "pending" | "approved" | "rejected" | "expired";
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+}
+
+export interface AgentJobSummary {
+  id: string;
+  requestId: string | null;
+  trigger: string;
+  promptPreview: string;
+  status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "interrupted";
+  attempts: number;
+  errorMessage: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface GitRemoteSummary {
+  url: string;
+  branch: string;
+  enabled: boolean;
+  hasToken: boolean;
+  lastSyncAt: string | null;
+  lastSyncStatus: "ok" | "error" | null;
+  lastSyncMessage: string | null;
+}
+
+export interface OriginIsolationStatus {
+  mode: "dual-origin" | "same-origin";
+  studioOrigin: string;
+  liveOrigin: string;
+  note: string;
+}
+
 export interface CliToolStatus {
   id: Exclude<AgentAdapterId, "acp" | "direct-llm" | "custom">;
   name: string;
@@ -236,7 +343,8 @@ export interface StudioBootstrapPayload {
     username: string;
     name: string;
     email?: string;
-    authMode: "oidc" | "dev";
+    authMode: "oidc" | "dev" | "invite";
+    role?: StudioRole;
   };
   config: SiteConfig;
   health: HealthStatus;
@@ -247,6 +355,10 @@ export interface StudioBootstrapPayload {
   cards: ActivityCard[];
   checkpoints: CheckpointSummary[];
   secrets: SecretMetaSummary[];
+  appSecrets?: AppSecretSummary[];
+  pendingApprovals?: PendingApprovalSummary[];
+  originIsolation?: OriginIsolationStatus;
+  studioCsrfToken?: string;
   cliTools: CliToolStatus[];
   previewUrl: string;
   previewToken: string;

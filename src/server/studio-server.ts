@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
+import type { Duplex } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -15,8 +17,13 @@ import {
 } from "../shared/theme-presets.js";
 import type {
   AgentConfig,
+  AppSecretSummary,
+  OriginIsolationStatus,
+  OwnerAlertConfig,
+  PreviewPersona,
   SiteConfig,
   StudioBootstrapPayload,
+  StudioRole,
   TerminalPresetId,
   ThemeTokens
 } from "../shared/types.js";
@@ -35,6 +42,8 @@ import type { BridgeServer } from "./bridges/bridge-server.js";
 import type { MailService } from "./bridges/mail-service.js";
 import { hashScryptPassword, type DataInspector } from "./data-inspector.js";
 import type { EventsDb } from "./db/events-db.js";
+import type { CronScheduler } from "./loops/cron-scheduler.js";
+import { resolveOwnerAlertConfig, type OwnerAlertService } from "./loops/owner-alerts.js";
 import type { SelfHealService } from "./loops/self-heal.js";
 import type { RuntimeBackend, TerminalHandle } from "./runtime/launcher.js";
 import type { OpenRestyManager } from "./runtime/openresty-manager.js";
@@ -46,6 +55,7 @@ import {
   importEncryptedAiProfile,
   type SecretVault
 } from "./security/vault.js";
+import { validateGitRemoteUrl, type GitRemoteConfig, type GitRemoteManager } from "./versioning/git-remote.js";
 import { LuaGateBlockedError, type TimeMachine } from "./versioning/time-machine.js";
 
 function sanitizeRelativePath(raw: unknown): string {
@@ -65,6 +75,7 @@ export interface StudioServerOptions {
   webDistDir: string;
   toolsDir: string;
   previewSocketPath: string;
+  previewDbPath?: string;
   previewMail: MailService;
   kernboxEnabled: boolean;
   eventsDb: EventsDb;
@@ -74,6 +85,9 @@ export interface StudioServerOptions {
   dataInspector: DataInspector;
   orchestrator: AgentOrchestrator;
   selfHeal: SelfHealService;
+  cronScheduler?: CronScheduler;
+  ownerAlerts?: OwnerAlertService;
+  gitRemote?: GitRemoteManager;
   mailService: MailService;
   bridgeServer: BridgeServer;
   llmProxy: LlmProxyServer;
@@ -87,6 +101,7 @@ export interface StudioServerOptions {
   allowedStudioUsers?: string[];
   allowedStudioGroups?: string[];
   liveAppHandler?: express.Express;
+  liveUpgradeHandler?: (req: http.IncomingMessage, socket: Duplex, head: Buffer) => Promise<void>;
   getOpenRestySocketsHealth: () => Promise<{ preview: boolean; live: boolean }>;
 }
 
@@ -218,22 +233,50 @@ export class StudioServer {
     return false;
   }
 
-  private isStudioAuthorized(user: StudioUser, claimOwnerIfUnset = true): boolean {
-    if (user.authMode === "dev") {
-      return true;
+  private resolveStudioRole(user: StudioUser, claimOwnerIfUnset = true): StudioRole | null {
+    if (user.authMode === "invite") {
+      if (user.inviteId) {
+        const inv = this.options.eventsDb.listInvites("studio").find((i) => i.id === user.inviteId);
+        if (!inv || inv.revokedAt || new Date(inv.expiresAt).getTime() <= Date.now()) {
+          return null;
+        }
+      }
+      // Studio invites can only grant viewer or editor, never admin.
+      return user.role === "editor" ? "editor" : "viewer";
     }
+    if (user.authMode === "dev") {
+      return user.role ?? "admin";
+    }
+
+    const roleRank: Record<StudioRole, number> = { viewer: 1, editor: 2, admin: 3 };
+    let bestRole: StudioRole | null = null;
+    const consider = (r: StudioRole | null) => {
+      if (r && (!bestRole || roleRank[r] > roleRank[bestRole])) bestRole = r;
+    };
+
+    // Check explicit DB studio_roles assignments first
+    const assignments = this.options.eventsDb.listStudioRoles();
+    const userIds = new Set(
+      [user.id, user.username, user.email].filter((v): v is string => Boolean(v)).map((v) => v.toLowerCase())
+    );
+    const userGroups = new Set((user.groups ?? []).map((g) => g.toLowerCase()));
+    for (const a of assignments) {
+      if (a.kind === "user" && userIds.has(a.subject.toLowerCase())) consider(a.role);
+      if (a.kind === "group" && userGroups.has(a.subject.toLowerCase())) consider(a.role);
+    }
+
     const allowedUsers = this.options.allowedStudioUsers ?? [];
     const allowedGroups = this.options.allowedStudioGroups ?? [];
     if (allowedUsers.length > 0 || allowedGroups.length > 0) {
       if (
         allowedUsers.includes(user.id) ||
         allowedUsers.includes(user.username) ||
-        (user.email ? allowedUsers.includes(user.email) : false)
+        (user.email ? allowedUsers.includes(user.email) : false) ||
+        (user.groups ?? []).some((g) => allowedGroups.includes(g))
       ) {
-        return true;
+        consider("admin");
       }
-      const userGroups = user.groups ?? [];
-      return userGroups.some((g) => allowedGroups.includes(g));
+      return bestRole;
     }
 
     let ownerSub = this.options.eventsDb.getSetting<string>("studio_owner_sub");
@@ -242,12 +285,86 @@ export class StudioServer {
       ownerSub = user.id;
     }
     if (ownerSub && user.id === ownerSub) {
-      return true;
+      return "admin";
     }
     const adminGroupMatch = (user.groups ?? []).some((g) =>
       ["admin", "admins", "owners"].includes(g.toLowerCase())
     );
-    return adminGroupMatch;
+    if (adminGroupMatch) {
+      consider("admin");
+    }
+    return bestRole;
+  }
+
+  private isStudioAuthorized(user: StudioUser, claimOwnerIfUnset = true): boolean {
+    return this.resolveStudioRole(user, claimOwnerIfUnset) !== null;
+  }
+
+  private hasMinimumRole(actual: StudioRole, required: StudioRole): boolean {
+    const rank: Record<StudioRole, number> = { viewer: 1, editor: 2, admin: 3 };
+    return rank[actual] >= rank[required];
+  }
+
+  private requiredRoleForApi(method: string, path: string): StudioRole {
+    const m = method.toUpperCase();
+    // Admin-only routes (secrets, publishing, restore, CLI/terminal, settings, invites/roles, git sync, alerts, cleanup)
+    if (
+      path === "/settings" ||
+      path === "/secrets" ||
+      path === "/app-secrets" ||
+      path === "/publish" ||
+      path === "/restore" ||
+      path === "/export" ||
+      path === "/terminals" ||
+      path === "/data/cleanup" ||
+      path === "/quality/mcp" ||
+      path === "/alerts/test" ||
+      path.startsWith("/cli/") ||
+      path.startsWith("/ai-profile/") ||
+      path.startsWith("/invites") ||
+      path.startsWith("/roles") ||
+      path.startsWith("/git-remote") ||
+      (path.startsWith("/approvals/") && path.endsWith("/resolve")) ||
+      (path.startsWith("/cron/") && m !== "GET")
+    ) {
+      return "admin";
+    }
+    if (m === "GET" || m === "HEAD") {
+      return "viewer";
+    }
+    return "editor";
+  }
+
+  private listAppSecrets(): AppSecretSummary[] {
+    return this.options.eventsDb.listAppSecretPolicies().map((p) => ({
+      name: p.name,
+      allowedHosts: p.allowedHosts,
+      description: p.description,
+      configured: Boolean(this.options.vault.getSecret(`APP_SECRET_${p.name}`)),
+      updatedAt: p.updatedAt
+    }));
+  }
+
+  private getOriginIsolationStatus(studioOriginUrl: string, liveOriginUrl: string): OriginIsolationStatus {
+    let sameOrigin = true;
+    try {
+      sameOrigin = new URL(studioOriginUrl).origin === new URL(liveOriginUrl).origin;
+    } catch {
+      sameOrigin = studioOriginUrl.replace(/\/+$/, "") === liveOriginUrl.replace(/\/+$/, "");
+    }
+    return sameOrigin
+      ? {
+          mode: "same-origin",
+          studioOrigin: studioOriginUrl,
+          liveOrigin: liveOriginUrl,
+          note: "Single-URL mode: Studio (/_studio) and Live App (/) share one origin. Restrict Studio admins and review custom client scripts."
+        }
+      : {
+          mode: "dual-origin",
+          studioOrigin: studioOriginUrl,
+          liveOrigin: liveOriginUrl,
+          note: "Dual-origin isolation active: Live App runs on a separate browser origin from Studio cookies."
+        };
   }
 
   broadcast(event: Record<string, unknown>): void {
@@ -269,11 +386,14 @@ export class StudioServer {
   }
 
   private async buildBootstrapPayload(user: StudioBootstrapPayload["user"]): Promise<StudioBootstrapPayload> {
-    const config = {
-      ...this.options.getSiteConfig(),
+    const rawCfg = this.options.getSiteConfig();
+    const config: SiteConfig = {
+      ...rawCfg,
+      ownerAlerts: resolveOwnerAlertConfig(rawCfg),
       liveOriginUrl: this.options.getLiveOriginUrl(),
       studioOriginUrl: this.options.getStudioOriginUrl()
     };
+    const role: StudioRole = user.role ?? "admin";
     const previewToken = await this.options.studioAuth.signPreviewToken({
       sub: user.id,
       mode: "preview",
@@ -289,14 +409,19 @@ export class StudioServer {
       config.publishedCommitSha,
       config.lastGoodCommitSha
     );
-    const secrets = this.options.vault.listSecrets();
+    const secrets = role === "admin"
+      ? this.options.vault.listSecrets().filter((s) => !s.name.startsWith("APP_SECRET_") && s.name !== "GIT_REMOTE_TOKEN")
+      : [];
+    const appSecrets = this.listAppSecrets();
+    const pendingApprovals = this.options.eventsDb.listPendingApprovals(false);
+    const originIsolation = this.getOriginIsolationStatus(config.studioOriginUrl, config.liveOriginUrl);
     const cliTools = listCliToolStatuses(this.options.toolsDir);
 
     const liveUrl = config.liveOriginUrl.replace(/\/+$/, "");
     const previewUrl = `${liveUrl}/?__aloha_preview_token=${encodeURIComponent(previewToken)}`;
 
     return {
-      user,
+      user: { ...user, role },
       kernboxEnabled: this.options.kernboxEnabled,
       config,
       health,
@@ -304,9 +429,12 @@ export class StudioServer {
       theme,
       messages,
       cards,
-      errorEvents:this.options.eventsDb.listErrorEvents(100,true),
+      errorEvents: this.options.eventsDb.listErrorEvents(100, true),
       checkpoints,
       secrets,
+      appSecrets,
+      pendingApprovals,
+      originIsolation,
       cliTools,
       previewUrl,
       previewToken,
@@ -458,7 +586,42 @@ export class StudioServer {
       res.json({ ok: true });
     });
 
-    // 3. Protect all /api/* endpoints behind authenticated, authorized Studio session + CSRF guards
+    this.app.get("/auth/invite/:token", async (req, res) => {
+      const token = String(req.params.token ?? "").trim();
+      const redeemed = token
+        ? this.options.eventsDb.redeemInvite(token, "studio")
+        : { ok: false as const, reason: "Invalid invite link" };
+      if (!redeemed.ok) {
+        res.status(403).type("html").send(
+          `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto">` +
+            `<h2>Studio Invite Invalid</h2><p>${redeemed.reason.replace(/[<>&"]/g, "")}</p>` +
+            `</body></html>`
+        );
+        return;
+      }
+      const inv = redeemed.invite;
+      const role: StudioRole = inv.role === "editor" ? "editor" : "viewer";
+      const ttlSeconds = Math.max(
+        300,
+        Math.min(7 * 24 * 3600, Math.floor((new Date(inv.expiresAt).getTime() - Date.now()) / 1000))
+      );
+      const sessionToken = await this.options.studioAuth.signSessionToken(
+        {
+          id: `invite:${inv.id}`,
+          username: `invite-${inv.id.slice(0, 6)}`,
+          name: inv.label || `Invited ${role}`,
+          authMode: "invite",
+          role,
+          inviteId: inv.id
+        },
+        ttlSeconds
+      );
+      const isHttps = this.options.studioAuth.detectHttps(req);
+      res.append("Set-Cookie", this.options.studioAuth.buildSessionCookieHeader(sessionToken, { isHttps, maxAgeSeconds: ttlSeconds }));
+      res.redirect("/_studio/");
+    });
+
+    // 3. Protect all /api/* endpoints behind authenticated, authorized Studio session + RBAC + CSRF guards
     this.app.use("/api", async (req, res, next) => {
       const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
       if (!user) {
@@ -471,8 +634,15 @@ export class StudioServer {
         });
         return;
       }
-      if (!this.isStudioAuthorized(user)) {
+      const resolvedRole = this.resolveStudioRole(user, true);
+      if (!resolvedRole) {
         res.status(403).json({ error: "Forbidden: Studio access is restricted to authorized owners/admins" });
+        return;
+      }
+
+      const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+      if (secFetchSite === "cross-site") {
+        res.status(403).json({ error: "Forbidden: Cross-site API request blocked" });
         return;
       }
 
@@ -490,7 +660,18 @@ export class StudioServer {
         }
       }
 
-      (req as express.Request & { studioUser: StudioBootstrapPayload["user"] }).studioUser = user;
+      const requiredRole = this.requiredRoleForApi(method, req.path);
+      if (!this.hasMinimumRole(resolvedRole, requiredRole)) {
+        res.status(403).json({
+          error: `Forbidden: '${requiredRole}' role required for this action (current role: '${resolvedRole}')`
+        });
+        return;
+      }
+
+      (req as express.Request & { studioUser: StudioBootstrapPayload["user"] }).studioUser = {
+        ...user,
+        role: resolvedRole
+      };
       next();
     });
 
@@ -627,9 +808,11 @@ export class StudioServer {
         });
         this.broadcast({ type: "chat", message: userMessage });
 
+        const requestId = typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim().slice(0, 120) : undefined;
         const outcome = await this.options.orchestrator.enqueueRun({
           prompt: messageText,
           trigger: "user-prompt",
+          requestId,
           selectedElement
         });
 
@@ -1097,6 +1280,19 @@ export class StudioServer {
         const cur = this.options.getSiteConfig();
         const prevSafeMode = cur.safeMode;
 
+        const curAlerts = resolveOwnerAlertConfig(cur);
+        const rawAlerts = body.ownerAlerts && typeof body.ownerAlerts === "object" ? (body.ownerAlerts as Partial<OwnerAlertConfig>) : null;
+        const nextAlerts: OwnerAlertConfig = rawAlerts
+          ? {
+              enabled: typeof rawAlerts.enabled === "boolean" ? rawAlerts.enabled : curAlerts.enabled,
+              email: typeof rawAlerts.email === "string" ? rawAlerts.email.trim().slice(0, 160) : curAlerts.email,
+              onRollback: typeof rawAlerts.onRollback === "boolean" ? rawAlerts.onRollback : curAlerts.onRollback,
+              onBudgetCap: typeof rawAlerts.onBudgetCap === "boolean" ? rawAlerts.onBudgetCap : curAlerts.onBudgetCap,
+              onCronFailure: typeof rawAlerts.onCronFailure === "boolean" ? rawAlerts.onCronFailure : curAlerts.onCronFailure,
+              onMailHookFailure: typeof rawAlerts.onMailHookFailure === "boolean" ? rawAlerts.onMailHookFailure : curAlerts.onMailHookFailure
+            }
+          : curAlerts;
+
         const nextConfig: SiteConfig = {
           ...cur,
           ...(typeof body.siteName === "string" && body.siteName.trim()
@@ -1105,6 +1301,7 @@ export class StudioServer {
           ...(body.accessMode === "only_me" ||
           body.accessMode === "cloudron_team" ||
           body.accessMode === "password" ||
+          body.accessMode === "invite" ||
           body.accessMode === "public"
             ? { accessMode: body.accessMode }
             : {}),
@@ -1126,6 +1323,7 @@ export class StudioServer {
                   .filter(Boolean)
               }
             : {}),
+          ownerAlerts: nextAlerts,
           agentConfig: {
             ...cur.agentConfig,
             ...(body.agentConfig && typeof body.agentConfig === "object"
@@ -1174,7 +1372,12 @@ export class StudioServer {
           return;
         }
         this.options.vault.setSecret(name, value);
-        res.json({ ok: true, secrets: this.options.vault.listSecrets() });
+        res.json({
+          ok: true,
+          secrets: this.options.vault
+            .listSecrets()
+            .filter((s) => !s.name.startsWith("APP_SECRET_") && s.name !== "GIT_REMOTE_TOKEN")
+        });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
       }
@@ -1193,7 +1396,12 @@ export class StudioServer {
           return;
         }
         this.options.vault.deleteSecret(name);
-        res.json({ ok: true, secrets: this.options.vault.listSecrets() });
+        res.json({
+          ok: true,
+          secrets: this.options.vault
+            .listSecrets()
+            .filter((s) => !s.name.startsWith("APP_SECRET_") && s.name !== "GIT_REMOTE_TOKEN")
+        });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
       }
@@ -1243,7 +1451,9 @@ export class StudioServer {
         res.json({
           ok: true,
           config: nextConfig,
-          secrets: this.options.vault.listSecrets(),
+          secrets: this.options.vault
+            .listSecrets()
+            .filter((s) => !s.name.startsWith("APP_SECRET_") && s.name !== "GIT_REMOTE_TOKEN"),
           importedSecretsCount
         });
       } catch (err) {
@@ -1539,7 +1749,7 @@ export class StudioServer {
 
         this.broadcast({ type: "checkpoint", checkpoint });
         this.broadcast({ type: "preview_reload" });
-        void this.options.selfHeal.runPostCommitAutoReview(checkpoint);
+        void this.options.selfHeal.runPostCommitAutoReview(checkpoint).catch(() => undefined);
         res.json({ ok: true, path: relPath, gate, checkpoint });
       } catch (err) {
         if (err instanceof LuaGateBlockedError) {
@@ -1744,6 +1954,517 @@ export class StudioServer {
       }
     });
 
+    // 8b. Cron Scheduler, Observability, Owner Alerts, App Secrets, Invites, Roles, Approvals, Personas, Preview Sync & Git Remote
+    this.app.get("/api/cron", (_req, res) => {
+      res.json({
+        ok: true,
+        jobs: this.options.eventsDb.listCronJobs(),
+        runs: this.options.eventsDb.listCronRuns(60)
+      });
+    });
+
+    this.app.post("/api/cron/:name/run", async (req, res) => {
+      try {
+        if (!this.options.cronScheduler) {
+          res.status(503).json({ error: "Cron scheduler is not active" });
+          return;
+        }
+        const name = String(req.params.name ?? "").trim();
+        const result = await this.options.cronScheduler.runJobNow(name);
+        res.json({
+          ok: true,
+          result,
+          jobs: this.options.eventsDb.listCronJobs(),
+          runs: this.options.eventsDb.listCronRuns(60)
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/cron/:name", (req, res) => {
+      const name = String(req.params.name ?? "").trim();
+      const deleted = this.options.eventsDb.deleteCronJob(name);
+      res.json({
+        ok: true,
+        deleted,
+        jobs: this.options.eventsDb.listCronJobs()
+      });
+    });
+
+    this.app.get("/api/observability", async (_req, res) => {
+      const cfg = this.options.getSiteConfig();
+      res.set("Cache-Control", "no-store").json({
+        ok: true,
+        health: await this.options.selfHeal.getHealthStatus(),
+        cronJobs: this.options.eventsDb.listCronJobs(),
+        cronRuns: this.options.eventsDb.listCronRuns(50),
+        agentJobs: this.options.eventsDb.listAgentJobs(40),
+        errorEvents: this.options.eventsDb.listErrorEvents(60, false),
+        mailLogs: this.options.eventsDb.listMailLogs(40),
+        pendingApprovals: this.options.eventsDb.listPendingApprovals(true, 30),
+        originIsolation: this.getOriginIsolationStatus(this.options.getStudioOriginUrl(), this.options.getLiveOriginUrl()),
+        postgresConfigured: cfg.postgresConfigured
+      });
+    });
+
+    this.app.post("/api/alerts/test", async (_req, res) => {
+      try {
+        if (!this.options.ownerAlerts) {
+          res.status(503).json({ error: "Owner alert service is unavailable" });
+          return;
+        }
+        const result = await this.options.ownerAlerts.notify({
+          kind: "test",
+          key: "test-alert",
+          subject: "Test owner alert",
+          body: "This is a test notification from ALOHA Studio confirming that owner alerts are wired correctly.",
+          bypassCooldown: true
+        });
+        if (!result.sent) {
+          res.status(400).json({ error: result.reason || "Could not send test alert (configure an alert email first)" });
+          return;
+        }
+        res.json({ ok: true, result });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/app-secrets", (_req, res) => {
+      res.json({ ok: true, appSecrets: this.listAppSecrets() });
+    });
+
+    this.app.post("/api/app-secrets", (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const name = typeof body.name === "string" ? body.name.trim().toUpperCase() : "";
+        const value = typeof body.value === "string" ? body.value : "";
+        const description = typeof body.description === "string" ? body.description : "";
+        const allowedHosts = Array.isArray(body.allowedHosts)
+          ? body.allowedHosts.filter((h): h is string => typeof h === "string")
+          : typeof body.allowedHosts === "string"
+            ? body.allowedHosts.split(/[\s,]+/).filter(Boolean)
+            : [];
+
+        const existingVal = name ? this.options.vault.getSecret(`APP_SECRET_${name}`) : null;
+        if (!value && !existingVal) {
+          res.status(400).json({ error: "App secret value is required for a new secret" });
+          return;
+        }
+        this.options.eventsDb.upsertAppSecretPolicy(name, allowedHosts, description);
+        if (value) {
+          this.options.vault.setSecret(`APP_SECRET_${name}`, value);
+        }
+        res.json({ ok: true, appSecrets: this.listAppSecrets() });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/app-secrets", (req, res) => {
+      try {
+        const name =
+          typeof req.body?.name === "string"
+            ? req.body.name.trim().toUpperCase()
+            : typeof req.query.name === "string"
+              ? req.query.name.trim().toUpperCase()
+              : "";
+        if (!name) {
+          res.status(400).json({ error: "App secret name is required" });
+          return;
+        }
+        this.options.eventsDb.deleteAppSecretPolicy(name);
+        this.options.vault.deleteSecret(`APP_SECRET_${name}`);
+        res.json({ ok: true, appSecrets: this.listAppSecrets() });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/invites", (req, res) => {
+      const scope = req.query.scope === "studio" || req.query.scope === "live" ? req.query.scope : undefined;
+      res.json({ ok: true, invites: this.options.eventsDb.listInvites(scope) });
+    });
+
+    this.app.post("/api/invites", (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const scope = body.scope === "studio" || body.scope === "live" ? body.scope : "live";
+        const rawRole = typeof body.role === "string" ? body.role.trim().toLowerCase() : "";
+        const role =
+          scope === "studio"
+            ? rawRole === "editor"
+              ? "editor"
+              : "viewer"
+            : rawRole === "admin" || rawRole === "member" || rawRole === "viewer"
+              ? rawRole
+              : "member";
+        const label = typeof body.label === "string" ? body.label : "";
+        const maxUses = typeof body.maxUses === "number" ? body.maxUses : Number(body.maxUses ?? 1);
+        const ttlSeconds = typeof body.ttlSeconds === "number" ? body.ttlSeconds : Number(body.ttlSeconds ?? 7 * 24 * 3600);
+        const user = getReqUser(req);
+        const { invite, token } = this.options.eventsDb.createInvite({
+          scope,
+          role,
+          label,
+          maxUses: Number.isFinite(maxUses) ? maxUses : 1,
+          ttlSeconds: Number.isFinite(ttlSeconds) ? ttlSeconds : 7 * 24 * 3600,
+          createdBy: user.username
+        });
+        const base =
+          scope === "studio"
+            ? this.options.getStudioOriginUrl().replace(/\/+$/, "")
+            : this.options.getLiveOriginUrl().replace(/\/+$/, "");
+        const url =
+          scope === "studio"
+            ? `${base}/auth/invite/${encodeURIComponent(token)}`
+            : `${base}/__aloha_access/invite/${encodeURIComponent(token)}`;
+        res.json({ ok: true, invite, token, url, invites: this.options.eventsDb.listInvites() });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/invites/:id", (req, res) => {
+      const id = String(req.params.id ?? "").trim();
+      const revoked = this.options.eventsDb.revokeInvite(id);
+      res.json({ ok: true, revoked, invites: this.options.eventsDb.listInvites() });
+    });
+
+    this.app.get("/api/roles", (_req, res) => {
+      res.json({
+        ok: true,
+        roles: this.options.eventsDb.listStudioRoles(),
+        originIsolation: this.getOriginIsolationStatus(this.options.getStudioOriginUrl(), this.options.getLiveOriginUrl())
+      });
+    });
+
+    this.app.post("/api/roles", (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const subject = typeof body.subject === "string" ? body.subject : "";
+        const kind = body.kind === "group" ? "group" : "user";
+        const role: StudioRole =
+          body.role === "admin" || body.role === "editor" || body.role === "viewer" ? body.role : "viewer";
+        this.options.eventsDb.upsertStudioRole(subject, kind, role);
+        res.json({ ok: true, roles: this.options.eventsDb.listStudioRoles() });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/roles", (req, res) => {
+      const subject = typeof req.body?.subject === "string" ? req.body.subject : String(req.query.subject ?? "");
+      const kind = (req.body?.kind ?? req.query.kind) === "group" ? "group" : "user";
+      const deleted = this.options.eventsDb.deleteStudioRole(subject, kind);
+      res.json({ ok: true, deleted, roles: this.options.eventsDb.listStudioRoles() });
+    });
+
+    this.app.get("/api/approvals", (req, res) => {
+      const all = req.query.all === "1" || req.query.all === "true";
+      res.json({ ok: true, approvals: this.options.eventsDb.listPendingApprovals(all) });
+    });
+
+    this.app.post("/api/approvals", (req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      const detail = typeof body.detail === "string" ? body.detail.trim() : "";
+      const kind =
+        body.kind === "acp_permission" || body.kind === "cleanup" || body.kind === "publish" ? body.kind : "custom";
+      if (!title) {
+        res.status(400).json({ error: "Approval title is required" });
+        return;
+      }
+      const { approval } = this.options.orchestrator.requestApproval({ kind, title, detail });
+      res.json({ ok: true, approval, approvals: this.options.eventsDb.listPendingApprovals(false) });
+    });
+
+    this.app.post("/api/approvals/:id/resolve", (req, res) => {
+      const id = String(req.params.id ?? "").trim();
+      const decision = req.body?.decision === "approved" ? "approved" : "rejected";
+      const user = getReqUser(req);
+      const updated = this.options.orchestrator.resolveApproval(id, decision, user.username);
+      if (!updated) {
+        res.status(404).json({ error: "Approval not found" });
+        return;
+      }
+      res.json({ ok: true, approval: updated, approvals: this.options.eventsDb.listPendingApprovals(false) });
+    });
+
+    this.app.get("/api/jobs", (_req, res) => {
+      res.json({ ok: true, jobs: this.options.eventsDb.listAgentJobs(40) });
+    });
+
+    this.app.post("/api/preview/persona", async (req, res) => {
+      try {
+        const persona: PreviewPersona =
+          req.body?.persona === "admin" || req.body?.persona === "member" ? req.body.persona : "guest";
+        const user = getReqUser(req);
+        const config = this.options.getSiteConfig();
+        const previewToken = await this.options.studioAuth.signPreviewToken({
+          sub: user.id,
+          mode: "preview",
+          commitSha: config.publishedCommitSha,
+          persona
+        });
+
+        const isHttps = this.options.studioAuth.detectHttps(req);
+        let previewSessionCookie: string | null = null;
+        const previewDbPath = this.options.previewDbPath;
+
+        if (persona === "guest") {
+          res.append(
+            "Set-Cookie",
+            `aloha_draft_aloha_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
+          );
+        } else if (previewDbPath && existsSync(previewDbPath)) {
+          const db = new DatabaseSync(previewDbPath);
+          try {
+            const hasUsers = db
+              .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_aloha_users'")
+              .get();
+            const hasSessions = db
+              .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_aloha_sessions'")
+              .get();
+            if (hasUsers && hasSessions) {
+              const email = `preview-${persona}@aloha.local`;
+              const displayName = persona === "admin" ? "Preview Admin" : "Preview Member";
+              const nowIso = new Date().toISOString();
+              const existing = db
+                .prepare("SELECT id FROM _aloha_users WHERE email = ?")
+                .get(email) as { id: number } | undefined;
+              let userId: number;
+              if (existing) {
+                userId = existing.id;
+                db.prepare("UPDATE _aloha_users SET role = ?, disabled = 0, email_verified = 1 WHERE id = ?").run(
+                  persona,
+                  userId
+                );
+              } else {
+                const ins = db
+                  .prepare(
+                    "INSERT INTO _aloha_users (email, display_name, password_hash, role, email_verified, disabled, created_at) VALUES (?, ?, ?, ?, 1, 0, ?)"
+                  )
+                  .run(email, displayName, hashScryptPassword(crypto.randomBytes(16).toString("hex")), persona, nowIso);
+                userId = Number(ins.lastInsertRowid);
+              }
+              const rawToken = crypto.randomBytes(32).toString("base64url");
+              const tokenHash = crypto.createHash("sha256").update(rawToken, "utf8").digest("hex");
+              const csrfToken = crypto.randomBytes(24).toString("base64url");
+              const expiresAt = Math.floor(Date.now() / 1000) + 12 * 3600;
+              db.prepare(
+                "INSERT INTO _aloha_sessions (user_id, token_hash, csrf_token, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)"
+              ).run(userId, tokenHash, csrfToken, expiresAt, nowIso, nowIso);
+              previewSessionCookie = rawToken;
+              res.append(
+                "Set-Cookie",
+                `aloha_draft_aloha_session=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? "; Secure" : ""}`
+              );
+            }
+          } finally {
+            db.close();
+          }
+        }
+
+        const liveUrl = this.options.getLiveOriginUrl().replace(/\/+$/, "");
+        const previewUrl = `${liveUrl}/?__aloha_preview_token=${encodeURIComponent(previewToken)}`;
+        res.json({
+          ok: true,
+          persona,
+          previewToken,
+          previewUrl,
+          sessionActive: Boolean(previewSessionCookie)
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/data/sync-preview", async (req, res) => {
+      try {
+        if (!this.options.previewDbPath) {
+          res.status(400).json({ error: "Preview database path is unavailable" });
+          return;
+        }
+        const mode = req.body?.mode === "full" ? "full" : "schema_only";
+        const result = await this.options.orchestrator.withWorkspaceLock(async () => {
+          const out = await this.options.timeMachine.syncLiveToPreview(this.options.previewDbPath!, mode);
+          await this.options.openresty.reloadCodeOrConfig("openresty-preview").catch(() => undefined);
+          return out;
+        });
+        this.broadcast({ type: "preview_reload" });
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/git-remote", (_req, res) => {
+      const cfg = this.options.eventsDb.getSetting<GitRemoteConfig>("git.remote") ?? {
+        url: "",
+        branch: "main",
+        enabled: false,
+        lastSyncAt: null,
+        lastSyncStatus: null,
+        lastSyncMessage: null
+      };
+      res.json({
+        ok: true,
+        remote: {
+          ...cfg,
+          hasToken: Boolean(this.options.vault.getSecret("GIT_REMOTE_TOKEN"))
+        }
+      });
+    });
+
+    this.app.post("/api/git-remote", (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const cur = this.options.eventsDb.getSetting<GitRemoteConfig>("git.remote") ?? {
+          url: "",
+          branch: "main",
+          enabled: false,
+          lastSyncAt: null,
+          lastSyncStatus: null,
+          lastSyncMessage: null
+        };
+        const rawUrl = typeof body.url === "string" ? body.url.trim() : cur.url;
+        const allowLocal = Boolean(process.env.ALOHA_ALLOW_LOCAL_GIT_REMOTE);
+        const cleanUrl =
+          rawUrl && !(allowLocal && (rawUrl.startsWith("/") || rawUrl.startsWith("file://")))
+            ? validateGitRemoteUrl(rawUrl)
+            : rawUrl;
+        const branch = typeof body.branch === "string" && body.branch.trim() ? body.branch.trim().slice(0, 80) : cur.branch || "main";
+        const enabled = typeof body.enabled === "boolean" ? body.enabled : Boolean(cleanUrl);
+        if (typeof body.token === "string") {
+          if (body.token.trim()) this.options.vault.setSecret("GIT_REMOTE_TOKEN", body.token.trim());
+          else if (body.clearToken === true) this.options.vault.deleteSecret("GIT_REMOTE_TOKEN");
+        }
+        const next: GitRemoteConfig = { ...cur, url: cleanUrl, branch, enabled };
+        this.options.eventsDb.setSetting("git.remote", next);
+        res.json({
+          ok: true,
+          remote: {
+            ...next,
+            hasToken: Boolean(this.options.vault.getSecret("GIT_REMOTE_TOKEN"))
+          }
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/git-remote/push", async (_req, res) => {
+      try {
+        if (!this.options.gitRemote) {
+          res.status(503).json({ error: "Git remote manager unavailable" });
+          return;
+        }
+        const cfg = this.options.eventsDb.getSetting<GitRemoteConfig>("git.remote");
+        if (!cfg?.url) {
+          res.status(400).json({ error: "Configure a Git remote URL first" });
+          return;
+        }
+        const token = this.options.vault.getSecret("GIT_REMOTE_TOKEN");
+        const result = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.gitRemote!.push(cfg.url, cfg.branch || "main", token)
+        );
+        const updated: GitRemoteConfig = {
+          ...cfg,
+          lastSyncAt: new Date().toISOString(),
+          lastSyncStatus: "ok",
+          lastSyncMessage: `Pushed ${result.headSha?.slice(0, 7) ?? ""} to ${result.branch}`
+        };
+        this.options.eventsDb.setSetting("git.remote", updated);
+        res.json({
+          ok: true,
+          result,
+          remote: { ...updated, hasToken: Boolean(token) }
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const cfg = this.options.eventsDb.getSetting<GitRemoteConfig>("git.remote");
+        if (cfg) {
+          this.options.eventsDb.setSetting("git.remote", {
+            ...cfg,
+            lastSyncAt: new Date().toISOString(),
+            lastSyncStatus: "error",
+            lastSyncMessage: msg.slice(0, 240)
+          });
+        }
+        res.status(400).json({ error: msg });
+      }
+    });
+
+    this.app.post("/api/git-remote/pull", async (_req, res) => {
+      try {
+        if (!this.options.gitRemote) {
+          res.status(503).json({ error: "Git remote manager unavailable" });
+          return;
+        }
+        const cfg = this.options.eventsDb.getSetting<GitRemoteConfig>("git.remote");
+        if (!cfg?.url) {
+          res.status(400).json({ error: "Configure a Git remote URL first" });
+          return;
+        }
+        const token = this.options.vault.getSecret("GIT_REMOTE_TOKEN");
+        const siteCfg = this.options.getSiteConfig();
+        const outcome = await this.options.orchestrator.withWorkspaceLock(async () => {
+          const fetched = await this.options.gitRemote!.fetchToWorktree(cfg.url, cfg.branch || "main", token);
+          if (!fetched.changed) {
+            return { changed: false, fetchedSha: fetched.fetchedSha, checkpoint: null };
+          }
+          try {
+            const checkpoint = await this.options.timeMachine.createCheckpoint({
+              subject: `sync: Pull ${cfg.branch || "main"} (${fetched.fetchedSha.slice(0, 7)})`,
+              agent: "git-remote",
+              model: "sync",
+              trigger: "git-pull",
+              costUsd: 0,
+              safeMode: siteCfg.safeMode,
+              publishMode: siteCfg.publishMode
+            });
+            await this.options.openresty.reloadCodeOrConfig("openresty-preview").catch(() => undefined);
+            return { changed: true, fetchedSha: fetched.fetchedSha, checkpoint };
+          } catch (err) {
+            await this.options.timeMachine.discardUncommittedChanges().catch(() => undefined);
+            throw err;
+          }
+        });
+        const updated: GitRemoteConfig = {
+          ...cfg,
+          lastSyncAt: new Date().toISOString(),
+          lastSyncStatus: "ok",
+          lastSyncMessage: outcome.changed
+            ? `Pulled ${outcome.fetchedSha.slice(0, 7)} into draft`
+            : "Already up to date"
+        };
+        this.options.eventsDb.setSetting("git.remote", updated);
+        if (outcome.checkpoint) {
+          this.broadcast({ type: "checkpoint", checkpoint: outcome.checkpoint });
+          this.broadcast({ type: "preview_reload" });
+        }
+        res.json({
+          ok: true,
+          ...outcome,
+          remote: { ...updated, hasToken: Boolean(token) }
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const cfg = this.options.eventsDb.getSetting<GitRemoteConfig>("git.remote");
+        if (cfg) {
+          this.options.eventsDb.setSetting("git.remote", {
+            ...cfg,
+            lastSyncAt: new Date().toISOString(),
+            lastSyncStatus: "error",
+            lastSyncMessage: msg.slice(0, 240)
+          });
+        }
+        res.status(400).json({ error: msg });
+      }
+    });
+
     this.app.get("/api/terminals", (_req, res) => {
       res.json({
         ok: true,
@@ -1809,6 +2530,10 @@ export class StudioServer {
     this.server.on("upgrade", (req, socket, head) => {
       const pathname = (req.url ?? "/").split("?")[0];
       if (pathname !== "/ws") {
+        if (this.options.liveUpgradeHandler) {
+          void this.options.liveUpgradeHandler(req, socket, head);
+          return;
+        }
         socket.destroy();
         return;
       }
@@ -1820,7 +2545,8 @@ export class StudioServer {
       void this.options.studioAuth
         .authenticateCookieHeader(req.headers.cookie)
         .then((user) => {
-          if (!user || !this.isStudioAuthorized(user, false) || !this.wss) {
+          const wsRole = user ? this.resolveStudioRole(user, false) : null;
+          if (!user || !wsRole || !this.wss) {
             socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
             socket.destroy();
             return;
@@ -1852,6 +2578,11 @@ export class StudioServer {
               try {
                 msg = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
               } catch {
+                return;
+              }
+
+              if (typeof msg.type === "string" && msg.type.startsWith("terminal:") && wsRole !== "admin") {
+                sendWs({ type: "terminal:error", error: "Terminal access requires the Studio admin role." });
                 return;
               }
 

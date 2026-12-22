@@ -868,6 +868,22 @@ function checkTemplateWarnings(relPath: string, content: string): LuaGateIssue[]
     }
   }
 
+  const checkStudioPathRef =
+    isTemplate || normalized.endsWith(".lua") || normalized.endsWith(".js");
+  if (checkStudioPathRef) {
+    const studioMatch = /\/_studio(?:\/|["'\s?]|$)/.exec(content);
+    if (studioMatch && studioMatch.index !== undefined) {
+      warnings.push({
+        severity: "warn",
+        code: "STUDIO_PATH_REF",
+        file: normalized,
+        line: countNewlines(content.slice(0, studioMatch.index)) + 1,
+        message:
+          "App code references /_studio path; live app code should not target Studio endpoints."
+      });
+    }
+  }
+
   const checkHexColors =
     /(^|\/)views\/.*\.etlua$/i.test(normalized) ||
     /(^|\/)static\/css\/(components|base)\.css$/i.test(normalized);

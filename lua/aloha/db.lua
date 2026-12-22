@@ -351,4 +351,59 @@ function M.paginate(sql, params, page, per_page)
   }
 end
 
+function M.migrate(migrations)
+  if type(migrations) ~= "table" then
+    error("aloha.db.migrate expects an ordered list of migration tables")
+  end
+  local backend = ensure_ready()
+  backend.query([[
+    CREATE TABLE IF NOT EXISTS _aloha_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    )
+  ]])
+
+  local applied = {}
+  local existing = backend.query("SELECT id FROM _aloha_migrations") or {}
+  for i = 1, #existing do
+    if existing[i] and existing[i].id then
+      applied[tostring(existing[i].id)] = true
+    end
+  end
+
+  local ran = {}
+  for i = 1, #migrations do
+    local item = migrations[i]
+    if type(item) ~= "table" or type(item.id) ~= "string" or item.id == "" then
+      error("aloha.db.migrate: entry #" .. tostring(i) .. " requires a non-empty string 'id'")
+    end
+    if not applied[item.id] then
+      M.transaction(function()
+        if type(item.up) == "function" then
+          item.up(M)
+        elseif type(item.up) == "string" then
+          backend.query(item.up)
+        elseif type(item.up) == "table" then
+          for s = 1, #item.up do
+            if type(item.up[s]) == "string" and item.up[s] ~= "" then
+              backend.query(item.up[s])
+            end
+          end
+        else
+          error("aloha.db.migrate: migration '" .. item.id .. "' requires 'up' (string, table of SQL strings, or function)")
+        end
+        backend.query(
+          "INSERT INTO _aloha_migrations (id, applied_at) VALUES (?, ?)",
+          item.id,
+          os.date("!%Y-%m-%dT%H:%M:%SZ")
+        )
+      end)
+      applied[item.id] = true
+      ran[#ran + 1] = item.id
+    end
+  end
+
+  return { applied = ran, total = #migrations }
+end
+
 return M

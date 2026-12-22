@@ -40,6 +40,7 @@ export class SelfHealService {
       onReloadApps: () => Promise<void>;
       broadcast: (event: Record<string, unknown>) => void;
       isWorkspaceActivelyEdited?: () => boolean;
+      onRollbackAlert?: (info: { route: string; errorClass: string; rolledBackToSha: string | null }) => void | Promise<void>;
     }
   ) {}
 
@@ -297,6 +298,13 @@ export class SelfHealService {
           }
           return this.tripCircuitBreaker(fingerprint, input);
         });
+        await Promise.resolve(
+          this.deps.onRollbackAlert?.({
+            route: input.route,
+            errorClass: input.errorClass,
+            rolledBackToSha
+          })
+        ).catch(() => undefined);
         const health = await this.broadcastHealth();
         return {
           event: { ...record, attemptCount: nextAttempt, circuitState: "tripped" },
