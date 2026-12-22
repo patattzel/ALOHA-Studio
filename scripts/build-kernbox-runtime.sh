@@ -19,7 +19,7 @@ ba1835eec3ad8a120efd3d5020e561d53553a0513763a08f509e3ce6d4baa9ca  libgcc-14.2.0-
 38b662d81f13205a9136c624de34ac212f48b5aa9194ea228b813591d7d36a58  luajit-2.1_p20240815-r1.apk
 d616c430bcbe0bf452b7f6ea2669f2cad14e85644a7599f4f495115d021742ef  musl-1.2.5-r13.apk
 334af29dbf6b5a71a87af4d6a58e2967a8f711a51d00093de0e1498daf83ceb2  readline-8.2.13-r1.apk
-23cc7ebfee1170d2e6be5740ef5eae1c522691e164e399629f9147705370e8c9  sqlite-3.49.2-r1.apk
+fa8720a459a2d177c91ea2db890bc6a4b9126aec7107a067e819d737481ad36d  sqlite-3.49.2-r2.apk
 APKS
 cp "${ETLUA_PATH:-/usr/local/share/lua/5.1/etlua.lua}" "$tmp/tools/etlua.lua"
 cp scripts/aloha-check.lua "$tmp/tools/"
