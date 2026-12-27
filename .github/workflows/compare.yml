@@ -1,0 +1,69 @@
+name: Offline memory comparison
+on: push
+permissions: {}
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Measure initial and optimized images under the same one GiB limit
+        run: |
+          set -euo pipefail
+          for digest in b2c43baa3f37a68a21317ff580adc80aa13299b29e7fc7b97ed1779ff6560251 318696a13ecb0b7d93893fe422387bce2ac445a43f419dd25ee90db468db8b78; do
+            echo "Testing $digest"
+            docker run --name studio --read-only --memory=1g --memory-swap=1g \
+              --tmpfs /run:rw,exec,size=256m --tmpfs /tmp:rw,nosuid,size=256m \
+              -v /app/data -e ALOHA_DEV_AUTH=1 -e CLOUDRON=1 -d ghcr.io/patattzel/aloha-studio@sha256:$digest
+            trap 'docker logs --tail 10 studio; docker rm -fv studio' EXIT
+            docker exec -i studio node --input-type=module <<'JS'
+          import {readFileSync} from "node:fs";
+          import WebSocket from "ws";
+          import {setTimeout as sleep} from "node:timers/promises";
+          const read = file => readFileSync("/sys/fs/cgroup/memory."+file,"utf8");
+          const mib = x => Math.round(+x / 1048576);
+          function sample() {
+            const s = Object.fromEntries(read("stat").trim().split("\n").map(l=>l.split(" ")));
+            return {anon:mib(s.anon), current:mib(read("current")), peak:mib(read("peak")), working:mib(+read("current")-s.inactive_file)};
+          }
+          const base="http://127.0.0.1:3000";
+          for(let i=0;i<30;i++){
+            if((await fetch(base+"/health").catch(()=>null))?.ok)break;
+            await sleep(1000);
+          }
+          const headers={"content-type":"application/json","x-aloha-studio":"1",origin:base};
+          const login=await fetch(base+"/auth/dev-login",{method:"POST",headers,body:JSON.stringify({username:"owner"})});
+          if(!login.ok)throw Error("dev fixture "+login.status);
+          headers.cookie=login.headers.get("set-cookie").split(";")[0];
+          console.log("BASE",sample());
+          const ws=new WebSocket("ws://127.0.0.1:3000/ws",{headers:{origin:base,cookie:headers.cookie}});
+          const send=type=>ws.send(JSON.stringify({type:"terminal:"+type,sessionId:"sandbox"}));
+          const timer=setTimeout(()=>process.exit(2),240000);
+          await new Promise((resolve,reject)=>{
+            ws.on("error",reject);
+            ws.on("open",()=>send("attach"));
+            ws.on("message",raw=>{
+              const e=JSON.parse(String(raw));
+              if(e.type==="terminal:error") reject(Error(e.error));
+              if(e.type==="terminal:attached"&&e.preset==="sandbox")resolve();
+            });
+          });
+          await sleep(500);
+          console.log("GUEST",sample());
+          for (let i=0;i<2;i++){
+            let anon=0,working=0;
+            const t=Date.now();
+            const poll=setInterval(()=>{const s=sample();anon=Math.max(anon,s.anon);working=Math.max(working,s.working)},50);
+            const r=await fetch(base+"/api/tests/run",{method:"POST",headers,body:'{"repair":false}'});
+            clearInterval(poll);
+            console.log("CHECK",i,r.status,Date.now()-t,{maxAnon:anon,maxWorking:working},sample());
+            if(!r.ok) throw Error((await r.text()).slice(0,300));
+          }
+          send("kill");
+          await sleep(1200);
+          console.log("AFTER",sample(),read("events").trim().replaceAll("\n"," "));
+          clearTimeout(timer);
+          ws.close();
+          JS
+            docker rm -fv studio
+            trap - EXIT
+          done
