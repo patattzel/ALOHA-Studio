@@ -115,7 +115,7 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
       child.kill("SIGKILL");
     };
     const boot = setTimeout(() => stop("Startup timed out"), 15000);
-    const idle = setTimeout(() => stop("Idle for 5 minutes. Temporary files discarded."), idleMs);
+    let idle: NodeJS.Timeout | undefined;
     const send = (message: object) => {
       if (!closing && child.connected) child.send(message, err => { if (err) stop(); });
     };
@@ -133,12 +133,12 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
       if (msg.type === "ready") {
         ready = true;
         clearTimeout(boot);
-        idle.refresh();
+        idle = setTimeout(() => stop("Idle for 5 minutes. Temporary files discarded."), idleMs);
         handlers.onData("Offline · Alpine Linux · 64 MiB · LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
         resolve({
           write(data) {
             if (data.length > 65536) return;
-            idle.refresh();
+            idle?.refresh();
             send({type:"write",data});
           },
           resize(cols, rows) { send({type:"resize",cols,rows}); },

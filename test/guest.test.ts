@@ -66,7 +66,7 @@ test("interactive guest accepts PTY input, rejects double opens and frees its sl
   let output = "";
   const done = completion();
   const handlers = {onData:(s:string)=>output+=s, onExit:done.resolve};
-  const handle = await openGuest(spec,handlers,1300);
+  const handle = await openGuest(spec,handlers,3000);
   t.after(()=>handle.close());
   await assert.rejects(openGuest(spec,handlers),/already running/);
   handle.resize(85,23);
