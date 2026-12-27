@@ -24,7 +24,7 @@ const env = {
 
 async function run(job) {
   const vm = await createKernel({
-    distro: vendor("alpine.erofs"), worker: true,
+    distro: vendor("alpine.erofs"), worker: false,
     memoryMiB: job.kind === "release" ? 128 : 64, memoryFallbackMiB: []
   });
   try {

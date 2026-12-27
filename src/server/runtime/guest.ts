@@ -58,7 +58,7 @@ function launch() {
   return fork(script, [], {
     cwd: root, serialization: "advanced", silent: true,
     env: {PATH:"/usr/bin:/bin", HOME:"/tmp"},
-    execArgv: ["--max-old-space-size=128", "--permission", "--allow-worker",
+    execArgv: ["--max-old-space-size=128", "--permission",
       "--allow-fs-read=" + script, "--allow-fs-read=" + join(root,"node_modules") + "/",
       "--allow-fs-read=" + vendor + "/"]
   });

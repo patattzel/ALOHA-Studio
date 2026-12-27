@@ -8,7 +8,7 @@ luajit -e 'print(6 * 7)'
 sqlite3 :memory: 'SELECT 42'
 ```
 
-The prompt says **offline**. Changes stay there until the shell exits or goes five minutes without terminal input. Long-running jobs also end at the timeout. The tab can reattach across a browser reload. Like other persistent Studio shells, it is shared with signed-in Studio administrators. Only use synthetic data.
+The prompt says **offline**. Changes stay there until the shell exits or goes five minutes without terminal input. Long-running jobs also end at the timeout. The tab can reattach across a browser reload. Only the administrator who started the offline shell can reconnect to that running guest. Connected shells remain shared among Studio administrators. Only use synthetic data.
 
 ## Working with an agent
 

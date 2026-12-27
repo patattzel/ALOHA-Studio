@@ -857,6 +857,8 @@ function handleWsEvent(event: StudioWsEvent): void {
       }
       break;
     case "terminal:attached": {
+      if (event.sessionId !== state.wbActiveSessionId) break;
+      wbAttaching = false;
       state.wbActiveSessionId = event.sessionId;
       state.wbAttachedUrl = event.url;
       if (event.sessions.length > 0) {
@@ -931,8 +933,11 @@ function handleWsEvent(event: StudioWsEvent): void {
     case "terminal:error":
       if (event.sessionId) {
         if (event.sessionId === "sandbox" && state.wbActiveSessionId === "sandbox") {
+          wbAttaching = true;
+          wbXterm?.reset();
+          wbXterm?.writeln("Offline shell unavailable. Select Back to Shell to return.");
           addToast(event.error, "danger");
-          attachWorkbenchSession("main");
+          renderWorkbenchTabs();
           break;
         }
         if (event.sessionId === state.wbActiveSessionId && wbXterm) {
@@ -950,6 +955,7 @@ function handleWsEvent(event: StudioWsEvent): void {
   }
 }
 
+let wbAttaching = false;
 let wbXterm: XTerm | null = null;
 let wbFitAddon: FitAddon | null = null;
 let wbResizeObserver: ResizeObserver | null = null;
@@ -967,8 +973,14 @@ function disposeWorkbenchXterm(): void {
 }
 
 function attachWorkbenchSession(sessionId: string, label?: string): void {
-  state.wbActiveSessionId = sessionId;
   if (!isStudioAdmin()) return;
+  if (sessionId === "sandbox" || state.wbActiveSessionId === "sandbox") {
+    wbAttaching = true;
+    wbXterm?.reset();
+    wbXterm?.writeln(sessionId === "sandbox" ? "Opening offline copy…" : "Connecting to shell…");
+  }
+  state.wbActiveSessionId = sessionId;
+  renderWorkbenchTabs();
   const cols = wbXterm?.cols || 84;
   const rows = wbXterm?.rows || 28;
   wsClient?.send({
@@ -981,7 +993,7 @@ function attachWorkbenchSession(sessionId: string, label?: string): void {
 }
 
 function sendWorkbenchInput(data: string): void {
-  if (!data || !isStudioAdmin()) return;
+  if (!data || !isStudioAdmin() || wbAttaching) return;
   const session = state.wbSessions.find(s => s.id === state.wbActiveSessionId);
   if (session && !session.running && data === "\r") {
     attachWorkbenchSession(session.id, session.title);

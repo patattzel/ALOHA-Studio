@@ -153,6 +153,7 @@ interface AgyLoginSession {
 }
 
 interface PersistentTerminalSession {
+  guestOwner?: string;
   id: string;
   title: string;
   preset: TerminalPresetId;
@@ -2556,6 +2557,8 @@ export class StudioServer {
           this.wss.handleUpgrade(req, socket, head, (ws) => {
             this.wsClients.add(ws);
             let attachedSessionId: string | null = null;
+            let attachRevision = 0;
+            const owner = user.authMode + ":" + user.id;
             const detachPersistent = () => {
               if (!attachedSessionId) return;
               const sess = this.persistentTerminals.get(attachedSessionId);
@@ -2594,6 +2597,7 @@ export class StudioServer {
               }
 
               if (msg.type === "terminal:attach") {
+                const revision = ++attachRevision;
                 detachPersistent();
                 const requestedId =
                   typeof msg.sessionId === "string" && /^[a-zA-Z0-9_-]{1,36}$/.test(msg.sessionId)
@@ -2606,6 +2610,10 @@ export class StudioServer {
                 const rows = Math.min(80, Math.max(12, Number(msg.rows) || 28));
 
                 const existing = this.persistentTerminals.get(requestedId);
+                if (existing?.guestOwner && existing.guestOwner !== owner && existing.running) {
+                  sendWs({type:"terminal:error",sessionId:requestedId,error:"Another administrator is using the offline shell."});
+                  return;
+                }
                 if (existing && existing.running) {
                   existing.subscribers.add(ws);
                   attachedSessionId = existing.id;
@@ -2639,6 +2647,7 @@ export class StudioServer {
 
                 const session: PersistentTerminalSession = {
                   id: requestedId,
+                  guestOwner: preset === "sandbox" ? owner : undefined,
                   title: preset === "sandbox" ? "Offline" : title || (requestedId === "main" ? "Shell" : resolved.label),
                   preset,
                   handle: { write() {}, resize() {}, close() {} },
@@ -2705,6 +2714,10 @@ export class StudioServer {
                     }
                   )
                   .then((handle) => {
+                    if (ws.readyState !== WebSocket.OPEN || revision !== attachRevision || this.persistentTerminals.has(session.id)) {
+                      handle.close();
+                      return;
+                    }
                     session.handle = handle;
                     this.persistentTerminals.set(session.id, session);
                     attachedSessionId = session.id;
@@ -2734,6 +2747,7 @@ export class StudioServer {
                 const targetId = typeof msg.sessionId === "string" ? msg.sessionId : attachedSessionId;
                 if (targetId) {
                   const sess = this.persistentTerminals.get(targetId);
+                  if (sess?.guestOwner && sess.guestOwner !== owner) return;
                   if (sess) {
                     sess.running = false;
                     sess.handle.close();
@@ -2807,7 +2821,8 @@ export class StudioServer {
               } else if (msg.type === "terminal:input" && typeof msg.data === "string") {
                 // Explicit workbench IDs go to the persistent shell. Login codes belong to the modal PTY.
                 const targetId = typeof msg.sessionId === "string" ? msg.sessionId : null;
-                if (targetId && this.persistentTerminals.has(targetId)) {
+                if (targetId) {
+                  if (attachedSessionId !== targetId) return;
                   this.persistentTerminals.get(targetId)?.handle.write(msg.data);
                 } else {
                   this.wsTerminals.get(ws)?.write(msg.data);
@@ -2817,7 +2832,8 @@ export class StudioServer {
                 const rows = Math.min(80, Math.max(12, Number(msg.rows) || 26));
                 // Explicit workbench IDs go to the persistent shell. Login codes belong to the modal PTY.
                 const targetId = typeof msg.sessionId === "string" ? msg.sessionId : null;
-                if (targetId && this.persistentTerminals.has(targetId)) {
+                if (targetId) {
+                  if (attachedSessionId !== targetId) return;
                   this.persistentTerminals.get(targetId)?.handle.resize(cols, rows);
                 } else {
                   this.wsTerminals.get(ws)?.resize(cols, rows);
