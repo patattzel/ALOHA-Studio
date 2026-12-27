@@ -537,9 +537,6 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     try {
       try { Object.assign(record, planFor(tree)); }
       catch { throw new CheckFailure("Invalid ui-checks.json. Provide 1–10 journeys with local paths."); }
-      if (!baseline && !kernbox.enabled && ["kernbox.sql", "kernbox.lua"].some(name => existsSync(join(tree, "tests", name)))) {
-        throw Error("This draft requires Kernbox. Configure the server URL and token before release.");
-      }
       cpSync(tree, root, { recursive: true });
       timeMachine.setReadOnlyGroupAccess(root);
       mkdirSync(data);
@@ -561,6 +558,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       }
       if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
       if (!baseline && kernbox.enabled) results.push(await kernbox.run(tree, test.config.dbPath));
+      else if (!baseline && ["kernbox.sql", "kernbox.lua"].some(name => existsSync(join(tree, "tests", name)))) {
+        results.push(await kernbox.runLocal(tree, test.config.dbPath));
+      }
       return results.join("\n");
     } finally {
       clear();

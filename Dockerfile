@@ -89,6 +89,8 @@ COPY src ./src
 COPY lua ./lua
 COPY templates ./templates
 COPY vendor ./vendor
+COPY scripts/prepare-guest.mjs ./scripts/
+RUN node scripts/prepare-guest.mjs
 COPY scripts ./scripts
 COPY CloudronManifest.json DESCRIPTION.md POSTINSTALL.md CHANGELOG.md logo.png logo.svg ./
 COPY start.sh /app/code/start.sh

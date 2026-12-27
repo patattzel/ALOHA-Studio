@@ -41,6 +41,7 @@ import {
 import type { BridgeServer } from "./bridges/bridge-server.js";
 import type { MailService } from "./bridges/mail-service.js";
 import { hashScryptPassword, type DataInspector } from "./data-inspector.js";
+import { openGuest } from "./runtime/guest.js";
 import type { EventsDb } from "./db/events-db.js";
 import type { CronScheduler } from "./loops/cron-scheduler.js";
 import { resolveOwnerAlertConfig, type OwnerAlertService } from "./loops/owner-alerts.js";
@@ -2598,7 +2599,8 @@ export class StudioServer {
                   typeof msg.sessionId === "string" && /^[a-zA-Z0-9_-]{1,36}$/.test(msg.sessionId)
                     ? msg.sessionId
                     : "main";
-                const preset = (typeof msg.preset === "string" ? msg.preset : "shell") as TerminalPresetId;
+                const preset = requestedId === "sandbox" ? "sandbox" :
+                  (typeof msg.preset === "string" && msg.preset !== "sandbox" ? msg.preset : "shell") as TerminalPresetId;
                 const title = typeof msg.title === "string" && msg.title.trim() ? msg.title.trim().slice(0, 32) : "";
                 const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
                 const rows = Math.min(80, Math.max(12, Number(msg.rows) || 28));
@@ -2627,7 +2629,9 @@ export class StudioServer {
                   this.persistentTerminals.delete(requestedId);
                 }
 
-                const resolved = this.resolveTerminalPreset(preset);
+                const resolved = preset === "sandbox"
+                  ? {ok:true as const,command:"/bin/sh",args:["-i"],label:"Offline"}
+                  : this.resolveTerminalPreset(preset);
                 if (!resolved.ok) {
                   sendWs({ type: "terminal:error", sessionId: requestedId, error: resolved.error });
                   return;
@@ -2635,7 +2639,7 @@ export class StudioServer {
 
                 const session: PersistentTerminalSession = {
                   id: requestedId,
-                  title: title || (requestedId === "main" ? "Shell" : resolved.label),
+                  title: preset === "sandbox" ? "Offline" : title || (requestedId === "main" ? "Shell" : resolved.label),
                   preset,
                   handle: { write() {}, resize() {}, close() {} },
                   scrollback: "",
@@ -2646,8 +2650,9 @@ export class StudioServer {
                   subscribers: new Set([ws])
                 };
 
-                void this.options.runtimeBackend
-                  .openTerminal(
+                const open = preset === "sandbox" ? openGuest :
+                  this.options.runtimeBackend.openTerminal.bind(this.options.runtimeBackend);
+                void open(
                     {
                       command: resolved.command,
                       args: resolved.args,
@@ -2662,9 +2667,9 @@ export class StudioServer {
                     },
                     {
                       onData: (chunk) => {
-                        this.lastTerminalOutput = Date.now();
+                        if (preset !== "sandbox") this.lastTerminalOutput = Date.now();
                         session.scrollback = (session.scrollback + chunk).slice(-65_536);
-                        const foundUrl = extractOAuthUrl(session.scrollback.slice(-4096));
+                        const foundUrl = preset === "sandbox" ? null : extractOAuthUrl(session.scrollback.slice(-4096));
                         if (foundUrl && foundUrl !== session.lastUrl) {
                           session.lastUrl = foundUrl;
                           for (const sub of session.subscribers) {

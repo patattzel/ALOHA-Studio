@@ -1,3 +1,4 @@
+import { runGuest } from "./guest.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, constants, copyFileSync, mkdirSync, mkdtempSync, openSync, closeSync, fstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -65,7 +66,7 @@ async function bundle(root: string, db: string, runtime: string) {
     copyFileSync(runtime, join(dir, "runtime.tar.gz"));
     return (await exec("tar", ["-czf", "-", "src", "runtime.tar.gz", "test.db",
       ...readdirSync(dir).filter(name => ["kernbox.sql", "test.db-wal"].includes(name))],
-    { cwd: dir, encoding: "buffer", maxBuffer: 20 * 1024 * 1024, timeout: 15000 })).stdout;
+    { cwd: dir, env: { PATH: process.env.PATH, COPYFILE_DISABLE: "1" }, encoding: "buffer", maxBuffer: 20 * 1024 * 1024, timeout: 15000 })).stdout;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -115,6 +116,22 @@ export class Kernbox {
     if (method === "DELETE" && res.status === 404) return {};
     if (res.status < 200 || res.status >= 300) throw Error("Kernbox " + method + " failed (HTTP " + res.status + ")");
     return res.body ? JSON.parse(res.body) : {};
+  }
+
+  // Same test contract as remote Kernbox. Only the UI fixture database is bundled.
+  async runLocal(root: string, db: string) {
+    if (this.enabled) throw Error("Remote Kernbox is required");
+    const data = await bundle(root, db, this.runtime);
+    const digest = createHash("sha256").update(data).digest("hex");
+    const result = await runGuest({
+      kind: "release", bundle: data.toString("base64"), script: guest.replace("DIGEST", digest)
+    }, 45000);
+    const log = result.stdout + "\n" + result.stderr;
+    if (result.exitCode !== 0 || !result.stdout.trim().endsWith("ALOHA_PASS")) {
+      const Failure = result.stdout.includes("ALOHA_READY") ? CheckFailure : Error;
+      throw new Failure("Offline checks failed. " + log.slice(-1400));
+    }
+    return "Unkernel · LuaJIT and SQLite passed";
   }
 
   async run(root: string, db: string) {

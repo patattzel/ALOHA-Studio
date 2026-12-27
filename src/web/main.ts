@@ -930,6 +930,11 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     case "terminal:error":
       if (event.sessionId) {
+        if (event.sessionId === "sandbox" && state.wbActiveSessionId === "sandbox") {
+          addToast(event.error, "danger");
+          attachWorkbenchSession("main");
+          break;
+        }
         if (event.sessionId === state.wbActiveSessionId && wbXterm) {
           wbXterm.writeln(`\r\n\x1b[31m[Error] ${event.error}\x1b[0m`);
         }
@@ -969,7 +974,7 @@ function attachWorkbenchSession(sessionId: string, label?: string): void {
   wsClient?.send({
     type: "terminal:attach",
     sessionId,
-    ...(label ? { label } : {}),
+    ...(label ? { title: label } : {}),
     cols,
     rows
   });
@@ -977,6 +982,11 @@ function attachWorkbenchSession(sessionId: string, label?: string): void {
 
 function sendWorkbenchInput(data: string): void {
   if (!data || !isStudioAdmin()) return;
+  const session = state.wbSessions.find(s => s.id === state.wbActiveSessionId);
+  if (session && !session.running && data === "\r") {
+    attachWorkbenchSession(session.id, session.title);
+    return;
+  }
   wsClient?.send({
     type: "terminal:input",
     sessionId: state.wbActiveSessionId,
@@ -1773,6 +1783,7 @@ const WORKBENCH_CLI_LAUNCHERS: { id: string; tool: CliId; label: string; title: 
 
 async function launchWorkbenchCli(cli: typeof WORKBENCH_CLI_LAUNCHERS[number]) {
   const session = state.wbActiveSessionId;
+  if (session === "sandbox") return addToast("Switch to a connected shell to use account CLIs.", "info");
   const b = state.bootstrap;
   if (!b) return;
   try {
@@ -1794,6 +1805,14 @@ function renderWorkbenchTabs(): void {
   const slot = document.getElementById("wb-tabs-slot");
   if (!slot) return;
 
+  const offline = state.wbActiveSessionId === "sandbox";
+  const sandbox = document.getElementById("btn-wb-sandbox");
+  if (sandbox) sandbox.textContent = offline ? "Back to Shell" : "Offline shell";
+  document.querySelectorAll<HTMLElement>("[data-wb-launch], #btn-wb-upload-img").forEach(el => {
+    el.style.display = offline ? "none" : "";
+  });
+  const hint = document.getElementById("wb-offline-hint");
+  if (hint) hint.hidden = !offline;
   const sessions =
     state.wbSessions.length > 0
       ? state.wbSessions
@@ -1848,7 +1867,7 @@ function renderWorkbenchTabs(): void {
         return;
       }
       const sid = btn.dataset.wbSession;
-      if (sid && sid !== state.wbActiveSessionId) {
+      if (sid && (sid !== state.wbActiveSessionId || !sessions.find(s => s.id === sid)?.running)) {
         attachWorkbenchSession(sid);
       }
     });
@@ -1898,6 +1917,8 @@ function renderDesignTab(main: HTMLElement): void {
         <section id="workbench-pane" class="workbench-pane" aria-label="Studio terminal">
           <div id="wb-tabs-slot" class="workbench-tabs"></div>
           <div class="workbench-actions">
+            <button type="button" class="wb-chip" id="btn-wb-sandbox" title="Open a temporary Linux copy of the draft with LuaJIT and SQLite. No network or saved edits.">Offline shell</button>
+            <small id="wb-offline-hint" hidden>64 MiB · Temporary copy · Resets after 5 min idle</small>
             ${WORKBENCH_CLI_LAUNCHERS.map(
               (cli) => `
               <button type="button" class="wb-chip" data-wb-launch="${escapeHtml(cli.id)}" title="${escapeHtml(cli.title)}">
@@ -1956,6 +1977,10 @@ function renderDesignTab(main: HTMLElement): void {
       renderMobilePaneSwitch();
     };
     void checks.refresh();
+    document.getElementById("btn-wb-sandbox")?.addEventListener("click", () => {
+      const destination = state.wbActiveSessionId === "sandbox" ? "main" : "sandbox";
+      attachWorkbenchSession(destination);
+    });
     main.querySelectorAll<HTMLButtonElement>("[data-wb-launch]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cli = WORKBENCH_CLI_LAUNCHERS.find((c) => c.id === btn.dataset.wbLaunch);
@@ -4435,7 +4460,7 @@ function renderShareAiTab(main: HTMLElement): void {
           <section class="field">
             <strong>Automatic draft checks</strong>
             <p>The preview refreshes as you edit. Studio groups terminal changes after a pause and checks managed AI edits at the end of each turn. Open Tests for the results.</p>
-            <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "No Kernbox required."}</p>
+            <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "Optional tests/kernbox.lua and tests/kernbox.sql run offline in Unkernel."}</p>
             <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
             ${config.liveHeld || config.publishMode === "safe" ? "Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
             <label><input type="checkbox" id="terminal-auto-repair" form="site-meta-form" ${config.agentConfig.terminalAutoRepair ? "checked" : ""}>

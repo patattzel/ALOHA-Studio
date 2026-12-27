@@ -74,6 +74,7 @@ HOME="${DATA_DIR}/agent-home" setpriv --reuid="${AGENT_UID}" --regid="${AGENT_GI
 
 # Ephemeral /run & /tmp directories for --read-only rootfs compatibility
 install -d -m 0755 -o root -g root "${RUN_DIR}"
+install -m 0444 /dev/null "${RUN_DIR}/browser.lock"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${RUN_DIR}/bridge"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g aloha-guidance "${RUN_DIR}/guidance"
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/live-sockets" "${RUN_DIR}/nginx-live" "${RUN_DIR}/nginx-next"

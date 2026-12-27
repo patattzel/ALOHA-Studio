@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, openSync, readFileSync } from "node:fs";
 import http from "node:http";
 import { firefox } from "playwright-core";
 
@@ -189,6 +190,14 @@ async function seedMembers() {
   } finally { db.close(); }
 }
 const members = await seedMembers();
+// The lock belongs to the shared open file description and expires with
+// this process, including on cancellation. Agent and test UIDs both use it.
+const lock = "/run/aloha/browser.lock";
+if (existsSync(lock)) {
+  const fd = openSync(lock, "r");
+  const held = spawnSync("/usr/bin/flock", ["-w", "60", "3"], { stdio:["ignore","ignore","inherit",fd], timeout:62000 });
+  if (held.status !== 0) throw Error("Another browser check is still running. Retry shortly.");
+}
 const browser = await firefox.launch({
   env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: "/tmp" },
   firefoxUserPrefs: { "media.peerconnection.enabled": false }

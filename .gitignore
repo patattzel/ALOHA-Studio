@@ -7,3 +7,4 @@ dist/
 data/
 /app/data/
 /vendor/kernbox-runtime.tar.gz
+/vendor/alpine.erofs

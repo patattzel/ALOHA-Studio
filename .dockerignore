@@ -7,3 +7,6 @@ docs/ux-prototype.html
 test/
 *.tsbuildinfo
 .impeccable/
+
+vendor/alpine.erofs
+vendor/kernbox-runtime.tar.gz

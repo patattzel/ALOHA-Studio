@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0] - 2026-12-27
+
+- Open a temporary Alpine shell from Studio or use `aloha-agent sandbox` for offline LuaJIT and SQLite experiments. Each guest gets a source copy, no account home, no network and no live database.
+- Let direct API agents ask for one bounded offline inspection before proposing structured edits. Reject conflicting and protected file changes before writing. Signed-in CLI sessions still use the connected shell.
+- Run optional Lua and SQL release tests against disposable data in a local Unkernel guest when remote Kernbox is not configured. Keep configured remote checks mandatory.
+- Start guests on demand, reclaim idle sessions and serialize Cloudron Firefox runs to reduce peak memory.
+
 ## [0.11.2] - 2026-12-27
 
 - Preserve existing preview data while restoring write access for Studio and the preview worker when older SQLite WAL or SHM files have incompatible permissions.
