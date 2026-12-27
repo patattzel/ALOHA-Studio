@@ -200,36 +200,47 @@ if (existsSync(lock)) {
 }
 const browser = await firefox.launch({
   env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: "/tmp" },
-  firefoxUserPrefs: { "media.peerconnection.enabled": false }
+  firefoxUserPrefs: {
+    "media.peerconnection.enabled": false,
+    "dom.ipc.processPrelaunch.enabled": false,
+    "dom.ipc.processCount": 1
+  }
 });
 if (!focused && !plans.some(p => p.path === "/")) plans.unshift({ path: "/" });
 
-let sampler;
 async function capture(page, width) {
   if (!visual || captures.some(s => s.width === width)) return;
   for (const quality of [55, 28, 12]) {
     const image = await page.screenshot({ type: "jpeg", quality, animations: "disabled" });
     if (image.length <= 67000) {
       const data = image.toString("base64");
-      // Decode the actual screenshot in a clean page, separate from the app.
-      sampler ??= await browser.newPage();
-      {
-        const pixels = await sampler.evaluate(async jpeg => {
-          const buffer = Uint8Array.from(atob(jpeg), c => c.charCodeAt(0));
-          const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/jpeg" }));
-          const canvas = document.createElement("canvas");
-          canvas.width = canvas.height = 32;
-          const ctx = canvas.getContext("2d");
-          ctx.imageSmoothingQuality = "high";
-          ctx.drawImage(bitmap, 0, 0, 32, 32);
-          return btoa(String.fromCharCode(...ctx.getImageData(0,0,32,32).data.filter((_, i) => i % 4 !== 3)));
-        }, data);
-        captures.push({ width, data, pixels });
-      }
+      captures.push({width, data});
       return;
     }
   }
   throw Error("Screenshot too large for visual review");
+}
+
+// A separate clean page keeps app code away from the comparison data.
+// Decode only after the last candidate context closes to avoid overlapping tabs.
+async function sampleScreenshots() {
+  if (!captures.length) return;
+  const sampler = await browser.newPage();
+  try {
+    for (const image of captures) {
+      image.pixels = await sampler.evaluate(async jpeg => {
+        const buffer = Uint8Array.from(atob(jpeg), c => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/jpeg" }));
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 32;
+        const ctx = canvas.getContext("2d");
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bitmap, 0, 0, 32, 32);
+        bitmap.close();
+        return btoa(String.fromCharCode(...ctx.getImageData(0,0,32,32).data.filter((_, i) => i % 4 !== 3)));
+      }, image.data);
+    }
+  } finally { await sampler.close(); }
 }
 
 async function audit(width, plan, discover) {
@@ -401,6 +412,13 @@ try {
   console.error(err.message);
   process.exitCode = 1;
 } finally {
-  if (visual) console.log("ALOHA_EVIDENCE=" + JSON.stringify({ images: captures.sort((a,b) => a.width-b.width), pages }));
+  if (visual) {
+    try { await sampleScreenshots(); }
+    catch {
+      console.error("Unable to compare screenshots");
+      process.exitCode = 1;
+    }
+    console.log("ALOHA_EVIDENCE=" + JSON.stringify({ images: captures.filter(c => c.pixels).sort((a,b) => a.width-b.width), pages }));
+  }
   await browser.close();
 }

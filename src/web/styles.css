@@ -3171,3 +3171,11 @@ a:hover {
   .workbench-actions .wb-chip { flex: 1 0 21%; }
   #btn-wb-sandbox { flex-basis: 27%; }
 }
+
+@media (max-width: 540px) {
+  .workbench-tabs:has(.wb-tab + .wb-tab) { flex-wrap: wrap; }
+  .workbench-tabs:has(.wb-tab + .wb-tab) .workbench-tab-list { flex-basis: 100%; }
+  .workbench-tabs:has(.wb-tab + .wb-tab) .workbench-tab-list + div { width: 100%; }
+  .workbench-tab-list + div .wb-icon-btn { flex-grow: 1; justify-content: center; }
+  .wb-tab { flex-shrink: 0; }
+}
