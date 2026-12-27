@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, unlinkSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -121,6 +121,10 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
 
   let stopPlatform: (() => Promise<void>) | null = null;
   try {
+    const previewSocket = join(runDir, "sockets", "preview.sock");
+    mkdirSync(join(runDir, "sockets"), { recursive: true });
+    execFileSync(process.execPath, ["-e",
+      "require('node:net').createServer().listen(process.argv[1],()=>process.exit(0))", previewSocket]);
     const platform = await createAlohaPlatform({
       dataDir,
       runDir,
@@ -146,6 +150,14 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     assert.equal(healthJson.version, JSON.parse(readFileSync("CloudronManifest.json", "utf8")).version);
     assert.equal(healthJson.openrestyPreview, true);
     assert.equal(healthJson.openrestyLive, true);
+
+    // Lost pathname while the master is still alive. Concurrent probes must converge.
+    unlinkSync(previewSocket);
+    await Promise.all(Array.from({ length: 5 }, async () => {
+      const health = await (await fetch(platform.studioUrl + "/health")).json();
+      assert.equal(health.openrestyPreview, true);
+      assert.equal(health.openrestyLive, true);
+    }));
 
     const unauthBootstrap = await fetch(`${platform.studioUrl}/api/bootstrap`);
     assert.equal(unauthBootstrap.status, 401);

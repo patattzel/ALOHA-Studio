@@ -1,3 +1,4 @@
+import { clearStaleSocket, probeUnixHealth } from "./service-health.js";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -330,7 +331,46 @@ export class OpenRestyManager extends EventEmitter {
     }
   }
 
+  private previewOperation?: Promise<void>;
+  private retryAfter = 0;
+
+  // Serialize configuration changes. Simultaneous health checks and page loads
+  // share the current result instead of racing a second restart.
+  private queuePreview(operation: () => Promise<void>): Promise<void> {
+    const job = (this.previewOperation ?? Promise.resolve()).then(operation, operation).finally(() => {
+      if (this.previewOperation === job) this.previewOperation = undefined;
+    });
+    this.previewOperation = job;
+    return job;
+  }
+
+  async ensurePreview(): Promise<boolean> {
+    try {
+      await (this.previewOperation ?? this.queuePreview(async () => {
+        const cfg = this.configs.get("openresty-preview");
+        if (!cfg) throw Error("Preview not configured");
+        if (await probeUnixHealth(cfg.socketPath)) return;
+        if (Date.now() < this.retryAfter) throw Error("Waiting to retry preview");
+        try {
+          await this.applyConfig(cfg);
+        } catch (error) {
+          this.retryAfter = Date.now() + 3000;
+          console.warn("Preview recovery failed. Check the OpenResty preview error log.");
+          throw error;
+        }
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async startOrReload(cfg: OpenRestyInstanceConfig): Promise<void> {
+    if (cfg.id === "openresty-preview") return this.queuePreview(() => this.applyConfig(cfg));
+    return this.applyConfig(cfg);
+  }
+
+  private async applyConfig(cfg: OpenRestyInstanceConfig): Promise<void> {
     const previous = this.configs.get(cfg.id);
     this.configs.set(cfg.id, cfg);
     this.ensureRuntimeDirs(cfg);
@@ -342,7 +382,15 @@ export class OpenRestyManager extends EventEmitter {
     writeFileSync(confPath, nextConf, { encoding: "utf8", mode: 0o640 });
 
     const status = await this.backend.getServiceStatus(cfg.id);
-    if (status.running && prevConf === nextConf && previous?.siteName === cfg.siteName && previous.safeMode === cfg.safeMode) {
+    let running = status.running;
+    if (cfg.id === "openresty-preview") {
+      if (running && !await probeUnixHealth(cfg.socketPath)) {
+        await this.backend.stopService(cfg.id);
+        running = false;
+      }
+      if (!running) await clearStaleSocket(cfg.socketPath);
+    }
+    if (running && prevConf === nextConf && previous?.siteName === cfg.siteName && previous.safeMode === cfg.safeMode) {
       // With lua_code_cache off, Lapis/Lua changes take effect on the next request without HUP.
       if (cfg.codeCache === "on") {
         const oldWorkers = status.pid ? this.listChildPids(status.pid) : [];
@@ -396,13 +444,14 @@ export class OpenRestyManager extends EventEmitter {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    await this.previewOperation?.catch(() => undefined);
     await this.backend.shutdown();
   }
 
   private async waitForSocket(socketPath: string, timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (existsSync(socketPath)) {
+      if (await probeUnixHealth(socketPath)) {
         try {
           chmodSync(socketPath, 0o660);
         } catch {
@@ -421,7 +470,7 @@ export class OpenRestyManager extends EventEmitter {
         errDetail = readFileSync(errLog, "utf8").slice(-800);
       }
     }
-    throw new Error(`OpenResty socket ${socketPath} did not appear within ${timeoutMs}ms. ${errDetail}`);
+    throw new Error(`OpenResty socket ${socketPath} did not answer within ${timeoutMs}ms. ${errDetail}`);
   }
 
   private listChildPids(masterPid: number): number[] {

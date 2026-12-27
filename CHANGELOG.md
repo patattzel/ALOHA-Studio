@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.11.1] - 2026-12-27
+
+- Check OpenResty readiness over HTTP and recover a missing or stale preview socket after restarts. Concurrent preview requests share one recovery attempt and a preview failure leaves the live worker in service.
+- Refresh the selected preview route after edits even when the homepage is broken. Separate draft check results from preview availability and show how to retry in Studio and `aloha-ui`.
+- Respect interactive permission prompts in the Antigravity, Claude and Gemini quick launchers. Confirm destructive restores with the exact snapshot scope, prevent duplicate submissions and support Escape in workspace drawers.
+
 ## [0.11.0] - 2026-12-22
 
 - Scheduled jobs registered via `aloha.cron` now run automatically on schedule against the live worker with persistent run history, manual execution, and removal in Data & Mail → Ops.

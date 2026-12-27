@@ -59,7 +59,6 @@ test("History holds a live version across Turbo edits, manual selection, restart
     const second = await edit("Version two");
     const page = await browser.newPage({ viewport: { width: 320, height: 640 }, hasTouch: true });
     page.setDefaultTimeout(40000);
-    page.on("dialog", dialog => void dialog.accept());
     const login = async () => {
       const auth = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
       assert.equal(auth.status(), 200);
@@ -67,6 +66,17 @@ test("History holds a live version across Turbo edits, manual selection, restart
       await page.tap('[data-nav-tab="history"]');
     };
     await login();
+    await page.tap('[data-restore-sha="' + second.sha + '"]');
+    const prompt = page.waitForEvent("dialog");
+    const click = page.tap("#btn-restore-full");
+    const dialog = await prompt;
+    const warning = dialog.message();
+    await dialog.dismiss();
+    await click;
+    assert.match(warning, /database.*Later changes will be lost/);
+    assert.equal(await page.locator("#btn-restore-full").isEnabled(), true);
+    await page.tap("#btn-modal-cancel");
+    page.on("dialog", dialog => void dialog.accept());
     await page.tap("#btn-hold");
     await page.waitForSelector("#btn-held");
     assert.equal(cfg().liveHeld, true);

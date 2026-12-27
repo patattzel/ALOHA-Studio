@@ -74,6 +74,18 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForSelector("#workbench-pane");
     await inside("#workbench-pane, #preview-iframe, .nav-tab, #btn-expert-toggle, #btn-test-draft");
+    await page.click("#btn-wb-guide");
+    await page.waitForSelector("#btn-close-side-drawer");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#btn-close-side-drawer", {state:"detached"});
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "btn-wb-guide");
+    await page.route("**/health", route => route.fulfill({ json: { ok: true, openrestyPreview: false } }));
+    await page.click("#btn-reload-preview");
+    await page.waitForSelector("#preview-status:visible");
+    assert.match(await page.innerText("#preview-status"), /Reload preview/);
+    await page.unroute("**/health");
+    await page.click("#btn-reload-preview");
+    await page.waitForSelector("#preview-status", { state: "hidden" });
     await page.click("#btn-test-draft");
     await inside("#workbench-pane, #quality-report, #close-tests");
     await page.waitForSelector("#quality-report .qa-pass", {timeout: 90000});

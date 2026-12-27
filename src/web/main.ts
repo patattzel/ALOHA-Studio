@@ -484,6 +484,27 @@ function sendLiveThemeToIframe(tokens: ThemeTokens): void {
   });
 }
 
+let previewHealthRequest = 0;
+
+async function showPreviewStatus(): Promise<void> {
+  const banner = document.getElementById("preview-status");
+  if (!banner) return;
+  const request = ++previewHealthRequest;
+  let message = "";
+  try {
+    const response = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+    const health = await response.json();
+    if (health.openrestyPreview !== true) {
+      message = "Preview unavailable. Wait a few seconds, then choose Reload preview.";
+    }
+  } catch {
+    message = "Could not check the preview. Check your connection and reload the preview.";
+  }
+  if (request !== previewHealthRequest) return;
+  banner.hidden = !message;
+  banner.textContent = message;
+}
+
 function reloadPreviewIframe(): void {
   state.previewNonce += 1;
   syncPreviewIframeSrc(true);
@@ -652,10 +673,16 @@ window.setInterval(() => {
   if (state.bootstrap?.health.state === "reviewing") void refreshGuard();
 }, 12000);
 
+function connectionLabel(status: StudioWsConnectionState): string {
+  return status === "open" ? "Studio connected" : status === "connecting" ? "Connecting…" : "Studio disconnected";
+}
+
 function connectWebSocket(): void {
   if (!wsClient) {
     wsClient = new StudioSocketClient(handleWsEvent, (connState) => {
       state.wsState = connState;
+      const label = document.getElementById("studio-connection");
+      if (label) label.textContent = connectionLabel(connState);
       const dot = document.getElementById("ws-status-dot");
       if (dot) {
         dot.className = `ws-dot is-${connState}`;
@@ -1438,7 +1465,7 @@ function renderTopbar(): void {
         </div>
         <div class="site-subline">
           <span id="ws-status-dot" class="ws-dot is-${escapeHtml(state.wsState)}" title="Realtime connection: ${escapeHtml(state.wsState)}"></span>
-          <span>ALOHA Live · Single-URL · Zero-Build</span>
+          <span id="studio-connection">${connectionLabel(state.wsState)}</span>
           ${b.user.role && b.user.role !== "admin" ? `<span class="role-pill" id="topbar-role-pill">${escapeHtml(b.user.role)}</span>` : ""}
         </div>
       </div>
@@ -1487,7 +1514,7 @@ function renderTopbar(): void {
         </button>
       `
           : `
-        <span class="turbo-pill" title="Edits go live immediately after the syntax & security gate">
+        <span class="turbo-pill" title="Publish automatically after successful checks">
           ${icon("zap", 13)}
           <span class="btn-label-desktop">Instant Live</span>
         </span>
@@ -1734,13 +1761,13 @@ function renderMainBody(): void {
   }
 }
 
-// ==================== TAB 1: WORKSPACE (KERNBOX TERMINAL + LIVE PREVIEW) ====================
+// ==================== TAB 1: WORKSPACE (STUDIO TERMINAL + DRAFT PREVIEW) ====================
 
 const WORKBENCH_CLI_LAUNCHERS: { id: string; tool: CliId; label: string; title: string; cmd: string }[] = [
-  { id: "agy", tool: "antigravity", label: "agy", title: "Launch Antigravity", cmd: "agy --dangerously-skip-permissions" },
-  { id: "claude", tool: "claude-code", label: "claude", title: "Launch Claude Code", cmd: "claude --dangerously-skip-permissions" },
+  { id: "agy", tool: "antigravity", label: "agy", title: "Launch Antigravity", cmd: "agy" },
+  { id: "claude", tool: "claude-code", label: "claude", title: "Launch Claude Code", cmd: "claude" },
   { id: "codex", tool: "codex", label: "codex", title: "Launch Codex", cmd: "codex --sandbox workspace-write --ask-for-approval on-request" },
-  { id: "gemini", tool: "gemini", label: "gemini", title: "Launch Gemini", cmd: "gemini --yolo" },
+  { id: "gemini", tool: "gemini", label: "gemini", title: "Launch Gemini", cmd: "gemini" },
   { id: "opencode", tool: "opencode", label: "opencode", title: "Launch OpenCode", cmd: "opencode" }
 ];
 
@@ -1868,7 +1895,7 @@ function renderDesignTab(main: HTMLElement): void {
   if (!document.getElementById("design-split-root")) {
     main.innerHTML = `
       <div id="design-split-root" class="design-split" data-mobile-pane="${escapeHtml(state.mobilePane)}">
-        <section id="workbench-pane" class="workbench-pane" aria-label="Kernbox Linux CLI Workbench">
+        <section id="workbench-pane" class="workbench-pane" aria-label="Studio terminal">
           <div id="wb-tabs-slot" class="workbench-tabs"></div>
           <div class="workbench-actions">
             ${WORKBENCH_CLI_LAUNCHERS.map(
@@ -1907,13 +1934,14 @@ function renderDesignTab(main: HTMLElement): void {
           </div>
         </section>
 
-        <section class="preview-pane" aria-label="Live App Preview">
+        <section class="preview-pane" aria-label="Draft preview">
           <div id="preview-toolbar-root" class="preview-toolbar"></div>
+          <div id="preview-status" role="status" hidden></div>
           <div id="picker-banner-root"></div>
           <div class="preview-stage">
             <div id="preview-device-frame" class="preview-device vp-${escapeHtml(state.viewport)}">
               <div id="preview-chrome-root" class="preview-chrome"></div>
-              <iframe id="preview-iframe" class="preview-iframe" title="Live ALOHA App Preview" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
+              <iframe id="preview-iframe" class="preview-iframe" title="Draft preview" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
             </div>
           </div>
         </section>
@@ -2022,6 +2050,7 @@ function renderDesignTab(main: HTMLElement): void {
     });
 
     document.getElementById("preview-iframe")?.addEventListener("load", () => {
+      void showPreviewStatus();
       if (state.pickerEnabled) {
         sendPickerStateToIframe();
       }
@@ -2345,7 +2374,7 @@ function renderPreviewToolbar(): void {
 
   toolbar.innerHTML = `
     <div class="preview-toolbar-group">
-      <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Click any element on your live site to insert its reference into the terminal">
+      <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Click any element in the preview to insert its reference into the terminal">
         ${icon("mouse-pointer", 14)}
         <span>${state.pickerEnabled ? "Picking…" : 'Pick<span class="btn-label-desktop"> Element</span>'}</span>
       </button>
@@ -2486,7 +2515,9 @@ function renderPreviewChrome(): void {
 
 type SideDrawerKind = "appearance" | "skills" | "heal" | "guide" | null;
 
+let drawerTriggerId = "";
 function openSideDrawer(kind: SideDrawerKind): void {
+  if (kind) drawerTriggerId = document.activeElement?.id || "";
   state.appearanceOpen = kind === "appearance";
   state.skillsDrawerOpen = kind === "skills";
   state.healDrawerOpen = kind === "heal";
@@ -2495,6 +2526,8 @@ function openSideDrawer(kind: SideDrawerKind): void {
   renderPreviewToolbar();
   renderWorkbenchTabs();
   renderSideDrawer();
+  if (!kind) document.getElementById(drawerTriggerId)?.focus();
+  else document.getElementById("btn-close-side-drawer")?.focus();
   if (kind === "skills") {
     void loadSkillsDrawerData();
   }
@@ -4385,7 +4418,7 @@ function renderShareAiTab(main: HTMLElement): void {
           <div class="toolbar-row">
             <div>
               <div style="font-weight:600;font-size:13px;">Publishing Mode</div>
-              <div style="font-size:12px;color:var(--ink-muted);">Safe mode holds changes in Preview until you click Publish; Instant Live publishes immediately.</div>
+              <div style="font-size:12px;color:var(--ink-muted);">Safe mode waits for you to publish. Instant Live publishes automatically after checks pass.</div>
             </div>
             <div class="segmented">
               <button type="button" class="seg-btn ${config.publishMode === "safe" ? "is-active" : ""}" data-publish-mode="safe">
@@ -5095,6 +5128,7 @@ function renderModal(): void {
 
   if (m.kind === "restore") {
     const cp = m.checkpoint;
+    const scope = cp.snapshotUploads ? "code, database and uploads" : "code and database";
     const hasDb = Boolean(cp.snapshotDb) && !state.bootstrap?.config.liveHeld;
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
@@ -5104,7 +5138,7 @@ function renderModal(): void {
               <h2 class="modal-title">Restore Saved Version</h2>
               <div class="card-desc">${escapeHtml(formatDateTime(cp.createdAt))} · <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span></div>
             </div>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <div style="font-size:13px;"><strong>${escapeHtml(cp.subject)}</strong></div>
@@ -5115,11 +5149,11 @@ function renderModal(): void {
             </button>
 
             <button id="btn-restore-full" type="button" class="restore-choice" ${hasDb ? "" : "disabled"}>
-              <div class="restore-choice-title">${icon("undo", 14)} Full Rollback: Code + Database</div>
+              <div class="restore-choice-title">${icon("undo", 14)} Restore ${scope}</div>
               <div class="restore-choice-desc">
                 ${
                   hasDb
-                    ? `Atomically restores code and database snapshot (${escapeHtml(cp.snapshotDb)}${cp.snapshotBytes ? ` · ${escapeHtml(formatBytes(cp.snapshotBytes))}` : ""}).`
+                    ? `Replaces the current ${scope} with this saved version. Later changes will be lost.`
                     : state.bootstrap?.config.liveHeld ? "Release the live hold before restoring production data." : "No database snapshot was captured for this checkpoint."
                 }
               </div>
@@ -5134,6 +5168,13 @@ function renderModal(): void {
     bindModalClose();
 
     const runRestore = async (mode: RestoreMode) => {
+      if (restoring) return;
+      if (mode === "code_and_data" && !window.confirm(
+        `Replace the current ${scope} with the version from ${formatDateTime(cp.createdAt)}? Later changes will be lost.`
+      )) return;
+      restoring = true;
+      root.querySelectorAll("button").forEach(btn => btn.disabled = true);
+      root.querySelector(".modal-title")!.textContent = "Restoring saved version…";
       try {
         const res = await studioApi.restore({ sha: cp.sha, mode });
         if (state.bootstrap) {
@@ -5153,11 +5194,14 @@ function renderModal(): void {
         addToast(
           mode === "code_only"
             ? "Restored design & features — database records stayed intact."
-            : "Full rollback complete (code + database snapshot restored).",
+            : `Restored ${scope}.`,
           "success"
         );
       } catch (err) {
         addToast(err instanceof Error ? err.message : "Restore failed.", "danger");
+        renderModal();
+      } finally {
+        restoring = false;
       }
     };
 
@@ -5172,7 +5216,7 @@ function renderModal(): void {
         <form id="create-user-form" class="modal-dialog" role="dialog" aria-label="Create Site User">
           <div class="modal-head">
             <h2 class="modal-title">Create Site User</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <label class="field">
@@ -5230,7 +5274,7 @@ function renderModal(): void {
         <form id="reset-pw-form" class="modal-dialog" role="dialog" aria-label="Reset Password">
           <div class="modal-head">
             <h2 class="modal-title">Reset Password</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <div style="font-size:12.5px;color:var(--ink-secondary);">Set a new password for <strong>${escapeHtml(m.user.email)}</strong>.</div>
@@ -5268,7 +5312,7 @@ function renderModal(): void {
         <div class="modal-dialog" role="dialog" aria-label="Delete User">
           <div class="modal-head">
             <h2 class="modal-title">Delete Site User?</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <div>Remove <strong>${escapeHtml(m.user.display_name)}</strong> (<span class="mono">${escapeHtml(m.user.email)}</span>) from <code class="mono">_aloha_users</code>?</div>
@@ -5305,7 +5349,7 @@ function renderModal(): void {
         <form id="add-row-form" class="modal-dialog" role="dialog" aria-label="Add Row">
           <div class="modal-head">
             <h2 class="modal-title">Add Row to ${escapeHtml(m.table.name)}</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             ${colsToShow
@@ -5355,7 +5399,7 @@ function renderModal(): void {
         <form id="import-csv-form" class="modal-dialog is-lg" role="dialog" aria-label="Import CSV">
           <div class="modal-head">
             <h2 class="modal-title">Import CSV into ${escapeHtml(m.table)}</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <label class="field">
@@ -5407,7 +5451,7 @@ function renderModal(): void {
         <form id="test-mail-form" class="modal-dialog" role="dialog" aria-label="Send Test Email">
           <div class="modal-head">
             <h2 class="modal-title">Send Test Email</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <label class="field">
@@ -5459,7 +5503,7 @@ function renderModal(): void {
         <form id="sim-inbound-form" class="modal-dialog" role="dialog" aria-label="Simulate Incoming Email">
           <div class="modal-head">
             <h2 class="modal-title">Simulate Incoming Mail (<span class="mono">/_hooks/mail</span>)</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <label class="field">
@@ -5514,7 +5558,7 @@ function renderModal(): void {
         <div class="modal-dialog is-lg" role="dialog" aria-label="Encrypted AI Profile">
           <div class="modal-head">
             <h2 class="modal-title">${m.mode === "export" ? "Export Encrypted AI Profile" : "Import Encrypted AI Profile"}</h2>
-            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
             <div class="subtabs" style="width:fit-content;">
@@ -6300,8 +6344,10 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   }
 }
 
+let restoring = false;
 function bindModalClose(): void {
   const close = () => {
+    if (restoring) return;
     state.modal = { kind: "none" };
     renderModal();
   };
@@ -6352,7 +6398,7 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+  if (e.key !== "Escape" || restoring) return;
   if (state.healthPopoverOpen) {
     state.healthPopoverOpen = false;
     renderTopbar();
@@ -6361,6 +6407,8 @@ document.addEventListener("keydown", (e) => {
   } else if (state.modal.kind !== "none" && state.modal.kind !== "onboarding") {
     state.modal = { kind: "none" };
     renderModal();
+  } else if (state.skillsDrawerOpen || state.guideDrawerOpen || state.healDrawerOpen) {
+    openSideDrawer(null);
   } else if (state.appearanceOpen) {
     closeAppearanceDrawer();
   } else if (state.expertOpen) {

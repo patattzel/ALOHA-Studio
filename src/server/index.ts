@@ -7,7 +7,7 @@ import { Quality, planFor } from "./quality.js";
 import type { Report, Evidence } from "../shared/quality.js";
 import crypto from "node:crypto";
 import { chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import http from "node:http";
+import { probeUnixHealth } from "./runtime/service-health.js";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SiteConfig } from "../shared/types.js";
@@ -126,23 +126,6 @@ function buildDefaultConfig(env: NodeJS.ProcessEnv, studioOrigin: string, liveOr
       autoHealEnabled: true
     }
   };
-}
-
-function probeUnixHealth(socketPath: string, path = "/__aloha_internal_health"): Promise<boolean> {
-  if (!existsSync(socketPath)) return Promise.resolve(false);
-  return new Promise((resolvePromise) => {
-    const req = http.request(
-      { socketPath, path, agent: false, method: "GET", signal: AbortSignal.timeout(3000) },
-      (res) => {
-        res.once("error", () => resolvePromise(false));
-        res.once("end", () => resolvePromise(res.complete &&
-          (res.statusCode === 200 || (path === "/" && res.statusCode === 302))));
-        res.resume();
-      }
-    );
-    req.on("error", () => resolvePromise(false));
-    req.end();
-  });
 }
 
 export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): Promise<AlohaPlatformHandle> {
@@ -629,7 +612,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       socketPath: previewSocketPath,
       runtimeDir: join(runDir, "nginx-preview"),
       appRoot: appRepoDir
-    }, preview);
+    }, preview).catch(() => console.warn("Preview unavailable. Will retry on the next health check."));
     if (active) await startInstance(active);
   };
 
@@ -657,20 +640,6 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   let studioServer: StudioServer | null = null;
   let studioServerRef: StudioServer | null = null;
   let startedMailPolling = false;
-
-  let repairingPreview = false;
-  const checkPreviewHealth = async () => {
-    if (await probeUnixHealth(previewSocketPath)) return true;
-    if (!repairingPreview && !(await runtimeBackend.getServiceStatus("openresty-preview")).running) {
-      repairingPreview = true;
-      try {
-        await openresty.reloadCodeOrConfig("openresty-preview");
-        return await probeUnixHealth(previewSocketPath);
-      } catch { return false; }
-      finally { repairingPreview = false; }
-    }
-    return false;
-  };
 
   let cronScheduler: CronScheduler | null = null;
   let stopAgent: (() => Promise<void>) | undefined;
@@ -810,6 +779,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       host,
       port: requestedLivePort,
       previewSocketPath,
+      ensurePreview: () => openresty.ensurePreview(),
       getLiveSocketPath: () => active!.socketPath,
       studioAuth,
       vault,
@@ -872,7 +842,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       liveAppHandler: appRouter.getExpressApp(),
       liveUpgradeHandler: (req, socket, head) => appRouter!.handleUpgrade(req, socket, head),
       getOpenRestySocketsHealth: async () => ({
-        preview: await checkPreviewHealth().catch(()=>false),
+        preview: await openresty.ensurePreview(),
         live: await probeUnixHealth(active!.socketPath)
       })
     };
@@ -925,9 +895,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         if (reloadDebounce) clearTimeout(reloadDebounce);
         reloadDebounce = setTimeout(() => {
           reloadDebounce = null;
-          void probeUnixHealth(previewSocketPath, "/").then(ok => {
-            if (!stopped && ok && revision === editRevision) studioServerRef?.broadcast({ type: "preview_reload" });
-          });
+          // Let the selected route display errors too. Do not execute the homepage on each save.
+          if (!stopped && revision === editRevision) studioServerRef?.broadcast({ type: "preview_reload" });
         }, 180);
         reloadDebounce.unref();
         if (saveDebounce) clearTimeout(saveDebounce);

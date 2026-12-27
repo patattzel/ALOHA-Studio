@@ -1116,6 +1116,15 @@ a:hover {
 }
 
 /* Right Preview Pane */
+#preview-status {
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
 .preview-pane {
   display: flex;
   flex-direction: column;

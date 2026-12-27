@@ -6,3 +6,4 @@ data/
 docs/ux-prototype.html
 test/
 *.tsbuildinfo
+.impeccable/

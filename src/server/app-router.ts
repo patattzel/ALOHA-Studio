@@ -239,6 +239,7 @@ export interface AppRouterOptions {
   host?: string;
   port?: number;
   previewSocketPath: string;
+  ensurePreview?: () => Promise<boolean>;
   getLiveSocketPath: () => string;
   studioAuth: StudioAuth;
   vault: SecretVault;
@@ -604,6 +605,11 @@ export class AppRouterServer {
         }
       }
 
+      if (previewAuthorized && this.options.ensurePreview && !await this.options.ensurePreview()) {
+        res.set("Cache-Control", "no-store").status(503).type("text")
+          .send("Preview unavailable. Wait a few seconds, then choose Reload preview in Studio.");
+        return;
+      }
       // Turbo changes when a checkpoint is released. Only preview users see raw writes.
       const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
       this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
@@ -924,6 +930,10 @@ export class AppRouterServer {
         }
       }
 
+      if (previewAuthorized && this.options.ensurePreview && !await this.options.ensurePreview()) {
+        clientSocket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+        return;
+      }
       const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
       urlObj.searchParams.delete("__aloha_preview_token");
       urlObj.searchParams.delete("aloha_preview");

@@ -233,10 +233,17 @@ async function audit(width, plan, discover) {
   const warnings = new Set();
   const metrics = {width, path:plan.path.slice(0,120), ms:0, bytes:0, warnings:[], controls:0, steps:0, fields:0};
   pages.push(metrics);
-  let page;
+  let page, socketFailure;
   try {
     await context.routeWebSocket("**/*", ws => ws.close());
-    await context.route("**/*", route => serve(route).catch(() => route.abort().catch(() => {})));
+    await context.route("**/*", route => serve(route).catch(error => {
+      if (["ECONNREFUSED", "ENOENT", "EACCES"].includes(error.code)) {
+        socketFailure = socketPath.endsWith("/sockets/preview.sock")
+          ? "Preview unavailable. Choose Reload preview in Studio, then retry."
+          : "Test worker unavailable.";
+      }
+      return route.abort().catch(() => {});
+    }));
     page = await context.newPage();
     page.setDefaultTimeout(4000);
     page.on("pageerror", err => failures.add(err.name));
@@ -354,7 +361,7 @@ async function audit(width, plan, discover) {
     return [];
   } catch (error) {
     if (page) await capture(page, width).catch(() => {});
-    throw Error(width + "px " + plan.path + " " + error.message.slice(0, 850));
+    throw Error(width + "px " + plan.path + " " + (socketFailure || error.message.slice(0, 850)));
   } finally {
     metrics.warnings = [...warnings];
     await context.close();

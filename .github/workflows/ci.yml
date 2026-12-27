@@ -89,6 +89,10 @@ jobs:
           echo "Health: ${health}"
           echo "${health}" | grep -q '"ok":true'
 
+          echo "${health}" | grep -q '"openrestyPreview":true'
+          docker exec aloha-ci mv /run/aloha/sockets/preview.sock /run/aloha/sockets/detached.sock
+          curl --fail http://127.0.0.1:4300/health | grep -q '"openrestyPreview":true'
+
           live_html=$(curl --fail http://127.0.0.1:4301/)
           echo "${live_html}" | grep -qi "html"
 
