@@ -11,9 +11,10 @@ import { Kernbox } from "../src/server/runtime/kernbox.js";
 const url = process.env.ALOHA_TEST_KERNBOX_URL;
 const token = process.env.ALOHA_TEST_KERNBOX_TOKEN;
 
-for (const vm of [false, true]) {
-  test(vm ? "Kernbox runs SQL and Lua on the UI test DB and rejects failing releases" :
-    "AI repairs blocked SQL and then a failing homepage before Turbo publishes", { skip: vm && !url }, async () => {
+for (const mode of ["none", "local", "remote"]) {
+  const vm = mode !== "none";
+  test(mode === "local" ? "Unkernel checks the synthetic UI database and blocks failing releases" : vm ? "Kernbox runs SQL and Lua on the UI test DB and rejects failing releases" :
+    "AI repairs blocked SQL and then a failing homepage before Turbo publishes", { skip: mode === "remote" ? !url : mode === "local" && !existsSync("vendor/alpine.erofs") }, async () => {
     const root = mkdtempSync(join(tmpdir(), "aloha-kb-"));
     const calls: string[] = [];
     const app = (bad: boolean) => `
@@ -59,7 +60,7 @@ return app`;
     });
     await new Promise<void>(resolve => fake.listen(0, "127.0.0.1", resolve));
     const port = (fake.address() as import("node:net").AddressInfo).port;
-    const env = { ...process.env, ALOHA_KERNBOX_URL: vm ? url : "", ALOHA_KERNBOX_TOKEN: vm ? token : "" };
+    const env = { ...process.env, ALOHA_KERNBOX_URL: mode === "remote" ? url : "", ALOHA_KERNBOX_TOKEN: mode === "remote" ? token : "" };
     const platform = await createAlohaPlatform({ env, devAuth: true, studioPort: 0, livePort: 0,
       dataDir: root, runDir: join(root, "run"), llmUpstreamUrls: { openai: "http://127.0.0.1:" + port } });
     const db = new DatabaseSync(platform.timeMachine.options.appDbPath);

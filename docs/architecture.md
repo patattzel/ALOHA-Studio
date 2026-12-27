@@ -29,7 +29,7 @@ Use synthetic data. The migration copy can contain real records. AI reviews can 
 
 The container starts a launcher on a Unix socket and drops privileges for Studio. The launcher starts the CLI, preview, test and live processes with scoped Linux user and group permissions. Preview and test use the same numeric user with different group contexts. The preview shares the workspace group with the CLI. Linux permissions and separate paths are the local boundaries. Studio does not boot a guest kernel for each agent.
 
-[Kernbox checks](aloha-review.md#automated-kernbox-release-checks) can add a disposable VM via a separate service. A project that includes `tests/kernbox.lua` or `tests/kernbox.sql` needs this connection to pass release checks. Regular preview and Firefox checks run inside the Studio installation.
+[Offline Linux](offline.md) runs in a separate Node child process on demand. Each guest has a read-only in-memory seed and disposable writable storage. Project tests in `tests/kernbox.lua` or `tests/kernbox.sql` use this runtime by default. If [remote Kernbox](aloha-review.md#automated-kernbox-release-checks) is configured it remains required. Regular preview and Firefox checks run inside the Studio installation.
 
 To publish, Studio prepares the inactive live directory, starts OpenResty and verifies an internal HTTP endpoint over its Unix socket. The router switches the active slot once ready. Existing requests can finish on the old slot. The application-level homepage and browser checks run earlier against the candidate. A successful socket probe alone cannot validate application routes.
 

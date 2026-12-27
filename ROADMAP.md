@@ -1,5 +1,9 @@
 # Roadmap
 
+## Current milestone · 0.12
+
+[Offline Linux](docs/offline.md) provides bounded experiment and fixture execution in Studio. Before 1.0, the remaining work includes isolating whole account-backed CLI sessions, per-user session ownership, sustained memory and recovery testing, and additional review of the shared browser origin. Earlier milestones below are historical plans. See [architecture](docs/architecture.md) for the current topology.
+
 ## Phase 0 · Concept, Architecture & UX Study (Completed)
 
 - Standardized on **1 Site = 1 Cloudron Installation** (granular Cloudron backup/restore/clone, dedicated `sendmail`/`recvmail`, dedicated DB, container-level isolation).

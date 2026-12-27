@@ -58,7 +58,8 @@ Choose **History → Hold live version** before a larger change, especially if y
 **Publish & hold** checks a saved version and switches the live code without replacing your draft. The live database and uploads stay active, so check that older code still works with the current data. **Release hold** resumes normal publishing for future changes. [How holds and restores work](docs/aloha-review.md#hold-a-live-version)
 
 - [Local Firefox checks](docs/aloha-review.md#ui-tests-available-to-agents) run at six screen widths with fresh SQLite data and an empty uploads directory for each release check. Add `ui-checks.json` to test specific tasks such as submitting a form or signing in. With an AI account selected, Studio sends screenshots of test pages to the provider for visual review.
-- [Optional Kernbox checks](docs/aloha-review.md#automated-kernbox-release-checks) run additional Lua and SQL tests in a disposable virtual machine. Only these checks need a separate Kernbox token.
+- [Offline shell](docs/offline.md) opens a throwaway Linux copy of the draft. Try `aloha-agent sandbox "luajit -v"` from a connected terminal. Signed-in agent CLIs stay connected. Only the requested experiment runs offline.
+- Lua and SQL fixture tests run locally in a disposable Unkernel guest. A separate token is needed only for [remote Kernbox checks](docs/aloha-review.md#automated-kernbox-release-checks).
 
 ## Connect an AI account without a model API key
 
@@ -103,6 +104,8 @@ Prerequisites: Node.js 22.12+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRoc
 
 ```bash
 npm ci
+node scripts/prepare-guest.mjs
+bash scripts/build-kernbox-runtime.sh
 node node_modules/playwright-core/cli.js install --with-deps firefox
 npm run typecheck
 npm run build

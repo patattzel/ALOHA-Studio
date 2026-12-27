@@ -1,0 +1,138 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "node:http";
+import { checkInGuest, guestAvailable, openGuest, runGuest, sourceFiles } from "../src/server/runtime/guest.js";
+import { CheckFailure, Kernbox } from "../src/server/runtime/kernbox.js";
+import { runDirectLlmAgent } from "../src/server/agents/direct-llm-adapter.js";
+
+function completion() {
+  let resolve!: (code:number) => void;
+  const promise = new Promise<number>(r => { resolve = r; });
+  return {resolve,promise};
+}
+const runtime = { skip: !guestAvailable() && !process.env.CI };
+function fixture(t: import("node:test").TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "studio-guest-"));
+  t.after(() => rmSync(root, {recursive:true,force:true}));
+  writeFileSync(join(root,"app.lua"), "return 42");
+  for (const name of ["data","uploads",".git","private","logs","node_modules"]) {
+    mkdirSync(join(root,name));
+    writeFileSync(join(root,name,"test.lua"), "excluded");
+  }
+  for (const name of ["secrets.lua","credentials.js",".env","test.db","auth.json"]) writeFileSync(join(root,name),"excluded");
+  symlinkSync("data",join(root,"linked"));
+  symlinkSync(".env",join(root,"leak.lua"));
+  linkSync(join(root,"test.db"),join(root,"another.lua"));
+  return root;
+}
+
+test("source copy skips links, private paths and oversized drafts", t => {
+  const root = fixture(t);
+  assert.deepEqual(sourceFiles(root).map(([path])=>path),["app.lua"]);
+  writeFileSync(join(root,"huge.lua"),Buffer.alloc(4194304));
+  assert.throws(()=>sourceFiles(root), /limit exceeded/);
+});
+
+test("real offline guest runs tools without host paths, network, environment or persistence", runtime, async t => {
+  const root = fixture(t);
+  const res = await checkInGuest(root, `set -e
+test ! -e /app/data && test ! -e /run/aloha || exit 9
+test -z "$ALOHA_AGENT_SOCKET$CLOUDRON$NODE_OPTIONS"
+test "$(wc -l < /proc/net/route)" -eq 1
+test "$(ls -A)" = app.lua
+uname -m
+luajit -e 'print(require("app"))'
+sqlite3 :memory: "SELECT 55"
+echo temporary > app.lua
+exit 7`);
+  assert.deepEqual(res, {exitCode:7, stdout:"aarch64\n42\n55\n",stderr:""});
+  assert.equal(readFileSync(join(root,"app.lua"),"utf8"),"return 42");
+  assert.equal((await checkInGuest(root,"cat app.lua")).stdout,"return 42");
+});
+
+test("guest job budgets bound output, concurrency, duration and release the slot", runtime, async () => {
+  const timed = runGuest({kind:"check",files:[],script:"sleep 20"},750);
+  await assert.rejects(runGuest({kind:"check",files:[],script:"true"}), /already|running/);
+  await assert.rejects(timed,/timed out/);
+  await assert.rejects(runGuest({kind:"check",files:[],script:"yes x"}), /64 KiB/);
+  assert.equal((await runGuest({kind:"check",files:[],script:"true"})).exitCode,0);
+});
+
+test("interactive guest accepts PTY input, rejects double opens and frees its slot after idle", runtime, async t => {
+  const spec = {cwd:fixture(t),command:"ignored",args:[],env:{HOST_SECRET:"ignored"},cols:80,rows:20};
+  let output = "";
+  const done = completion();
+  const handlers = {onData:(s:string)=>output+=s, onExit:done.resolve};
+  const handle = await openGuest(spec,handlers,1300);
+  t.after(()=>handle.close());
+  await assert.rejects(openGuest(spec,handlers),/already running/);
+  handle.resize(85,23);
+  handle.write("uname -m; test -z \"$HOST_SECRET\" && luajit -v\r");
+  assert.equal(await done.promise,0);
+  assert.match(output,/aarch64[\s\S]+LuaJIT 2\.[\s\S]+Temporary files discarded/);
+  const second = completion();
+  const next = await openGuest(spec,{...handlers,onExit:second.resolve});
+  next.close();
+  await second.promise;
+});
+
+test("offline release checks exercise SQL and Lua on disposable data and never bypass required remote checks", runtime, async t => {
+  const root = fixture(t);
+  const db = join(root,"fresh.db");
+  writeFileSync(db,"");
+  const k = new Kernbox({},"vendor/kernbox-runtime.tar.gz",true,root);
+  await assert.rejects(k.runLocal(root,db), /Invalid or oversized/);
+  rmSync(join(root,"another.lua"));
+  rmSync(join(root,"secrets.lua"));
+  for (const name of ["private", "node_modules"]) rmSync(join(root,name), {recursive:true});
+  mkdirSync(join(root,"tests"));
+  const sql = join(root,"tests/kernbox.sql"), lua = join(root,"tests/kernbox.lua");
+  writeFileSync(sql,"CREATE TABLE transient (id INTEGER);");
+  writeFileSync(lua,'assert(require("app") == 42)');
+  assert.match(await k.runLocal(root,db), /passed/);
+  assert.equal(readFileSync(db).length,0);
+  writeFileSync(lua,'error("fixture failure")');
+  await assert.rejects(k.runLocal(root,db), (e: Error)=>e instanceof CheckFailure && /fixture failure/.test(e.message));
+  writeFileSync(sql,"SELECT * FROM missing;");
+  await assert.rejects(k.runLocal(root,db), /missing/);
+  await assert.rejects(new Kernbox({ALOHA_KERNBOX_REQUIRED:"1"},"",true,root).runLocal(root,db), /required/);
+});
+
+test("API agent gets one metered offline probe, bounded edits and conflict protection", runtime, async t => {
+  const root = fixture(t);
+  let reserved = 0;
+  let reply: object = {inspect:"luajit -e 'print(require(\"app\"))'; echo discarded > app.lua"};
+  let change = false;
+  const requests:string[] = [];
+  const proxy = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    requests.push(body);
+    if (change) writeFileSync(join(root,"app.lua"),"newer");
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(reply)}}]}));
+    reply = {files:[{path:"app.lua",content:"return 52"}]};
+  });
+  await new Promise<void>(resolve=>proxy.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{ proxy.close(); });
+  const run = () => runDirectLlmAgent({model:"test",provider:"openai",prompt:"Check the value",
+    proxyBaseUrl:"http://127.0.0.1:"+(proxy.address() as import("node:net").AddressInfo).port,
+    appRepoDir:root,runToken:"mock",reserveInspectionReply:()=>reserved++});
+  await run();
+  assert.equal(reserved,1);
+  assert.equal(requests.length,2);
+  assert.match(requests[1],/stdout.*42/);
+  assert.doesNotMatch(requests.join(""),/excluded/);
+  const read = () => readFileSync(join(root,"app.lua"),"utf8");
+  assert.equal(read(),"return 52");
+  for (const path of ["../outside.lua","linked/foo.lua","data/a.lua",".git/config","leak.lua","another.lua","views/.env"]) {
+    reply = {files:[{path:"app.lua",content:"partial"},{path,content:"bad"}]};
+    await assert.rejects(run(),/Invalid|Unsafe/);
+    assert.equal(read(),"return 52");
+  }
+  change = true;
+  await assert.rejects(run(),/Draft changed/);
+  assert.equal(read(),"newer");
+});
