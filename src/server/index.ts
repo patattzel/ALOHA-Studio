@@ -7,7 +7,7 @@ import { Quality, planFor } from "./quality.js";
 import type { Report, Evidence } from "../shared/quality.js";
 import crypto from "node:crypto";
 import { chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { probeUnixHealth } from "./runtime/service-health.js";
+import { probeUnixHealth, probeServicePair } from "./runtime/service-health.js";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SiteConfig } from "../shared/types.js";
@@ -841,10 +841,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       allowedStudioGroups,
       liveAppHandler: appRouter.getExpressApp(),
       liveUpgradeHandler: (req, socket, head) => appRouter!.handleUpgrade(req, socket, head),
-      getOpenRestySocketsHealth: async () => ({
-        preview: await openresty.ensurePreview(),
-        live: await probeUnixHealth(active!.socketPath)
-      })
+      getOpenRestySocketsHealth: () => probeServicePair(
+        probeUnixHealth(active!.socketPath), openresty.ensurePreview()
+      )
     };
     studioServer = new StudioServer(studioOptions);
     studioServerRef = studioServer;

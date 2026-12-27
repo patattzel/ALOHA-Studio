@@ -5,7 +5,7 @@ import { mkdtempSync, lstatSync, rmSync, symlinkSync, writeFileSync } from "node
 import http from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { clearStaleSocket, probeUnixHealth } from "../src/server/runtime/service-health.js";
+import { clearStaleSocket, probeUnixHealth, probeServicePair } from "../src/server/runtime/service-health.js";
 
 test("a socket inode survives a crash but cannot satisfy readiness", async t => {
   const root = mkdtempSync(join(tmpdir(), "prev-"));
@@ -41,4 +41,12 @@ test("preview cleanup preserves other files, links and listeners, even an unheal
   await assert.rejects(clearStaleSocket(path), /in use/);
   healthy = true;
   assert.equal(await probeUnixHealth(path), true);
+});
+
+test("a long preview repair cannot hold live health hostage", async () => {
+  let finish!: (ready: boolean) => void;
+  const repair = new Promise<boolean>(resolve => { finish = resolve; });
+  assert.deepEqual(await probeServicePair(Promise.resolve(true), repair, 10), { live: true, preview: false });
+  finish(true);
+  assert.deepEqual(await probeServicePair(Promise.resolve(false), repair), { live: false, preview: true });
 });

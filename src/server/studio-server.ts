@@ -446,6 +446,7 @@ export class StudioServer {
     mountMcp(this.app, this.options);
     // 1. Cloudron / Docker healthcheck
     this.app.get("/health", async (_req, res) => {
+      res.set("Cache-Control", "no-store");
       const launcherOk = await this.options.runtimeBackend.ping().catch(() => false);
       const sockets = await this.options.getOpenRestySocketsHealth();
       // A broken editor preview must not cause Cloudron to restart a healthy live site.

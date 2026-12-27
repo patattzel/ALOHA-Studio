@@ -67,7 +67,7 @@ test("Turbo isolates partial writes, checks a real UI before switching and recov
   }
 });
 
-test("terminal writes reach Turbo only after the preview responds successfully", async () => {
+test("terminal writes reach Turbo only after candidate checks succeed", async () => {
   const root = mkdtempSync(join(tmpdir(), "aloha-terminal-"));
   const platform = await createAlohaPlatform({
     dataDir: join(root, "data"), runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0

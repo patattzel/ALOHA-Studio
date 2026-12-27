@@ -12,7 +12,7 @@ Existing sites need no new starter files. A supported account signed in through 
 
 ## How Studio groups edits
 
-Studio requests a preview refresh after 180 ms without a write and a successful home page probe. Managed agents get a check at the end of their turn. Interactive terminals have no common turn signal. Studio waits for 3.5 seconds without file changes and two seconds without terminal output. Continuous output can delay a stable draft by up to about 20 seconds. Further writes restart the timer. A long pause can split one task into multiple versions. Use **Hold live version** during larger changes.
+Studio requests a preview refresh after 180 ms without a write, even when the homepage is broken. Managed agents get a check at the end of their turn. Interactive terminals have no common turn signal. Studio waits for 3.5 seconds without file changes and two seconds without terminal output. Continuous output can delay a stable draft by up to about 20 seconds. Further writes restart the timer. A long pause can split one task into multiple versions. Use **Hold live version** during larger changes.
 
 New CLI sessions use a marked section in the agent home profiles for Codex, Claude Code, OpenCode and Gemini (shared with agy). Project files and existing custom instructions are preserved. Studio skips linked profile files. The private `aloha-context` helper reads current project memory outside the workspace. Assume connected models can see these notes. After editing owner notes, ask an existing session to refresh its context.
 

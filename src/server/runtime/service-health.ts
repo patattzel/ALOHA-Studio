@@ -44,3 +44,18 @@ export async function clearStaleSocket(path: string): Promise<void> {
   }
   unlinkSync(path);
 }
+
+// Do not let a slow preview restart consume the live health check's entire
+// time budget. The shared repair continues for the next probe or page load.
+export async function probeServicePair(live: Promise<boolean>, preview: Promise<boolean>, budgetMs = 2000) {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => resolve(false), budgetMs);
+  });
+  try {
+    const [liveOk, previewOk] = await Promise.all([live, Promise.race([preview, deadline])]);
+    return { live: liveOk, preview: previewOk };
+  } finally {
+    clearTimeout(timer);
+  }
+}

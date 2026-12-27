@@ -35,9 +35,11 @@ Studio tests managed AI edits before saving. After a pause in terminal edits it 
 
 Choose **Fix with AI** on a failing draft to request a repair and a fresh check. Under **Site & Access**, you can opt in to automatic repairs of terminal edits with a connected AI account. This setting is separate from runtime self-healing. Automatic checks continue when automatic terminal repairs are off. Provider usage limits and screenshot sharing still apply.
 
+**Preview unavailable** means the editor could not reach its own worker. Choose **Reload preview** to retry. Draft checks use a separate worker and can still pass. See [how to diagnose a preview outage](docs/architecture.md#when-the-preview-is-unavailable).
+
 ## Faster edits in the terminal
 
-Start a fresh agy, Gemini, Claude Code, Codex or OpenCode session after updating. Studio installs the guide in the CLI profiles and keeps your app’s own rules in place. Run `aloha-context` to see owner notes, project observations, relevant files and tools. The CLI can send these notes to its provider, so leave private data and credentials out.
+The agy, Claude and Gemini quick launchers use your CLI permission settings. Review the requested access before approving changes. Start a fresh agy, Gemini, Claude Code, Codex or OpenCode session after updating. Studio installs the guide in the CLI profiles and keeps your app’s own rules in place. Run `aloha-context` to see owner notes, project observations, relevant files and tools. The CLI can send these notes to its provider, so leave private data and credentials out.
 
 For layout work, try `aloha-ui --quick /` or replace `/` with another local page. Use `aloha-ui --flow 1` to exercise the first journey in `ui-checks.json`. Both run on the preview at 390 and 1366 pixels. The complete release checks still run before publication.
 

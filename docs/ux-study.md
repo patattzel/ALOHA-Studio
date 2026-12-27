@@ -1,6 +1,6 @@
 # UX Study — ALOHA Studio for Non-Programmers on Cloudron
 
-**Deployment Context:** 1 ALOHA Site = 1 Cloudron Installation (with Cloudron OIDC, `sendmail`/`recvmail`, SQLite/PostgreSQL, native Cloudron backups, and dual-origin Studio/Live isolation).
+> Historical design proposal. See the [current architecture](architecture.md) for the single-origin Cloudron deployment and [the user guide](../README.md) for available controls.
 
 ---
 

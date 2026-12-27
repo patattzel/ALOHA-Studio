@@ -81,7 +81,8 @@ test("Preview refreshes between terminal writes, one check saves the completed b
       checks++;
       assert.equal(readFileSync(join(dir,"views/index.etlua"),"utf8"), "<h1>Finished</h1>");
     };
-    writeFileSync(view, "<h1>Working</h1>");
+    // An unfinished template must refresh too, otherwise the last good frame hides the error.
+    writeFileSync(view, "<h1>Working<% if %>");
     for (let n=0; !previews && n<50; n++) await sleep(40);
     assert.equal(previews, 1);
     await sleep(1350);
