@@ -46,6 +46,12 @@ curl -fsS https://example.org/health
 - If preview is false, check the container log and `/run/aloha/nginx-preview/logs/error.log`. Studio checks that a leftover socket refused a connection and still has the same identity before removing it. A regular file, link or active listener requires investigation.
 - If preview is true but a route fails, run `aloha-ui --quick /path` from Studio and examine that route and the error log. A health probe does not run any site Lua.
 
+### Preview loads but form submissions fail
+
+Run the relevant saved journey with `aloha-ui --flow 1` in a Studio shell using synthetic data. A clean release database may pass a check that fails with persistent data. Compare the current schema and the worker's access to the preview database and its SQLite sidecars. Never delete a WAL to fix a write error. It can contain committed changes.
+
+On Cloudron, Studio and the preview worker share the workspace group. Startup prepares `app/preview/test.db` and repairs legacy access on its WAL, SHM and journal files before the worker starts. Each owner runs the helper unprivileged. Only regular, singly linked files owned by that identity in the expected group receive mode 0660. Live data is outside this operation.
+
 ## Returning to a working version
 
 Use **History → Publish & hold** to leave the draft and database in place while switching the live code. Use a code-only restore to replace draft files. A full restore replaces the database and also uploads when the checkpoint includes them. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Checkpoints are scoped to the application and do not replace a whole-installation backup.

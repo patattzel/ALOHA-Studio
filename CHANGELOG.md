@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.11.2] - 2026-12-27
+
+- Preserve existing preview data while restoring write access for Studio and the preview worker when older SQLite WAL or SHM files have incompatible permissions.
+- Exercise an upgrade with existing data, mixed file ownership and writes by both processes in the read-only Cloudron container.
+
 ## [0.11.1] - 2026-12-27
 
 - Check OpenResty readiness over HTTP and recover a missing or stale preview socket after restarts. Concurrent preview requests share one recovery attempt and a preview failure leaves the live worker in service.

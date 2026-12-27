@@ -61,6 +61,13 @@ if [ ! -f "${DATA_DIR}/app/data/app.db" ]; then
   chmod 0660 "${DATA_DIR}/app/data/app.db"*
 fi
 
+# Studio may create WAL files while inspecting a draft. Let the preview
+# worker keep writing even after a restart with legacy 0640 sidecars.
+for owner in "${CLOUDRON_UID}" "$(id -u aloha-test)"; do
+  setpriv --reuid="${owner}" --regid="${AGENT_GID}" --clear-groups --no-new-privs \
+    node /app/code/scripts/prepare-preview-db.mjs "${DATA_DIR}/app/preview"
+done
+
 # Install native CLI guidance without writing to agent-controlled paths as root.
 HOME="${DATA_DIR}/agent-home" setpriv --reuid="${AGENT_UID}" --regid="${AGENT_GID}" --clear-groups --no-new-privs \
   -- node --input-type=module -e 'import {installGuides} from "/app/code/dist/server/agents/workspace-guide.js"; installGuides(process.env.HOME)'

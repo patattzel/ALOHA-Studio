@@ -72,6 +72,14 @@ jobs:
         run: |
           set -euo pipefail
           DATA_DIR=$(mktemp -d)
+          # Legacy worker database with Studio-owned sidecars, as after an interrupted read.
+          mkdir -p "${DATA_DIR}/app/preview"
+          db="${DATA_DIR}/app/preview/test.db"
+          python3 -c 'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE upgrade_probe (v TEXT); INSERT INTO upgrade_probe VALUES (1);"); db.close()' "$db"
+          touch "$db-wal" "$db-shm"
+          chmod 0640 "$db"*
+          sudo chown 2002:2001 "$db"
+          sudo chown 1000:2001 "$db-wal" "$db-shm"
           docker run -d \
             --read-only \
             --tmpfs /run:rw,exec,size=256m \
@@ -103,6 +111,11 @@ jobs:
               echo "ERROR: aloha-app was able to read /app/data/studio/events.db" >&2
               exit 1
             fi
+            db=/app/data/app/preview/test.db
+            for uid in 2002 "$(id -u cloudron)"; do
+              setpriv --reuid="$uid" --regid=2001 --clear-groups --no-new-privs sqlite3 "$db" "INSERT INTO upgrade_probe VALUES (123);"
+            done
+            test "$(sqlite3 "$db" "SELECT COUNT(*) FROM upgrade_probe")" = 3
             cd /app/data/app/repo
             for profile in .codex/AGENTS.md .gemini/GEMINI.md .config/opencode/AGENTS.md .claude/CLAUDE.md; do
               grep -q aloha-context "/app/data/agent-home/$profile"
