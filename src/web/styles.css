@@ -3163,3 +3163,11 @@ a:hover {
   max-width: 44ch;
 }
 
+
+/* Keep each launcher reachable at a 44px touch target, including the offline shell. */
+#wb-offline-hint { color: #d6d0c4; flex: 1 1 135px; font-size: 12px; line-height: 1.35; }
+@media (max-width: 499px) {
+  .workbench-actions { flex-wrap: wrap; }
+  .workbench-actions .wb-chip { flex: 1 0 21%; }
+  #btn-wb-sandbox { flex-basis: 27%; }
+}

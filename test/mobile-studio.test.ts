@@ -74,6 +74,19 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForSelector("#workbench-pane");
     await inside("#workbench-pane, #preview-iframe, .nav-tab, #btn-expert-toggle, #btn-test-draft");
+    if (existsSync("vendor/alpine.erofs")) {
+      await page.click("#btn-wb-sandbox");
+      await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("Temporary draft copy"));
+      await page.waitForSelector("#btn-wb-upload-img", {state:"hidden"});
+      await page.locator("#workbench-xterm").click();
+      await page.keyboard.type("uname -m");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("aarch64"));
+      await page.click("#btn-wb-sandbox");
+      await page.waitForSelector("#btn-wb-upload-img", {state:"visible"});
+      await page.click('[data-wb-close="sandbox"]');
+      await page.waitForSelector('[data-wb-session="sandbox"]', {state:"detached"});
+    }
     await page.click("#btn-wb-guide");
     await page.waitForSelector("#btn-close-side-drawer");
     await page.keyboard.press("Escape");
