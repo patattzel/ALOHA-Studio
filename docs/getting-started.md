@@ -24,8 +24,6 @@ Try a full shift and an available one. Follow up with “Keep that label, but mo
 
 If the connection drops, use **Check status**. Studio looks up the same task. Reloading the same tab can also resume tracking. Check **History** before sending a task again.
 
-### Optional terminal
-
 ### Attach design references
 
 Click the paperclip, drop files on the message box or paste a screenshot. Try a PNG of a timetable and a text file with the club colours. Ask “Use the spacing in the screenshot and the colours from the brief. Keep the shift times unchanged.” Select **×** to remove a file. Studio prepares references in the browser and sends them with your message. Reloading clears unsent attachments.
@@ -42,6 +40,16 @@ Filenames appear in the shared conversation. The agent receives the prepared con
 Chat shows the current phase and elapsed time. A plan counter appears when the agent reports steps. After three completed requests with the same adapter, provider and model label, Studio shows the median duration of up to ten recent runs. This is a guide. Larger changes can take longer.
 
 The preview may change before the agent finishes. Wait for a saved version and check the result. Agy and other ACP chat agents can continue while reporting activity. If an agent stops reporting for ten minutes, Studio checks any changes made from a clean workspace and saves a passing result as an unfinished draft, even in Instant Live. Review it before publishing. Failed checks block saving. Background reviews and other CLI adapters have separate limits.
+
+### Small changes with agy
+
+Select a heading with **Pick Element** and ask “Change this heading to Volunteer desk.” You can also name the file, for example “Change the footer colour in views/index.etlua to match this screenshot.” For an unambiguous small template or stylesheet in a clean workspace, Studio can give Antigravity numbered source lines and your references in one request. The agent proposes a short replacement. Studio checks the change before saving it under your existing publishing setting.
+
+**Show steps** separates setup, focused response and checking time. This path can save tool calls. Speed also depends on provider load, context and attachments. Past full runs can take much longer, so the focused phase omits the historical duration.
+
+If the agent asks for more context, Studio starts the regular workspace run and counts the extra call against your daily limit. Ambiguous targets and larger tasks start in the regular workspace. You can ask for a “full workspace” edit explicitly. Invalid replies and conflicting edits stop the focused request without applying the proposal. Check the current draft before retrying.
+
+### Optional terminal
 
 Administrators can expand **Terminal** above Chat. On a phone tap **Chat** to return to your messages. Collapsing the terminal keeps the session open. For a separate copy, choose [**Isolate**](isolated-agents.md), sign in there and review the diff before selecting **Apply to draft**. If you prefer to experiment without an account, open [Offline Linux](offline.md) and inspect the app files in `/work`. Offline changes disappear on exit.
 

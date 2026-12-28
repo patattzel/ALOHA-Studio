@@ -4,7 +4,7 @@
 
 Describe what people should be able to do in your app. ALOHA Studio turns that request into a working draft you can try, edit and publish. Visitors keep using the published version while you work.
 
-[Attach a sketch, PDF or text brief in Chat](https://patattzel.github.io/ALOHA-Studio/getting-started.html#attach-design-references) and follow the agent’s progress through draft checks and saving.
+[Attach a sketch, PDF or text brief in Chat](https://patattzel.github.io/ALOHA-Studio/getting-started.html#attach-design-references) and follow the agent’s progress through draft checks and saving. For [small changes with agy](https://patattzel.github.io/ALOHA-Studio/getting-started.html#small-changes-with-agy), select an element or name one template or stylesheet.
 
 ALOHA Studio is an independent, [MIT-licensed](LICENSE) project for Docker Compose, native Ubuntu and Cloudron 10+. It takes inspiration from André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html) — **A**gents, **L**apis (Lua), **O**penResty, **H**TMX and **A**lpine.js.
 

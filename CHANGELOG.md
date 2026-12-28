@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.2] - 2026-12-28
+
+- Give agy a focused chat request for small edits to one identifiable template or stylesheet. Studio sends numbered lines and the attached references, applies a bounded proposal and runs the usual checks.
+- Let agy ask for a full workspace session when it needs more context. Stop on invalid proposals or concurrent edits. Keep the existing publishing settings.
+- Open **Show steps** to see the focused response time and the time spent checking and saving.
+
 ## [0.16.1] - 2026-12-28
 
 - Attach design references in Chat. Pick files, drop them into the composer or paste a screenshot. Review and remove files before sending.

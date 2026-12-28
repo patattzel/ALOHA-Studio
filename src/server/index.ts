@@ -699,6 +699,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     const orchestrator = new AgentOrchestrator({
       attachmentRoot: join(runDir, "guidance"),
+      reviews,
       quality,
       eventsDb,
       vault,

@@ -21,7 +21,8 @@ import type { SecretVault } from "../security/vault.js";
 import { LuaGateBlockedError, WorkspaceChanged, type TimeMachine } from "../versioning/time-machine.js";
 import { AI_ACCOUNTS, isAiAccount } from "../../shared/ai-accounts.js";
 import { requireAiAccount, buildCliInvocation, parseNdjsonAgentLine, resolveCliBinary } from "./cli-adapters.js";
-import { runDirectLlmAgent } from "./direct-llm-adapter.js";
+import { findFocus, focusedPrompt, parseFocusedReply, proposeEdit } from "./focused-chat.js";
+import { applyPlan, runDirectLlmAgent } from "./direct-llm-adapter.js";
 
 const MAX_AGENT_LOG_BYTES = 500 * 1024;
 
@@ -85,6 +86,7 @@ export class AgentOrchestrator {
       runtimeBackend: RuntimeBackend;
       toolsDir: string;
       attachmentRoot?: string;
+      reviews?: string;
       getSiteConfig: () => SiteConfig;
       saveSiteConfig: (cfg: SiteConfig) => void;
       kernboxEnabled: boolean;
@@ -353,7 +355,7 @@ export class AgentOrchestrator {
     const agentConfig = account
       ? { ...config.agentConfig, adapter: account, provider: AI_ACCOUNTS[account].provider }
       : config.agentConfig;
-    const chosenModel = account ? "CLI default" : input.modelOverride || agentConfig.builderModel;
+    const chosenModel = account || agentConfig.adapter === "antigravity" ? "CLI default" : input.modelOverride || agentConfig.builderModel;
     const useProxy = !account && agentConfig.adapter !== "antigravity";
     const metered = useProxy && agentConfig.provider !== "ollama";
 
@@ -429,6 +431,9 @@ export class AgentOrchestrator {
 
     let files: ReturnType<typeof prepareFiles> | undefined;
     let partial = false;
+    let proposing = false;
+    const began = performance.now();
+    const timing = (start:number) => ((performance.now()-start)/1000).toFixed(1)+"s";
     let initiallyClean = false;
     try {
       initiallyClean = !await this.deps.timeMachine.hasWorkspaceChanges();
@@ -459,8 +464,12 @@ export class AgentOrchestrator {
         partial = true;
         summaryText = "No agent activity for 10 minutes. Studio checked and saved the unfinished changes as a draft. Review before publishing.";
       };
-      const generate = async (fullPrompt: string) => {
-        fullPrompt += files!.prompt;
+      const generate = async (feedback: string, first:boolean) => {
+        const focus = first && initiallyClean && agentConfig.adapter === "antigravity" && this.deps.reviews
+          ? findFocus(repoDir,input) : undefined;
+        proposing = Boolean(focus);
+        let context:string | undefined;
+        const fullPrompt = () => context ??= this.buildContextPrompt(input, config) + feedback + files!.prompt;
         if (account) {
           await input.reviewPhase?.("Checking sign-in…", agentConfig.adapter);
           await requireAiAccount(account, this.deps.toolsDir, repoDir, this.deps.runtimeBackend);
@@ -477,7 +486,7 @@ export class AgentOrchestrator {
             provider: agentConfig.provider,
             model: chosenModel,
             appRepoDir: repoDir,
-            prompt: fullPrompt,
+            prompt: fullPrompt(),
             images: files!.images,
             signal: input.trigger === "auto-review" ? AbortSignal.timeout(limit * 1000) : undefined,
             onCard: (title, detail) => {
@@ -496,17 +505,50 @@ export class AgentOrchestrator {
               "Antigravity CLI (agy) is not installed yet. Open AI & Share to install agy and sign in with your Antigravity account."
             );
           }
-          const res = await this.deps.runtimeBackend.runAcpTask({
+          const agent = {
             command: agyBin,
             args: ["acp"],
-            cwd: repoDir,
-            prompt: fullPrompt,
-            referenceImages: files!.images,
             ...(interactive ? {idleMs:600_000,onActivity:activity} : {}),
             env: {
-              PATH: `${this.deps.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+              PATH: this.deps.toolsDir + "/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
               NO_COLOR: "1"
             }
+          };
+          if (focus) {
+            const started = performance.now();
+            if (this.progress) this.progress.typical = undefined;
+            stage("Preparing a focused edit");
+            this.emitCard(run.id,"status","Focused edit · "+focus.path,"Ready after "+timing(began));
+            const result = await proposeEdit(this.deps.runtimeBackend,this.deps.reviews!,{
+              ...agent, images:files!.images,
+              prompt:focusedPrompt(focus,input,this.deps.quality.preferences().notes,files!.prompt),
+              onActivity:event => {
+                if (event.steps && this.progress) this.progress.steps = event.steps;
+                stage(event.kind === "message" ? "Receiving focused edit" : "Preparing a focused edit");
+              }
+            });
+            if (result.exitCode === 124) throw Error("No agent activity for 10 minutes. No focused edit was applied.");
+            if (result.exitCode !== 0) {
+              if (result.assistantText.startsWith("This agent does not support image")) throw Error(result.assistantText);
+              throw Error("Antigravity could not finish the focused edit. Check your sign-in. No edit was applied.");
+            }
+            if (await this.deps.timeMachine.hasWorkspaceChanges()) throw new WorkspaceChanged();
+            const patch = parseFocusedReply(focus,result.assistantText);
+            if (patch) {
+              applyPlan(repoDir,new Map([[focus.path,focus.source]]),[{path:focus.path,content:patch.content}]);
+              proposing = false;
+              this.noteWrite();
+              summaryText = patch.summary;
+              this.emitCard(run.id,"file","Focused response in "+timing(started),focus.path);
+              return;
+            }
+            this.emitCard(run.id,"status","Agent requested the full workspace","Decision in "+timing(started));
+            this.deps.quality.reserveCall();
+            stage("Working in the full workspace");
+            proposing = false;
+          }
+          const res = await this.deps.runtimeBackend.runAcpTask({
+            ...agent, cwd:repoDir, prompt:fullPrompt(), referenceImages:files!.images
           });
           if (!input.attachments?.length) this.deps.eventsDb.appendAgentRunLog(run.id, res.rawLog);
           if (res.exitCode === 124) return stalled();
@@ -538,7 +580,7 @@ export class AgentOrchestrator {
             command: parts[0],
             args: parts.slice(1),
             cwd: repoDir,
-            prompt: fullPrompt,
+            prompt: fullPrompt(),
             referenceImages: files!.images,
             ...(interactive ? {idleMs:600_000,onActivity:activity} : {}),
             env: {
@@ -575,7 +617,7 @@ export class AgentOrchestrator {
           const inv = buildCliInvocation({
             adapter: agentConfig.adapter,
             binaryPath: binPath,
-            prompt: fullPrompt,
+            prompt: fullPrompt(),
             model: chosenModel,
             provider: agentConfig.provider,
             account: Boolean(account),
@@ -590,7 +632,7 @@ export class AgentOrchestrator {
             inv.args.splice(-2,2,"--input-format","stream-json");
             stdin = JSON.stringify({type:"user",message:{role:"user",content:[
               ...files!.images.map(data=>({type:"image",source:{type:"base64",media_type:"image/jpeg",data}})),
-              {type:"text",text:fullPrompt}
+              {type:"text",text:fullPrompt()}
             ]}})+"\n";
           }
           const res = await this.deps.runtimeBackend.runShortTask(
@@ -651,7 +693,7 @@ export class AgentOrchestrator {
           throw Error("Daily AI budget reached during repair.");
         }
         this.deps.quality.reserveCall();
-        await generate(this.buildContextPrompt(input, config) + feedback);
+        await generate(feedback,attempt===0 && frozenTests===undefined);
         if (frozenTests !== undefined && frozenTests !== await this.deps.timeMachine.testDefinitions()) {
           throw Error("Repair changed the tests. Release blocked.");
         }
@@ -667,6 +709,7 @@ export class AgentOrchestrator {
           }
         }
         try {
+          const checksStarted = performance.now();
           stage(partial ? "Checking unfinished draft" : "Checking and saving changes");
           await input.reviewPhase?.("Testing AI changes…", "Running release checks on the proposed fix");
           const subjectPrefix = input.trigger === "auto-review" ? "[auto-review] " : "";
@@ -685,7 +728,9 @@ export class AgentOrchestrator {
             safeMode: config.safeMode,
             publishMode: partial || input.draftOnly || config.publishMode === "safe" ? "safe" : this.deps.getSiteConfig().publishMode
           });
-
+          if (interactive && agentConfig.adapter === "antigravity") {
+            this.emitCard(run.id,"gate","Checks and save in "+timing(checksStarted),"Total to checkpoint · "+timing(began));
+          }
           break;
         } catch (error) {
           if (!(error instanceof CheckFailure || error instanceof LuaGateBlockedError) || partial || attempt >= repairLimit) throw error;
@@ -732,7 +777,7 @@ export class AgentOrchestrator {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (initiallyClean && !(err instanceof WorkspaceChanged)) await this.deps.timeMachine.discardUncommittedChanges().catch(() => undefined);
+      if (!proposing && initiallyClean && !(err instanceof WorkspaceChanged)) await this.deps.timeMachine.discardUncommittedChanges().catch(() => undefined);
       this.deps.eventsDb.finishAgentRun(run.id, "failed", recordedCostUsd);
       this.emitCard(run.id, "error", "Agent run did not complete", msg);
       this.appendCoordinationLog(`FAIL run=${run.id} error=${msg.slice(0, 140)}`);
