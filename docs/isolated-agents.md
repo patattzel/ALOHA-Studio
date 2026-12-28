@@ -6,7 +6,7 @@ Use **Isolate** in the Studio terminal when you want an agent to try an idea wit
 
 1. Open **Isolate**, choose a CLI and check the download size and allowed destinations. Start the session. Only Studio administrators can use the terminal.
 2. Wait for the `isolated /work` prompt. The first start downloads a pinned ARM64 package. Studio caches the verified tool for later sessions.
-3. Run the sign-in command below. Follow the provider's instructions in your own browser. Keep codes and keys out of prompts, files and support messages. If a provider asks for a code, enter it only in the corresponding CLI prompt.
+3. Run the sign-in command below. Follow the provider's instructions in your own browser. Studio offers a browser button for recognized sign-in links from the current command. Check the destination before signing in. The button disappears when you return to the shell. Keep codes and keys out of prompts, files and support messages. If a provider asks for a code, enter it only in the corresponding CLI prompt.
 4. Start the CLI in `/work`. Try asking it to make one small CSS change. Exit the CLI back to the shell and choose **Review changes**. Keep the guest tab open until the review is complete.
 
 | CLI | Sign in or configure | Start | Guest RAM |

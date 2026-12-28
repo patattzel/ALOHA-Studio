@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.1] - 2026-12-28
+
+- Use only a complete sign-in link for the active CLI in an isolated terminal. Earlier API diagnostics no longer take precedence over the provider login page.
+- Remove the sign-in banner when the isolated shell prompt returns. Cover the full sequence in browser and regression tests.
+
 ## [0.13.0] - 2026-12-28
 
 - Choose Antigravity, Claude Code, Codex, Gemini CLI or OpenCode in **Isolate** for a disposable Debian session. Each CLI uses a fresh login, its own network allowlist and a copy of the draft.
