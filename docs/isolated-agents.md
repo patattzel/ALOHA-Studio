@@ -31,7 +31,7 @@ agy-auto 'Improve the contrast of .shift-card in static/css/components.css'
 
 Use a path or selector from your app. If Studio can locate one small file or a bounded CSS excerpt, it asks the agent whether that context is enough. The agent can return replacement text or request a full run. The full run receives your original task in `/work`. Ambiguous tasks go straight to the regular CLI. An escalation may take two model runs and incur additional usage. A malformed reply stops the edit.
 
-This choice applies to isolated Antigravity on the main branch. It keeps your selected provider. Plain `agy` opens the regular interactive agent. Other CLIs use their own workflows. You still decide whether to bring the edits back to Studio.
+This choice is available in isolated Antigravity from Studio 0.14.0. It keeps your selected provider. Plain `agy` opens the regular interactive agent. Other CLIs use their own workflows. You still decide whether to bring the edits back to Studio.
 
 ## Quick edits with Antigravity
 

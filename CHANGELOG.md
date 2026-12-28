@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0] - 2026-12-28
+
+- Run `agy-auto` in an isolated Antigravity guest. Describe the task and let the agent decide whether a focused excerpt is enough. Review the changes before applying them to your draft.
+- Install Studio with Docker Compose or directly on a dedicated Ubuntu 24.04 server. Standalone builds use one local owner, separate Linux service accounts and persistent storage. Cloudron keeps its existing sign-in and update path.
+- Open the [installation guides and videos](https://patattzel.github.io/ALOHA-Studio/) for setup, the first project and isolated sessions.
+- Show the guest terminal welcome message once, handle visually hidden labels in mobile checks and preserve SQLite write access after standalone restarts.
+
 ## [0.13.2] - 2026-12-28
 
 - Run `agy-quick` in an isolated Antigravity session for a focused edit. Select a file and line range, then inspect the result in Review changes.
