@@ -1,4 +1,7 @@
 import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { guestAgents } from "../src/shared/guest-agents.js";
 import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync } from "node:fs";
@@ -9,10 +12,16 @@ import { createAlohaPlatform } from "../src/server/index.js";
 
 test("Studio touch navigation keeps workspace, settings, status and editor inside the screen", {
   skip: !existsSync("dist/web/index.html")
-}, async () => {
+}, async t => {
   const root = mkdtempSync(join(tmpdir(), "aloha-mobile-"));
+  // Guest imports must also reach History on a filesystem without recursive events.
+  const watcher = t.mock.method(fs, "watch", () => { throw Error("No filesystem events"); });
+  syncBuiltinESMExports();
   const platform = await createAlohaPlatform({
     dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0
+  }).finally(() => {
+    watcher.mock.restore();
+    syncBuiltinESMExports();
   });
   const browser = await firefox.launch();
   try {
@@ -136,6 +145,7 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       assert.equal(await banner.getAttribute("href"),login);
       await page.keyboard.press("Enter");
       await banner.waitFor({state:"detached"});
+      const liveBefore = platform.eventsDb.getSiteConfig()!.publishedCommitSha;
       await page.keyboard.type("echo 'p{}' >review.css && echo RE'ADY'");
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("READY"));
@@ -159,6 +169,10 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click(".guest-review .btn-primary");
       await page.waitForSelector('[data-wb-session="guest-agy"]', {state:"detached"});
       assert.equal(readFileSync(target,"utf8"),"b{}\n");
+      for (let n=0; n<180 && await platform.timeMachine.hasWorkspaceChanges(); n++) await sleep(250);
+      assert.equal(await platform.timeMachine.hasWorkspaceChanges(), false, "guest edit missing from history");
+      assert.equal((await platform.timeMachine.listCheckpoints(1))[0].trigger, "terminal");
+      assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha,liveBefore);
     }
   } finally {
     await browser.close();

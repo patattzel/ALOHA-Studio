@@ -815,8 +815,64 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       .filter(Boolean);
 
     reviewData();
+    let repoWatcher: FSWatcher | null = null;
+    let reloadDebounce: NodeJS.Timeout | null = null;
+    let saveDebounce: NodeJS.Timeout | null = null;
+    let stopped = false;
+    // Explicit guest imports and filesystem notifications share the same timers.
+    // A workspace lock can mask a file event, and recursive watch is optional.
+    function queueWorkspaceChange(external: boolean) {
+      if (stopped) return;
+      const revision = ++editRevision;
+      // Preview refresh and release checks have different costs. A managed
+      // run checkpoints itself at turn end. A terminal has no turn protocol.
+      if (!reloadDebounce) studioServerRef?.broadcast({ type: "checks_changed" });
+      if (reloadDebounce) clearTimeout(reloadDebounce);
+      reloadDebounce = setTimeout(() => {
+        reloadDebounce = null;
+        // Let the selected route display errors too. Do not execute the homepage on each save.
+        if (!stopped && revision === editRevision) studioServerRef?.broadcast({ type: "preview_reload" });
+      }, 180);
+      reloadDebounce.unref();
+      if (saveDebounce) clearTimeout(saveDebounce);
+      if (!external) return;
+
+      const lastWrite = Date.now();
+      const save = () => {
+        const now = Date.now();
+        const quiet = now - (studioServerRef?.lastTerminalOutput ?? 0);
+        // Keep grouping while the CLI is still working. A continuously
+        // streaming log must not prevent a stable draft being checked.
+        if (quiet < 2000 && now - lastWrite < 20000) {
+          saveDebounce = setTimeout(save, 2000 - quiet);
+          saveDebounce.unref();
+          return;
+        }
+        saveDebounce = null;
+        const current = () => !stopped && revision === editRevision;
+        if (!current()) return;
+        void (async () => {
+          const cp = await orchestrator.saveTerminalDraft(current);
+          if (!cp || stopped) return;
+          studioServerRef?.broadcast({ type: "checkpoint", checkpoint: cp });
+          studioServerRef?.broadcast({ type: "config", config: getSiteConfig() });
+          if (current()) await selfHeal.runPostCommitAutoReview(cp);
+        })().catch(err => {
+          if (!current() || err instanceof WorkspaceChanged) return;
+          const card = eventsDb.addActivityCard({
+            runId: "terminal", kind: "error", title: "Terminal edit could not be released",
+            detail: err instanceof Error ? err.message : String(err)
+          });
+          studioServerRef?.broadcast({ type: "card", card });
+        });
+      };
+      saveDebounce = setTimeout(save, 3500);
+      saveDebounce.unref();
+    }
+
     const studioOptions: StudioServerOptions = {
       quality, refreshContext, dataReview, reviewData,
+      onGuestApplied: () => queueWorkspaceChange(true),
       onAgentEvent: event => studioServerRef?.broadcast(event),
       host,
       port: requestedStudioPort,
@@ -875,10 +931,6 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     startedMailPolling = true;
     cronScheduler.start();
 
-    let repoWatcher: FSWatcher | null = null;
-    let reloadDebounce: NodeJS.Timeout | null = null;
-    let saveDebounce: NodeJS.Timeout | null = null;
-    let stopped = false;
     try {
       repoWatcher = watch(appRepoDir, { recursive: true }, (_eventType, filename) => {
         const name = typeof filename === "string" ? filename : "";
@@ -897,52 +949,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         // CLI writes during a check invalidate its frozen tree. Queue the newest
         // revision behind that check, even when the earlier preview is broken.
         if (!/\.(?:lua|etlua|css|js|mjs|html|svg|sql|json|png|jpe?g|webp|woff2?)$/i.test(name)) return;
-        const revision = ++editRevision;
-        // Preview refresh and release checks have different costs. A managed
-        // run checkpoints itself at turn end. A terminal has no turn protocol.
-        const external = !orchestrator.isBusy() || timeMachine.isChecking;
-        if (!reloadDebounce) studioServerRef?.broadcast({ type: "checks_changed" });
-        if (reloadDebounce) clearTimeout(reloadDebounce);
-        reloadDebounce = setTimeout(() => {
-          reloadDebounce = null;
-          // Let the selected route display errors too. Do not execute the homepage on each save.
-          if (!stopped && revision === editRevision) studioServerRef?.broadcast({ type: "preview_reload" });
-        }, 180);
-        reloadDebounce.unref();
-        if (saveDebounce) clearTimeout(saveDebounce);
-        if (!external) return;
-
-        const lastWrite = Date.now();
-        const save = () => {
-          const now = Date.now();
-          const quiet = now - (studioServerRef?.lastTerminalOutput ?? 0);
-          // Keep grouping while the CLI is still working. A continuously
-          // streaming log must not prevent a stable draft being checked.
-          if (quiet < 2000 && now - lastWrite < 20000) {
-            saveDebounce = setTimeout(save, 2000 - quiet);
-            saveDebounce.unref();
-            return;
-          }
-          saveDebounce = null;
-          const current = () => !stopped && revision === editRevision;
-          if (!current()) return;
-          void (async () => {
-            const cp = await orchestrator.saveTerminalDraft(current);
-            if (!cp || stopped) return;
-            studioServerRef?.broadcast({ type: "checkpoint", checkpoint: cp });
-            studioServerRef?.broadcast({ type: "config", config: getSiteConfig() });
-            if (current()) await selfHeal.runPostCommitAutoReview(cp);
-          })().catch(err => {
-            if (!current() || err instanceof WorkspaceChanged) return;
-            const card = eventsDb.addActivityCard({
-              runId: "terminal", kind: "error", title: "Terminal edit could not be released",
-              detail: err instanceof Error ? err.message : String(err)
-            });
-            studioServerRef?.broadcast({ type: "card", card });
-          });
-        };
-        saveDebounce = setTimeout(save, 3500);
-        saveDebounce.unref();
+        queueWorkspaceChange(!orchestrator.isBusy() || timeMachine.isChecking);
       });
     } catch {
       // ignore if recursive watch unsupported

@@ -283,6 +283,14 @@ async function audit(width, plan, discover) {
     await page.waitForLoadState("load");
     metrics.ms = Date.now() - start;
     if (metrics.ms > 2000) warnings.add("Load above 2 seconds");
+    const steps = plan.steps ?? [];
+    if (!Array.isArray(steps) || steps.length > 30) throw Error("Expected up to 30 steps");
+    // A leading visibility assertion marks readiness for apps that fetch their initial data.
+    const ready = steps[0]?.visible && !steps[0].click && !steps[0].fill;
+    if (ready) {
+      await page.locator(steps[0].visible).first().waitFor({ state: "visible" });
+      metrics.steps++;
+    }
     const audit = await page.evaluate(() => {
       const issues = [];
       if (!document.title.trim()) issues.push("Missing page title");
@@ -308,14 +316,12 @@ async function audit(width, plan, discover) {
       if (layout.small.length) console.log("Consider 44px targets", width, layout.small.join(", "));
     };
     await inspect();
-    const steps = plan.steps ?? [];
-    if (!Array.isArray(steps) || steps.length > 30) throw Error("Expected up to 30 steps");
     const click = async selector => {
       const el = page.locator(selector);
       if (width <= 768) await el.tap();
       else await el.click();
     };
-    for (const step of steps) {
+    for (const step of ready ? steps.slice(1) : steps) {
       const expand = value => value.replace(/{{(width|email|password|member|admin|name)}}/g, (_,k) => fixtures(width)[k]);
       metrics.steps++;
       if (step.fill) await page.locator(step.fill).fill(expand(step.value));

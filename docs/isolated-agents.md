@@ -68,6 +68,8 @@ The helper checks the reply format and size (16 KiB), compares the file with its
 
 Studio enforces source limits, the safe-mode code gate and conflict checks before writing. Up to 64 edits and 2 MiB of proposed text are accepted per review. A concurrent change to a target file stops the import. If Turbo is on, hold a published version in History or select Safe publishing first. After applying, inspect Preview, run **Test draft** and use the normal History controls to publish. Studio never asks the guest to deploy the site.
 
+After an import Studio schedules a preview refresh and a checked terminal checkpoint. Verify the new version in **History** before publishing. On 0.14.2, if a successful import is missing from History, open the imported file in **Code**, verify its contents, and use **Save & Validate**. Check the resulting version before switching live traffic.
+
 Select **Close guest after applying** to release guest memory before browser checks and discard the temporary login and any unapplied edits. This is off by default. If the import fails, the guest stays available for corrections until it expires.
 
 **Back to Shell** changes tabs and leaves the guest running. Only its initiating administrator can reconnect. Close the isolated tab with ×, type `exit` in the shell or restart to discard the home, temporary sign-in and unapplied work. Sessions also expire after 15 minutes without input, including during a long model response. A provider-side authorization can outlive the guest. Use the provider's own controls to revoke it.

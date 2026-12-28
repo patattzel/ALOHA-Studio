@@ -68,6 +68,7 @@ function sanitizeRelativePath(raw: unknown): string {
 }
 
 export interface StudioServerOptions {
+  onGuestApplied: () => void;
   refreshContext: () => void;
   dataReview: import("./data-review.js").DataReview;
   reviewData: () => void;
@@ -2633,6 +2634,7 @@ export class StudioServer {
                     // Release the kernel before browser checks, only after a successful import.
                     const closed = count > 0 && msg.closeGuest === true;
                     if (closed) sess.handle.close();
+                    if (count > 0) this.options.onGuestApplied();
                     sendWs({type:"terminal:applied",sessionId:id,count,closed});
                   }
                 })().catch(err => {

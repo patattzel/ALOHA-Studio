@@ -20,6 +20,11 @@ test("Atlas dispatch, stale edits, CSRF, persistence and mobile navigation", asy
     await page.request.post(p.studioUrl+"/auth/dev-login", {data:{username:"owner"}});
     const setup = await page.request.post(p.studioUrl+"/api/onboarding", {data:{starterId:"atlas",accessMode:"public"}});
     assert.equal(setup.status(),200,(await setup.text()).slice(0,250));
+    const report = p.eventsDb.getSetting<{pages:Array<{width:number,controls:number}>}>("quality.report");
+    assert.ok(report?.pages.length);
+    for (const {width,controls} of report.pages) {
+      assert.equal(controls,18,"Count the complete board after initial data loads at "+width+"px");
+    }
     const errors:string[] = [];
     page.on("pageerror", e=>errors.push(e.message));
     page.on("response", res=>{if(res.status()>=400) errors.push(res.url()+" "+res.status())});
