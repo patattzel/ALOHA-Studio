@@ -317,6 +317,7 @@ export class StudioServer {
     const m = method.toUpperCase();
     // Admin-only routes (secrets, publishing, restore, CLI/terminal, settings, invites/roles, git sync, alerts, cleanup)
     if (
+      /^\/onboarding\/?$/i.test(path) ||
       path.toLowerCase().startsWith("/migration/") ||
       path === "/settings" ||
       path === "/secrets" ||
@@ -750,7 +751,7 @@ export class StudioServer {
           body.accessMode === "public"
             ? body.accessMode
             : cur.accessMode;
-        const publishMode = accessMode === "only_me" ? "turbo" : "safe";
+        const publishMode = cur.publishMode;
         const mailEnabled = typeof body.mailEnabled === "boolean" ? body.mailEnabled : cur.mailEnabled;
 
         const nextAgentConfig: AgentConfig = {
@@ -821,18 +822,24 @@ export class StudioServer {
       }
     });
 
-    this.app.get("/api/migration/build/:requestId", (req, res) => {
+    this.app.get(["/api/chat/:requestId", "/api/migration/build/:requestId"], (req, res) => {
+      const migration = req.path.toLowerCase().startsWith("/api/migration/");
+      if (!migration && getReqUser(req).role === "viewer") {
+        res.status(403).json({ error: "Editor access required." });
+        return;
+      }
       res.set("Cache-Control", "no-store");
-      const job = this.options.eventsDb.getAgentJobByRequestId("migration:" + req.params.requestId);
+      const job = this.options.eventsDb.getAgentJobByRequestId((migration ? "migration:" : "chat:") + req.params.requestId);
       if (!job || job.trigger !== "user-prompt") {
-        res.status(404).json({ error: "Unknown migration request." });
+        res.status(404).json({ error: "Unknown build request." });
         return;
       }
       res.json({ status: job.status, error: job.errorMessage });
     });
 
     this.app.post(["/api/chat", "/api/migration/build"], async (req, res) => {
-      const draftOnly = req.path.toLowerCase().startsWith("/api/migration/");
+      const migration = req.path.toLowerCase().startsWith("/api/migration/");
+      const draftOnly = migration || getReqUser(req).role === "editor";
       try {
         const body = (req.body ?? {}) as Record<string, unknown>;
         const messageText = typeof body.message === "string" ? body.message.trim() : "";
@@ -845,18 +852,35 @@ export class StudioServer {
             ? (body.selectedElement as StudioBootstrapPayload["messages"][0]["selectedElement"])
             : null;
 
-        const deferred = draftOnly && req.get("Prefer") === "respond-async";
+        const deferred = req.get("Prefer") === "respond-async";
         const rawId = typeof body.requestId === "string" ? body.requestId.trim() : "";
         if (deferred && !/^[a-zA-Z0-9_-]{1,100}$/.test(rawId)) {
-          res.status(400).json({ error: "A valid migration request ID is required." });
+          res.status(400).json({ error: "A valid build request ID is required." });
           return;
         }
         const requestId = rawId.slice(0, 120) || undefined;
-        const jobId = deferred ? "migration:" + rawId : requestId;
+        const jobId = deferred ? (migration ? "migration:" : "chat:") + rawId : requestId;
         if (deferred && jobId && this.options.eventsDb.getAgentJobByRequestId(jobId)) {
           res.status(202).json({ requestId });
           return;
         }
+
+        if (!migration && draftOnly) {
+          const cfg = this.options.getSiteConfig();
+          if (cfg.publishMode !== "safe" && !cfg.liveHeld) {
+            res.status(409).json({ error: "Ask the owner to enable Safe Preview before editing." });
+            return;
+          }
+        }
+        if (!deferred && requestId && /^(chat|migration):/.test(requestId)) {
+          res.status(400).json({ error: "Reserved request ID." });
+          return;
+        }
+        // Only include recent turns explicitly referenced by this conversation.
+        const ids = !migration && Array.isArray(body.contextIds) ? body.contextIds.slice(-4) : [];
+        const context = ids.length ? this.options.eventsDb.listChatMessages(4)
+          .filter(m => ids.includes(m.id) && m.role !== "system" && m.content.length <= 3000)
+          .map(m => ({ role: m.role, text: m.content.slice(0, 1200), element: m.selectedElement?.label })) : [];
 
         const userMessage = this.options.eventsDb.addChatMessage({
           role: "user",
@@ -868,13 +892,14 @@ export class StudioServer {
         const pending = this.options.orchestrator.enqueueRun({
           draftOnly,
           prompt: messageText,
+          conversation: context,
           trigger: "user-prompt",
           requestId: jobId,
           selectedElement
         });
 
         // enqueueRun persists the job synchronously, before waiting for the workspace lock.
-        if (deferred) res.status(202).json({ requestId });
+        if (deferred) res.status(202).json({ requestId, userMessage });
         const outcome = await pending;
         const assistantMessage = this.options.eventsDb.addChatMessage({
           role: "assistant",

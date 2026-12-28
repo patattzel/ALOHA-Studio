@@ -454,6 +454,13 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const openresty = new OpenRestyManager(runtimeBackend);
 
   let editRevision = 0;
+  // Filesystem events may arrive after the write has already been included
+  // in the frozen draft. Recheck the tree on an event, including new files.
+  const verifyRevision = async (revision: number | undefined, record: Report) => {
+    if (revision !== undefined && revision !== editRevision) {
+      await timeMachine.assertDraftUnchanged(record.tree);
+    }
+  };
   const reviews = join(appBaseDir, "reviews");
   const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean, revision: number | undefined) => {
     const account = baseline ? null : getSiteConfig().agentConfig.accountAdapter;
@@ -480,7 +487,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
     if (record.images.length !== 6) throw Error("Incomplete QA screenshots. Retry checks.");
     if (!baseline && account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
-    if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+    if (!baseline) await verifyRevision(revision, record);
     if (account) {
       quality.reserveCall();
       await reviewScreenshots(account, record.images, runtimeBackend, toolsDir, reviews, record.before);
@@ -560,12 +567,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         try { await runtimeBackend.stopService("openresty-test"); }
         finally { await test.bridge.stop(); }
       }
-      if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+      if (!baseline) await verifyRevision(revision, record);
       if (!baseline) {
         const migResult = await checkLiveDbMigrationCopy(root, data, socketPath);
         if (migResult) results.push(migResult);
       }
-      if (!baseline && revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+      if (!baseline) await verifyRevision(revision, record);
       if (!baseline && kernbox.enabled) results.push(await kernbox.run(tree, test.config.dbPath));
       else if (!baseline && ["kernbox.sql", "kernbox.lua"].some(name => existsSync(join(tree, "tests", name)))) {
         results.push(await kernbox.runLocal(tree, test.config.dbPath));
@@ -601,9 +608,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       }
     }
     try {
-      if (revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+      await verifyRevision(revision, record);
       const result = await runChecks(root, record, revision);
-      if (revision !== undefined && revision !== editRevision) throw new WorkspaceChanged();
+      await verifyRevision(revision, record);
       quality.finish(record,true,result);
       report("Release checks passed", result);
     } catch (err) {

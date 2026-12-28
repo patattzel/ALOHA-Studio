@@ -1,6 +1,6 @@
 # Run a festival with Atlas
 
-Start with a **new** Studio installation. Select **Atlas Festival Operations** in the setup wizard, clear the optional idea, leave mail off and choose **Only me**. No provider login is needed to run the simulation. The German interface uses fictional people, locations, times and attendance estimates. This is a shared demo board. Anyone with site access can dispatch teams and read or export the journal. Keep it private.
+Start with a **new** Studio installation. Select **Atlas Festival Operations** under **Browse templates**, leave the optional idea empty, leave mail off and choose **Only me**. No provider login is needed to run the simulation. The German interface uses fictional people, locations, times and attendance estimates. This is a shared demo board. Anyone with site access can dispatch teams and read or export the journal. Keep it private.
 
 ![Atlas showing three open requests on a simulated festival map](/atlas.png)
 

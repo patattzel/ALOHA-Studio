@@ -3,7 +3,7 @@ layout: home
 hero:
   name: ALOHA Studio
   text: Build a web app on your own server.
-  tagline: Give an agent a copy of your code. Try the result on a phone, review the changes and decide when visitors see them.
+  tagline: Describe your app in Chat, test it on your phone and choose when visitors see the changes. Open a terminal whenever you need one.
   actions:
     - theme: brand
       text: Install Studio

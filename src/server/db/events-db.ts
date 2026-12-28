@@ -286,9 +286,8 @@ export class EventsDb {
     const rows = this.db
       .prepare(
         `SELECT id, role, content, selected_element_json, run_id, cost_usd, commit_sha, created_at
-         FROM chat_messages
-         ORDER BY created_at ASC
-         LIMIT ?`
+         FROM (SELECT rowid AS seq, * FROM chat_messages ORDER BY rowid DESC LIMIT ?)
+         ORDER BY seq ASC`
       )
       .all(limit) as Array<{
       id: string;

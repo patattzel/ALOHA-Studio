@@ -504,12 +504,16 @@ export class TimeMachine {
     return this.git(["ls-tree", "-r", tree, "--", "ui-checks.json", "tests"]);
   }
 
+  async assertDraftUnchanged(tree: string) {
+    if (tree !== await this.stageTree()) throw new WorkspaceChanged();
+  }
+
   private async checkDraft(tree: string, dir: string) {
     try {
       await this.options.checkRelease?.(dir, tree, true);
     } finally {
       // A terminal may write while a VM is running. Never repair or roll back a different draft.
-      if (tree !== await this.stageTree()) throw new WorkspaceChanged();
+      await this.assertDraftUnchanged(tree);
     }
   }
 

@@ -53,8 +53,7 @@ test("Playwright UX Audit: all new features across desktop, tablet, and mobile v
     assert.equal(login.status(), 200);
 
     await page.goto(`${platform.studioUrl}/_studio/`);
-    await page.waitForSelector("#ob-skip-btn");
-    await page.click("#ob-skip-btn");
+    await page.waitForSelector("#chat-input");
 
     // 1. Preview Persona selector in Workspace chrome
     await page.waitForSelector("#preview-persona-select");

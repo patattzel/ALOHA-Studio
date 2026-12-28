@@ -34,23 +34,25 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 ## Build your first app
 
 1. Choose **Safe Preview** and [connect your AI account](#connect-an-ai-account-without-a-model-api-key). You can also use a provider API or Ollama.
-2. Start with a blank page or choose a starter. Describe a task in your own words.
+2. Open **Chat** and type your first request. On a new site you can also choose **Browse templates**. Use **Import site** for a public URL or ZIP.
 
    > Build a volunteer sign-up page for our school fair. Show the shifts that still need help. Let volunteers reserve a place from their phone and prevent double bookings.
 
-3. Try booking a shift in the preview. Ask for changes or edit the code yourself. Preview has its own database and uploads.
+3. Try booking a shift in **Preview**. Pick an element to attach it to a follow-up message. Check the publishing setting below the message box before sending. Preview has its own database and uploads.
 4. Choose **Test draft** beside **Publish** (on a phone, **Tests → Test draft**) to check the app. Use **Fix with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
 5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
 
 ## Automatic checks in the workspace
 
-Studio tests managed AI edits before saving. After a pause in terminal edits it checks the latest draft, even when the preview fails to load. Switch between **Terminal**, **Preview** and **Tests** at the bottom of the phone screen. A failed check leaves the public app running. On desktop the report opens beside the terminal.
+Studio tests managed AI edits before saving. After a pause in terminal edits it checks the latest draft, even when the preview fails to load. Switch between **Chat**, **Preview** and **Tests** at the bottom of the phone screen. A failed check leaves the public app running. On desktop the report opens beside Chat. If a request loses its connection, use **Check status** to look up the original job.
 
 Choose **Fix with AI** on a failing draft to request a repair and a fresh check. Under **Site & Access**, you can opt in to automatic repairs of terminal edits with a connected AI account. This setting is separate from runtime self-healing. Automatic checks continue when automatic terminal repairs are off. Provider usage limits and screenshot sharing still apply.
 
 **Preview unavailable** means the editor could not reach its own worker. Choose **Reload preview** to retry. Draft checks use a separate worker and can still pass. See [how to diagnose a preview outage](docs/architecture.md#when-the-preview-is-unavailable).
 
 ## Faster edits in the terminal
+
+Administrators can expand **Terminal** from Chat. Closing the panel keeps the session running. On a phone, tap **Chat** to return to your messages. Automated requests use one-shot editing modes. A manually launched CLI may still prompt for permissions.
 
 Try [Atlas Festival Operations](docs/atlas.md) on a fresh private site to dispatch crews, inspect the timeline and test a focused edit.
 

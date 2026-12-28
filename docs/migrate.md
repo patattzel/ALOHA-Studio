@@ -1,6 +1,6 @@
 # Migrate an existing website
 
-Start in a fresh Studio installation if you want to keep a separate project. In the welcome dialog, select **Migrate a site** and launch. Studio opens a private blank workspace. In an existing workspace, choose **Migrate site** next to **Isolate**. A build edits that workspace's current draft. Finish other edits first.
+Start in a fresh Studio installation if you want to keep a separate project. Choose **Import site** below the message box in **Chat**. You can also start from **Browse templates → Migrate a site** on a fresh installation. A build edits that workspace's current draft. Finish other edits first.
 
 ![Studio showing Clone from URL and Import ZIP](/migrate-source.png)
 

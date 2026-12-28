@@ -25,6 +25,7 @@ try {
   const boot=await (await page.request.get(base+"/api/bootstrap")).json();
   assert.equal(boot.standalone,true);
   if(!boot.config.onboarded) {
+    await page.click("#btn-setup");
     await page.waitForSelector("#ob-skip-btn");
     await shot("choices");
     await page.click('[data-ob-adapter="direct-llm"]');
@@ -42,6 +43,7 @@ try {
     await page.waitForSelector("#ob-launch-btn",{state:"detached",timeout:120000});
   } else assert.equal(boot.config.siteName,"Cedar Street Club");
   await page.frameLocator("#preview-iframe").locator("body").waitFor();
+  await page.click("#toggle-terminal");
   await page.waitForFunction(()=>document.querySelector("#workbench-xterm")?.textContent?.includes("aloha"));
   await page.waitForFunction(()=>!document.querySelector(".toast"));
   await shot("workspace");

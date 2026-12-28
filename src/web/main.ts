@@ -572,22 +572,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
     renderPreviewToolbar();
 
-    if (guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox") {
-      addToast("Preview references are available in connected shells only.", "info");
-      return;
-    }
-    const refParts = [
-      `Element: "${selected.label}"`,
-      `selector="${selected.selector}"`,
-      `route="${selected.route}"`
-    ];
-    if (selected.textSnippet) {
-      refParts.push(`text="${selected.textSnippet.replace(/\s+/g, " ").slice(0, 90)}"`);
-    }
-    const refText = `[${refParts.join(" ")}] `;
-    sendWorkbenchInput(refText.replace(/[\x00-\x1f\x7f-\x9f]/g," "));
-    wbXterm?.focus();
-    addToast(`Referenced "${selected.label}" in terminal`, "success");
+    if (phoneLayout.matches) setTerminal(false);
+    renderComposerSelectionChip();
+    document.getElementById("chat-input")?.focus();
     return;
   }
 
@@ -621,10 +608,6 @@ async function loadBootstrap(): Promise<void> {
   try {
     const payload = await studioApi.bootstrap();
     applyBootstrapPayload(payload);
-    if (!payload.config.onboarded && payload.config.starterId === "blank" &&
-        payload.checkpoints.length === 1 && !localStorage.getItem("aloha-setup-skipped")) {
-      state.modal = { kind: "onboarding", step: 1 };
-    }
     state.phase = "ready";
     renderRoot();
     connectWebSocket();
@@ -697,7 +680,7 @@ function connectWebSocket(): void {
         dot.title = `Realtime connection: ${connState}`;
       }
       if (connState === "open") void refreshGuard();
-      if (connState === "open" && state.activeTab === "design" && isStudioAdmin()) {
+      if (connState === "open" && state.activeTab === "design" && isStudioAdmin() && wbXterm) {
         attachWorkbenchSession(state.wbActiveSessionId);
       }
     });
@@ -758,6 +741,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     case "config":
       b.config = event.config;
+      paintChatStatus();
       renderTopbar();
       renderPreviewToolbar();
       renderPreviewChrome();
@@ -777,9 +761,11 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     case "chat":
       b.messages = upsertById(b.messages, event.message);
+      renderChatFeed();
       if (event.message.role === "assistant") {
         state.chatPending = false;
         state.activeRunId = null;
+        paintChatStatus();
       }
       break;
     case "approval_updated":
@@ -800,6 +786,10 @@ function handleWsEvent(event: StudioWsEvent): void {
       b.checkpoints = exists
         ? b.checkpoints.map((c) => (c.sha === event.checkpoint.sha ? event.checkpoint : c))
         : [event.checkpoint, ...b.checkpoints];
+      if (b.checkpoints.length > 1) {
+        document.getElementById("btn-setup")?.remove();
+        if (!b.messages.length) renderChatFeed();
+      }
       if (state.activeTab === "history") renderMainBody();
       break;
     }
@@ -829,11 +819,13 @@ function handleWsEvent(event: StudioWsEvent): void {
       void checks.refresh();
       state.activeRunId = event.runId || "active";
       state.chatPending = true;
+      paintChatStatus();
       break;
     case "run_end":
       void checks.refresh();
       state.activeRunId = null;
       state.chatPending = false;
+      paintChatStatus();
       if (state.mobilePane === "chat" && phoneLayout.matches) {
         state.mobilePreviewUnread = true;
         renderMobilePaneSwitch();
@@ -891,7 +883,7 @@ function handleWsEvent(event: StudioWsEvent): void {
         if (event.scrollback) {
           wbXterm.write(event.scrollback);
         }
-        wbXterm.focus();
+        if (terminalOpen && !phoneLayout.matches && document.activeElement?.id !== "chat-input") wbXterm.focus();
       }
       renderWorkbenchTabs();
       renderWorkbenchUrlBanner();
@@ -1535,7 +1527,7 @@ function renderTopbar(): void {
 
     <nav class="primary-nav" role="tablist" aria-label="Studio Sections">
       <button class="nav-tab ${state.activeTab === "design" ? "is-active" : ""}" data-nav-tab="design" role="tab" aria-selected="${state.activeTab === "design"}">
-        ${icon("terminal", 14)}
+        ${icon("sparkles", 14)}
         <span>Workspace</span>
       </button>
       <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
@@ -1653,8 +1645,7 @@ function renderTopbar(): void {
     const prompt = tripped
       ? `Please investigate the issue that caused an automatic rollback (${tripped}) and fix it safely. `
       : "Please inspect the latest runtime error in the app and fix it safely. ";
-    sendWorkbenchInput(prompt);
-    wbXterm?.focus();
+    suggestTask(prompt);
     renderTopbar();
   });
 
@@ -1980,16 +1971,198 @@ function openMigration() {
   });
 }
 
+let terminalOpen = false;
+let draftText = "";
+let trackingChat = false;
+let chatError = "";
+let connectFromChat = false;
+
+function chatStorageKey() {
+  return "aloha.pending." + state.bootstrap!.user.id;
+}
+
+function chatRequest() {
+  return sessionStorage.getItem(chatStorageKey());
+}
+
+// Conversation history is shared, but follow-ups should not silently send older
+// project threads to a newly selected provider. Persist only a message ID.
+function chatThreadKey() {
+  const b = state.bootstrap!;
+  const ai = b.config.agentConfig;
+  return "aloha.thread." + JSON.stringify([b.user.id, ai.adapter, ai.accountAdapter, ai.provider]);
+}
+
+function recentChatIds() {
+  const messages = state.bootstrap!.messages;
+  const first = sessionStorage.getItem(chatThreadKey());
+  const start = messages.findIndex(m => m.id === first);
+  return start < 0 ? [] : messages.slice(Math.max(start, messages.length - 4)).map(m => m.id);
+}
+
+function canEdit() {
+  return state.bootstrap?.user.role !== "viewer";
+}
+
+function needsConnection() {
+  const b = state.bootstrap!;
+  const ai = b.config.agentConfig;
+  return isStudioAdmin() && !ai.accountAdapter && ai.adapter === "direct-llm" &&
+    ai.provider !== "ollama" && ai.provider !== "custom" &&
+    !b.secrets.some(s => s.name === ai.provider.toUpperCase() + "_API_KEY" && s.valueLength > 0);
+}
+
+function startConnection() {
+  connectFromChat = true;
+  switchPrimaryTab("settings");
+  document.getElementById("ai-account")?.focus();
+}
+
+function chatPanel(): string {
+  const b = state.bootstrap!;
+  const setup = isStudioAdmin() && !b.config.onboarded && b.config.starterId === "blank" &&
+    b.checkpoints.length === 1 && !b.messages.length;
+  return `
+    <header class="conversation-head">
+      <strong>${icon("sparkles", 16)} Chat</strong>
+      ${isStudioAdmin() ? `<button id="toggle-terminal" type="button" class="btn btn-ghost btn-sm" aria-expanded="${terminalOpen}" aria-controls="terminal-panel">
+      ${icon("terminal",14)} Terminal ${icon("chevron-down",13)}</button>` : ""}
+    </header>
+    <div id="chat-feed" class="chat-feed" role="log" aria-label="Project conversation"></div>
+    ${canEdit() ? `<div class="conversation-bottom">
+      <div id="chat-progress" role="status"></div>
+      <div id="chat-error" role="alert"></div>
+      <div class="compose-frame">
+        <div id="composer-chip-slot"></div>
+        <form id="chat-form">
+          <textarea id="chat-input" rows="2" maxlength="12000" aria-label="Message to ALOHA"
+            placeholder="Describe what you’d like to change…">${escapeHtml(draftText)}</textarea>
+          <div class="compose-actions">
+            ${isStudioAdmin() ? `<button id="btn-wb-migrate" type="button" class="chat-link" title="Clone from URL or import a ZIP">${icon("upload",14)} Import site</button>` : ""}
+            ${setup ? `<button id="btn-setup" type="button" class="chat-link">Setup</button>` : ""}
+            <button id="chat-send-btn" class="btn btn-primary" type="submit" aria-label="Send message" title="Send message">${icon("send",17)}</button>
+          </div>
+        </form>
+      </div>
+      <div id="chat-destination"></div>
+    </div>` : `<p id="workbench-role-notice">Read-only access. You can try the preview and review the project history.</p>`}
+  `;
+}
+
+function paintChatStatus() {
+  const send = document.getElementById("chat-send-btn") as HTMLButtonElement | null;
+  if (!send || !state.bootstrap) return;
+  const c = state.bootstrap.config;
+  const active = trackingChat || state.chatPending;
+  const unknown = !!chatRequest() && !trackingChat;
+  const previewRequired = state.bootstrap.user.role === "editor" && c.publishMode !== "safe" && !c.liveHeld;
+  send.disabled = active || unknown || previewRequired || !draftText.trim();
+  const progress = document.getElementById("chat-progress")!;
+  const error = document.getElementById("chat-error")!;
+  progress.textContent = active ? "Working on your request…" : "";
+  error.textContent = chatError;
+  if (unknown) {
+    const check = document.createElement("button");
+    check.className = "btn btn-sm";
+    check.textContent = "Check status";
+    check.onclick = () => void followChat();
+    error.append(check);
+  }
+  document.getElementById("chat-destination")!.textContent = previewRequired ? "Ask the owner to enable Safe Preview to edit."
+    : c.liveHeld ? "Live version held · Changes stay in preview"
+    : c.publishMode === "safe" ? "Preview first · Publish when ready" : "Instant Live · Publishes after checks pass";
+}
+
+function setTerminal(open: boolean) {
+  if (!isStudioAdmin()) return;
+  terminalOpen = open;
+  const panel = document.getElementById("terminal-panel");
+  if (!panel) return;
+  panel.hidden = !open;
+  panel.parentElement!.classList.toggle("with-terminal",open);
+  document.getElementById("toggle-terminal")!.setAttribute("aria-expanded", String(open));
+  if (open) {
+    if (!wbXterm) mountWorkbenchTerminal();
+    else wbFitAddon?.fit();
+  }
+}
+
+function suggestTask(text: string) {
+  if (!canEdit()) return;
+  state.mobilePane = "chat";
+  renderMobilePaneSwitch();
+  if (phoneLayout.matches) setTerminal(false);
+  const field = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+  if (!field) return;
+  draftText = field.value = [field.value, text].filter(Boolean).join("\n");
+  paintChatStatus();
+  field.focus();
+}
+
+function bindChat() {
+  document.getElementById("toggle-terminal")?.addEventListener("click", () => setTerminal(!terminalOpen));
+  document.getElementById("btn-setup")?.addEventListener("click", () => {
+    state.obIdea = "";
+    state.modal = {kind:"onboarding",step:1};
+    renderModal();
+  });
+  document.getElementById("chat-feed")!.onclick = e => {
+    const action = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
+    if (action?.id === "chat-connect") startConnection();
+    if (action?.id === "chat-template") {
+      const cfg = state.bootstrap!.config;
+      state.obAdapter = cfg.agentConfig.accountAdapter ?? cfg.agentConfig.adapter;
+      onboardingAccount = !!cfg.agentConfig.accountAdapter;
+      state.obProvider = cfg.agentConfig.provider;
+      state.obApiKey = "";
+      state.obAccessMode = cfg.accessMode;
+      state.obMailEnabled = cfg.mailEnabled;
+      state.obIdea = "";
+      state.modal = {kind:"onboarding",step:2};
+      renderModal();
+    }
+    if (action?.dataset.example) suggestTask(action.dataset.example);
+  };
+  const field = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+  if (!field) return;
+  field.oninput = () => { draftText = field.value; paintChatStatus(); };
+  field.onkeydown = e => {
+    if (e.key === "Enter" && !e.isComposing && !e.shiftKey && (!phoneLayout.matches || e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      void submitChatForm();
+    }
+  };
+  document.getElementById("chat-form")!.onsubmit = e => { e.preventDefault(); void submitChatForm(); };
+  renderComposerSelectionChip();
+  if (chatRequest() && !trackingChat && !chatError) void followChat();
+}
+
+function chatWelcome() {
+  const b = state.bootstrap!;
+  const fresh = !b.config.onboarded && b.config.starterId === "blank" && b.checkpoints.length === 1;
+  const example = fresh ? "Build a shift planner for our club. Show open shifts and let volunteers sign up." :
+    "Make this page easier to use on a phone. Keep the current colors and content.";
+  return `<div class="chat-welcome">
+    <div class="brand-mark" aria-hidden="true"></div>
+    <h2>${canEdit() ? (fresh ? "What would you like to build?" : "What would you like to change?") : "Project conversation"}</h2>
+    ${canEdit() ? `<p>Describe it below or pick an element in the preview to change just that part.</p>
+      <button type="button" class="chat-example" data-example="${escapeHtml(example)}">${escapeHtml(example)} ${icon("chevron-right",15)}</button>
+      ${fresh && isStudioAdmin() ? '<button type="button" class="chat-link" id="chat-template">Browse templates</button>' : ""}
+      ${needsConnection() ? '<button type="button" class="chat-link" id="chat-connect">Connect an AI account</button>' : ""}` : ""}
+  </div>`;
+}
+
 function renderDesignTab(main: HTMLElement): void {
   if (!document.getElementById("design-split-root")) {
     main.innerHTML = `
       <div id="design-split-root" class="design-split" data-mobile-pane="${escapeHtml(state.mobilePane)}">
-        <section id="workbench-pane" class="workbench-pane" aria-label="Studio terminal">
+        <section id="workbench-pane" class="chat-pane" aria-label="Chat and tools">
+          ${chatPanel()}
+          <section id="terminal-panel" class="workbench-pane" aria-label="Studio terminal" hidden>
           <div id="wb-tabs-slot" class="workbench-tabs"></div>
           <div class="workbench-actions">
             <button type="button" class="wb-chip" id="btn-wb-sandbox" title="Open a temporary Linux copy of the draft with LuaJIT and SQLite. No network or saved edits.">Offline shell</button>
             <button type="button" class="wb-chip" id="btn-wb-isolate" title="Choose an agent in a separate Linux guest or review its changes">Isolate</button>
-            ${isStudioAdmin()?'<button type="button" class="wb-chip" id="btn-wb-migrate" title="Clone a website or migrate a ZIP">Migrate site</button>':""}
             <small id="wb-offline-hint" hidden>64 MiB · Temporary copy · Resets after 5 min idle</small>
             ${WORKBENCH_CLI_LAUNCHERS.map(
               (cli) => `
@@ -2025,6 +2198,7 @@ function renderDesignTab(main: HTMLElement): void {
             </div>
             <button id="btn-wb-restart" type="button" class="wb-key-btn" title="Restart active shell">Restart</button>
           </div>
+          </section>
         </section>
 
         <section class="preview-pane" aria-label="Draft preview">
@@ -2043,6 +2217,7 @@ function renderDesignTab(main: HTMLElement): void {
       <div id="tests-bar" role="status"></div>
       <div id="mobile-pane-switch" class="mobile-pane-switch" role="group" aria-label="Workspace"></div>
     `;
+    bindChat();
     document.getElementById("close-tests")!.onclick = () => {
       state.mobilePane = "preview";
       state.mobilePreviewUnread = false;
@@ -2088,7 +2263,7 @@ function renderDesignTab(main: HTMLElement): void {
       }
     });
 
-    const wbPane = document.getElementById("workbench-pane");
+    const wbPane = document.getElementById("terminal-panel");
     if (wbPane) {
       let dragDepth = 0;
       wbPane.addEventListener("dragenter", (e) => {
@@ -2175,7 +2350,9 @@ function renderDesignTab(main: HTMLElement): void {
   renderMobilePaneSwitch();
   renderWorkbenchTabs();
   renderWorkbenchUrlBanner();
-  mountWorkbenchTerminal();
+  renderChatFeed();
+  paintChatStatus();
+  if (terminalOpen) setTerminal(true);
   renderPreviewToolbar();
   renderPreviewChrome();
   syncPreviewIframeSrc(false);
@@ -2194,8 +2371,8 @@ function renderMobilePaneSwitch(): void {
   splitEl.setAttribute("data-mobile-pane", state.mobilePane);
   switchEl.innerHTML = `
     <button id="mob-btn-chat" type="button" aria-pressed="${state.mobilePane === "chat"}" class="mobile-pane-btn ${state.mobilePane === "chat" ? "is-active" : ""}">
-      ${icon("terminal", 14)}
-      <span>Terminal</span>
+      ${icon("sparkles", 14)}
+      <span>Chat</span>
     </button>
     <button id="mob-btn-preview" type="button" aria-pressed="${state.mobilePane === "preview"}" class="mobile-pane-btn ${state.mobilePane === "preview" ? "is-active" : ""}">
       ${icon("eye", 14)}
@@ -2210,9 +2387,10 @@ function renderMobilePaneSwitch(): void {
   };
   checks.paint();
   document.getElementById("mob-btn-chat")?.addEventListener("click", () => {
+    if (terminalOpen) setTerminal(false);
     state.mobilePane = "chat";
     renderMobilePaneSwitch();
-    wbFitAddon?.fit();
+
   });
   document.getElementById("mob-btn-preview")?.addEventListener("click", () => {
     state.mobilePane = "preview";
@@ -2274,30 +2452,18 @@ function renderChatFeed(): void {
   const cards = b.cards ?? [];
 
   const cardsByRun = new Map<string, ActivityCard[]>();
-  const orphanCards: ActivityCard[] = [];
-  const attachedRunIds = new Set<string>();
-
+  paintChatStatus();
   for (const card of cards) {
-    if (card.runId) {
-      const list = cardsByRun.get(card.runId) ?? [];
-      list.push(card);
-      cardsByRun.set(card.runId, list);
-    } else {
-      orphanCards.push(card);
-    }
+    if (!card.runId) continue;
+    const list = cardsByRun.get(card.runId) ?? [];
+    list.push(card);
+    cardsByRun.set(card.runId, list);
   }
-
-  if (messages.length === 0 && cards.length === 0) {
-    feed.innerHTML = `
-      <div class="chat-empty">
-        <div class="pill pill-accent">${icon("sparkles", 13)} Ready to build</div>
-        <div style="font-weight:600;color:var(--ink);">Describe what you want to add or change</div>
-        <div style="max-width:290px;">Or enable <strong>Click-to-Edit</strong> in the preview toolbar to pick any element on your page.</div>
-      </div>
-    `;
+  if (!messages.length) {
+    feed.innerHTML = chatWelcome();
     return;
   }
-
+  document.getElementById("btn-setup")?.remove();
   const parts: string[] = [];
 
   for (const msg of messages) {
@@ -2312,13 +2478,6 @@ function renderChatFeed(): void {
           <div>${formatSafeRichText(msg.content)}</div>
         </div>
       `);
-      if (msg.runId && cardsByRun.has(msg.runId) && !attachedRunIds.has(msg.runId)) {
-        const hasAssistantForRun = messages.some((m) => m.role === "assistant" && m.runId === msg.runId);
-        if (!hasAssistantForRun) {
-          parts.push(renderActivityGroupHtml(cardsByRun.get(msg.runId)!));
-          attachedRunIds.add(msg.runId);
-        }
-      }
       continue;
     }
 
@@ -2327,8 +2486,8 @@ function renderChatFeed(): void {
       continue;
     }
 
-    const runCards = msg.runId && !attachedRunIds.has(msg.runId) ? cardsByRun.get(msg.runId) ?? [] : [];
-    if (msg.runId) attachedRunIds.add(msg.runId);
+    const runCards = msg.runId ? cardsByRun.get(msg.runId) ?? [] : [];
+
 
     parts.push(`
       <article class="msg-assistant">
@@ -2340,7 +2499,7 @@ function renderChatFeed(): void {
           </span>
         </div>
         <div class="msg-body">${formatSafeRichText(msg.content)}</div>
-        ${runCards.length > 0 ? renderActivityGroupHtml(runCards) : ""}
+        ${runCards.length ? `<details><summary>Show steps</summary>${renderActivityGroupHtml(runCards)}</details>` : ""}
         ${
           msg.commitSha
             ? `<div class="msg-footer">
@@ -2356,24 +2515,6 @@ function renderChatFeed(): void {
     `);
   }
 
-  for (const [runId, list] of cardsByRun.entries()) {
-    if (!attachedRunIds.has(runId)) {
-      parts.push(renderActivityGroupHtml(list));
-    }
-  }
-  if (orphanCards.length > 0) {
-    parts.push(renderActivityGroupHtml(orphanCards));
-  }
-
-  if (state.chatPending) {
-    parts.push(`
-      <div class="msg-system" style="display:flex;align-items:center;gap:8px;">
-        <span class="health-dot is-healing"></span>
-        <span>Working on your request…</span>
-      </div>
-    `);
-  }
-
   feed.innerHTML = parts.join("");
 
   feed.querySelectorAll<HTMLButtonElement>("[data-inspect-sha]").forEach((btn) => {
@@ -2383,7 +2524,7 @@ function renderChatFeed(): void {
     });
   });
 
-  if (wasNearBottom || state.chatPending) {
+  if (wasNearBottom || trackingChat) {
     feed.scrollTop = feed.scrollHeight;
   }
 }
@@ -2411,68 +2552,108 @@ function renderComposerSelectionChip(): void {
   });
 }
 
-async function submitChatForm(): Promise<void> {
-  const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
-  const sendBtn = document.getElementById("chat-send-btn") as HTMLButtonElement | null;
-  const b = state.bootstrap;
-  if (!input || !b || state.chatPending) return;
-
-  const text = input.value.trim();
-  if (!text) return;
-
-  const selectedElement = state.selectedElement;
-  const optimisticId = `local_${Date.now()}`;
-  const optimisticMsg: ChatMessageRecord = {
-    id: optimisticId,
-    role: "user",
-    content: text,
-    selectedElement,
-    createdAt: new Date().toISOString()
-  };
-
-  b.messages = [...b.messages, optimisticMsg];
-  input.value = "";
-  state.selectedElement = null;
-  state.chatPending = true;
-  if (sendBtn) sendBtn.disabled = true;
-  renderComposerSelectionChip();
-  renderChatFeed();
-
-  try {
-    const res = await studioApi.sendChat({ message: text, selectedElement });
-    if (res.userMessage) {
-      b.messages = b.messages.map((m) => (m.id === optimisticId ? res.userMessage! : m));
-    }
-    const reply = res.assistantMessage ?? res.message;
-    if (reply) {
-      b.messages = upsertById(b.messages, reply);
-    }
-    if (res.cards?.length) {
-      for (const c of res.cards) b.cards = upsertById(b.cards, c);
-    }
-    if (res.checkpoint) {
-      b.checkpoints = [res.checkpoint, ...b.checkpoints.filter((c) => c.sha !== res.checkpoint!.sha)];
-    }
-    if (res.health) b.health = res.health;
-    if (res.budget) b.budget = res.budget;
-    if (res.config) b.config = res.config;
-
-    state.chatPending = false;
-    renderTopbar();
-    renderChatFeed();
-    renderPreviewToolbar();
-    reloadPreviewIframe();
-    if (state.mobilePane === "chat" && phoneLayout.matches) {
-      state.mobilePreviewUnread = true;
-      renderMobilePaneSwitch();
-    }
-  } catch (err) {
-    state.chatPending = false;
-    addToast(err instanceof Error ? err.message : "Failed to send request.", "danger");
-    renderChatFeed();
-  } finally {
-    if (sendBtn) sendBtn.disabled = false;
+// Keep a draft until the POST or the status endpoint confirms acceptance.
+// A status retry must never erase text written while a previous request was running.
+let submittedChat: { id: string; text: string; element: SelectedElementContext | null } | null = null;
+function acceptChat(id: string) {
+  if (submittedChat?.id !== id) return;
+  if (draftText === submittedChat.text) {
+    draftText = "";
+    const field = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+    if (field) field.value = "";
   }
+  if (state.selectedElement === submittedChat.element) state.selectedElement = null;
+  submittedChat = null;
+  renderComposerSelectionChip();
+}
+
+async function followChat() {
+  const id = chatRequest();
+  if (!id || trackingChat) return;
+  trackingChat = true;
+  chatError = "";
+  paintChatStatus();
+  try {
+    for (let i = 0; i < 120; i++) {
+      if (i) await new Promise(resolve => window.setTimeout(resolve, 2500));
+      const job = await requestJson<{status:string; error?:string}>("/api/chat/" + encodeURIComponent(id), {
+        cache:"no-store", signal:AbortSignal.timeout(10000)
+      });
+      acceptChat(id);
+      if (["running","queued","awaiting_approval"].includes(job.status)) continue;
+      if (!["completed","failed","interrupted"].includes(job.status)) break;
+      const updated = await studioApi.bootstrap();
+      const b = state.bootstrap!;
+      b.messages = updated.messages;
+      b.cards = updated.cards;
+      b.checkpoints = updated.checkpoints;
+      b.config = updated.config;
+      b.health = updated.health;
+      sessionStorage.removeItem(chatStorageKey());
+      if (job.status !== "completed") chatError = job.error || "The task stopped. Check History before trying again.";
+      renderTopbar();
+      if (job.status === "completed") reloadPreviewIframe();
+      return;
+    }
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      chatError = "No matching job found. Check History before sending again.";
+      sessionStorage.removeItem(chatStorageKey());
+      return;
+    }
+  } finally {
+    trackingChat = false;
+    state.chatPending = false;
+    if (chatRequest()) chatError = "Could not confirm completion. Check the original task before sending again.";
+    renderChatFeed();
+    paintChatStatus();
+  }
+}
+
+async function submitChatForm(): Promise<void> {
+  const b = state.bootstrap;
+  const text = draftText.trim();
+  if (!b || !canEdit() || !text || trackingChat || state.chatPending || chatRequest()) return;
+  if (needsConnection()) {
+    startConnection();
+    addToast("Connect an AI account first. Your message is still in Chat.", "info");
+    return;
+  }
+  const id = crypto.randomUUID();
+  const selectedElement = state.selectedElement;
+  const thread = chatThreadKey();
+  const contextIds = recentChatIds();
+  submittedChat = { id, text: draftText, element: selectedElement };
+  sessionStorage.setItem(chatStorageKey(), id);
+  trackingChat = true;
+  chatError = "";
+  paintChatStatus();
+  const field = document.getElementById("chat-input") as HTMLTextAreaElement;
+  field.readOnly = true;
+  try {
+    const result = await requestJson<{userMessage?:ChatMessageRecord}>("/api/chat", {
+      method:"POST", headers:{ Prefer:"respond-async" }, signal:AbortSignal.timeout(15000),
+      body:JSON.stringify({ message:text, selectedElement, requestId:id, contextIds })
+    });
+    if (result.userMessage) {
+      b.messages = upsertById(b.messages, result.userMessage);
+      sessionStorage.setItem(thread, contextIds[0] ?? result.userMessage.id);
+    }
+    acceptChat(id);
+  } catch (err) {
+    if (err instanceof ApiError && err.status < 500) {
+      chatError = err.message;
+      sessionStorage.removeItem(chatStorageKey());
+      return;
+    }
+    // The server may already be working. Only query this exact request.
+  } finally {
+    field.readOnly = false;
+    trackingChat = false;
+    renderChatFeed();
+    paintChatStatus();
+  }
+  await followChat();
 }
 
 function renderPreviewToolbar(): void {
@@ -2486,7 +2667,7 @@ function renderPreviewToolbar(): void {
 
   toolbar.innerHTML = `
     <div class="preview-toolbar-group">
-      <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Click any element in the preview to insert its reference into the terminal">
+      <button id="btn-click-to-edit" ${canEdit() ? "" : "disabled"} type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Select an element to attach it to your message">
         ${icon("mouse-pointer", 14)}
         <span>${state.pickerEnabled ? "Picking…" : 'Pick<span class="btn-label-desktop"> Element</span>'}</span>
       </button>
@@ -2524,7 +2705,7 @@ function renderPreviewToolbar(): void {
   banner.innerHTML = state.pickerEnabled
     ? `
       <div class="picker-banner">
-        <span>${icon("mouse-pointer", 13)} Click any element inside the live preview below to insert its reference directly into the terminal.</span>
+        <span>${icon("mouse-pointer", 13)} Select an element, then describe the change in Chat.</span>
         <button id="btn-cancel-picker" type="button" class="btn btn-sm">Cancel</button>
       </div>
     `
@@ -3074,16 +3255,14 @@ function renderHealDrawer(root: HTMLElement): void {
       if (!/^[a-f0-9]{16}$/.test(fingerprint)) return;
       openSideDrawer(null);
       switchPrimaryTab("design");
-      sendWorkbenchInput(`Use aloha-agent status to inspect error ${fingerprint}. Fix it safely. Verify in the affected environment before using aloha-agent ack with the exact timestamp and evidence. `);
-      wbXterm?.focus();
+      suggestTask(`Use aloha-agent status to inspect error ${fingerprint}. Fix it safely. Verify in the affected environment before using aloha-agent ack with the exact timestamp and evidence. `);
     });
   });
 
   document.getElementById("btn-heal-send-prompt")?.addEventListener("click", () => {
     openSideDrawer(null);
     switchPrimaryTab("design");
-    sendWorkbenchInput("Use aloha-agent status to review open issues and recent checks. Fix the causes and verify affected routes. Acknowledge each verified fix with evidence in the affected environment. ");
-    wbXterm?.focus();
+    suggestTask("Use aloha-agent status to review open issues and recent checks. Fix the causes and verify affected routes. Acknowledge each verified fix with evidence in the affected environment. ");
   });
 }
 
@@ -3094,7 +3273,7 @@ function renderGuideDrawer(root: HTMLElement): void {
         <div class="drawer-head">
           <div>
             <h2 class="card-title">ALOHA Quick Start</h2>
-            <p class="card-desc">Your live website at <code class="mono">/</code>, your AI Linux workbench at <code class="mono">/_studio</code>.</p>
+            <p class="card-desc">Your live website at <code class="mono">/</code>, your editor at <code class="mono">/_studio</code>.</p>
           </div>
           <button id="btn-close-side-drawer" type="button" class="btn btn-ghost btn-icon" aria-label="Close Quick Start Guide">
             ${icon("x", 16)}
@@ -3105,29 +3284,27 @@ function renderGuideDrawer(root: HTMLElement): void {
           <div class="guide-step-card">
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="guide-step-num">1</span>
-              <strong style="font-size:13px;">Launch any AI CLI in 1 click</strong>
+              <strong style="font-size:13px;">Start with a message</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              Click <strong>agy</strong>, <strong>claude</strong>, <strong>codex</strong>, <strong>gemini</strong>, or <strong>opencode</strong> in the terminal bar.
-              Everything installs persistently inside your isolated sandbox and runs with auto-approved edits so you are not interrupted by constant confirmation prompts.
+              Describe your idea in <strong>Chat</strong>. Connect an AI account in <strong>Site &amp; Access</strong>, then send your message. Try the result in Preview and describe the next change.
             </p>
-            <div>
-              <button id="btn-guide-launch-agy" type="button" class="btn btn-primary btn-sm">
-                ${icon("terminal", 12)}
-                <span>Launch agy now</span>
-              </button>
-            </div>
           </div>
 
           <div class="guide-step-card">
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="guide-step-num">2</span>
-              <strong style="font-size:13px;">Sign in with your own account</strong>
+              <strong style="font-size:13px;">Optional developer tools</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              When your CLI displays a sign-in link, ALOHA automatically surfaces an <strong>Open in Browser</strong> button above the terminal.
-              Your session stays alive in the background even if you reload the page.
+              Open <strong>Terminal</strong> for interactive commands. The regular agent buttons give direct access to your draft. Choose <strong>Isolate</strong> for a temporary copy with its own sign-in and review step.
             </p>
+            <div>
+              <button id="btn-guide-launch-agy" type="button" class="btn btn-primary btn-sm">
+                ${icon("terminal", 12)}
+                <span>Open agy in Terminal</span>
+              </button>
+            </div>
           </div>
 
           <div class="guide-step-card">
@@ -3136,7 +3313,7 @@ function renderGuideDrawer(root: HTMLElement): void {
               <strong style="font-size:13px;">Point at elements &amp; drop screenshots</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              Click <strong>Pick Element</strong> on the Live Preview to inject any element's selector &amp; route straight into the terminal — or drag &amp; drop / paste screenshots directly onto the terminal.
+              Click <strong>Pick Element</strong> on the Live Preview to attach a reference to your next chat message — or drag &amp; drop / paste screenshots directly onto the terminal.
             </p>
           </div>
 
@@ -3146,7 +3323,7 @@ function renderGuideDrawer(root: HTMLElement): void {
               <strong style="font-size:13px;">Safe Publishing, Time Machine &amp; Self-Healing</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              Every edit reloads your live preview automatically. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Site &amp; Access</strong> to control who can visit <code class="mono">/</code>.
+              Read the line below Chat before sending. Safe Preview waits for you to publish. Instant Live publishes changes after checks pass. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Site &amp; Access</strong> to control who can visit <code class="mono">/</code>.
             </p>
           </div>
         </div>
@@ -3167,6 +3344,7 @@ function renderGuideDrawer(root: HTMLElement): void {
   document.getElementById("btn-guide-launch-agy")?.addEventListener("click", () => {
     openSideDrawer(null);
     switchPrimaryTab("design");
+    setTerminal(true);
     const agy = WORKBENCH_CLI_LAUNCHERS[0];
     if (agy) void launchWorkbenchCli(agy);
     wbXterm?.focus();
@@ -4704,7 +4882,11 @@ function renderShareAiTab(main: HTMLElement): void {
       const res = await studioApi.saveSettings({ agentConfig: { accountAdapter: selected } });
       pendingAccount = undefined;
       b.config = res.config;
-      renderMainBody();
+      if (connectFromChat) {
+        connectFromChat = false;
+        switchPrimaryTab("design");
+        document.getElementById("chat-input")?.focus();
+      } else renderMainBody();
       addToast("AI connection saved.", "success");
     } catch (err) {
       addToast(err instanceof Error ? err.message : "Could not save AI connection.", "danger");
@@ -4714,11 +4896,10 @@ function renderShareAiTab(main: HTMLElement): void {
   main.querySelectorAll<HTMLButtonElement>("[data-access-mode]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mode = btn.dataset.accessMode as AccessMode;
-      const suggestedPublish: PublishMode = mode === "only_me" ? "turbo" : "safe";
+
       try {
         const res = await studioApi.saveSettings({
-          accessMode: mode,
-          publishMode: suggestedPublish
+          accessMode: mode
         });
         b.config = res.config;
         if (res.health) b.health = res.health;
@@ -6276,8 +6457,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
             <div ${state.obStarterId === "migration" ? "hidden" : ""}>
             <label class="field">
-              <span class="field-label">What should your app do?</span>
-              <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Who will use it? What should they do first? Describe the look you want…">${escapeHtml(state.obIdea)}</textarea>
+              <span class="field-label">What should your app do? (optional)</span>
+              <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Leave empty to try the starter. Adding a request runs your AI at launch.">${escapeHtml(state.obIdea)}</textarea>
             </label>
 
             <div class="field">
@@ -6313,7 +6494,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                 <div><strong>Access:</strong> ${state.obStarterId === "migration" ? "only me" : escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : " · Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
               </div>
               <div style="font-size:12px;color:var(--ink-muted);">
-                Every change will pass the pre-serve security gate, create a Time Machine snapshot, and run isolated on your live origin.
+                The starter becomes your initial site. Later changes follow your publishing setting.
               </div>
             </div>
           `
@@ -6338,7 +6519,6 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   `;
 
   document.getElementById("ob-skip-btn")?.addEventListener("click", () => {
-    localStorage.setItem("aloha-setup-skipped", "1");
     state.modal = { kind: "none" };
     renderModal();
   });
@@ -6384,10 +6564,6 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         const id = btn.dataset.obTpl ?? "blank";
         state.obStarterId = id;
         if (id === "atlas" || id === "migration") state.obAccessMode = "only_me";
-        const found = templates.find((t) => t.id === id);
-        if (found && (!state.obIdea.trim() || templates.some(t => t.idea === state.obIdea))) {
-          state.obIdea = found.idea;
-        }
         renderModal();
       });
     });
@@ -6451,10 +6627,14 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         } else if (state.bootstrap) {
           state.bootstrap.config.onboarded = true;
         }
+        if (res.runId && draftText === state.obIdea) draftText = "";
+        disposeWorkbenchXterm();
+        lastPreviewIframeSrc = "";
+        document.getElementById("main-root")?.replaceChildren();
         renderRoot();
         reloadPreviewIframe();
         if (state.obStarterId === "migration") openMigration();
-        else addToast("ALOHA Studio initialized — your app is ready!", "success");
+        else addToast(res.runId ? "Request queued. Follow progress in Chat." : "Workspace ready.", "success");
       } catch (err) {
         state.obSubmitting = false;
         renderModal();

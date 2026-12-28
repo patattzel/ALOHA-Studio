@@ -143,6 +143,7 @@ test("Studio account login returns to setup and persists the selected connection
     const login = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
     assert.equal(login.status(), 200);
     await page.goto(platform.studioUrl + "/_studio/");
+    await page.click("#btn-setup");
     await page.click('[data-ob-adapter="codex"]');
     assert.equal(await page.locator("#ob-api-key").count(), 0);
     await page.click("[data-account-login]");

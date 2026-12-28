@@ -1,6 +1,6 @@
 # Video guides
 
-These walkthroughs use local Ubuntu installations and fictional data. The first video includes music. The remaining guides are silent.
+These walkthroughs use local Ubuntu installations and fictional data. They show an earlier layout. From 0.16.0, Studio opens in **Chat**. Use **Browse templates** to start with an example, **Import site** for a URL or ZIP, or expand **Terminal** to follow a CLI walkthrough. The first video includes music. The remaining guides are silent.
 
 ## Build Riverfest from scratch
 

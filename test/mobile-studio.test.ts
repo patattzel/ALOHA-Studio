@@ -43,12 +43,17 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     const login = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
     assert.equal(login.status(), 200);
     await page.goto(platform.studioUrl + "/_studio/");
+    await page.waitForSelector("#chat-input");
+    assert.equal(await page.locator("#workbench-xterm .xterm").count(),0);
+    await page.tap("#btn-setup");
     await page.waitForSelector("#ob-skip-btn");
     await inside(".modal-dialog, #ob-skip-btn, #ob-next-btn");
     await page.tap("#ob-skip-btn");
     for (const [width, height] of [[320, 568], [390, 844], [430, 390], [844, 390], [932, 430]]) {
       await page.setViewportSize({ width, height });
       await page.tap("#mob-btn-chat");
+      await inside("#chat-input, #toggle-terminal, #chat-send-btn");
+      await page.tap("#toggle-terminal");
       await inside(".nav-tab, .wb-key-btn, .wb-chip, #workbench-xterm, #btn-publish");
       assert.equal(await page.locator("#workbench-pane").evaluate(el => el.clientWidth), width);
       await page.tap("#mob-btn-preview");
@@ -62,6 +67,7 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     }
     await page.tap("#mob-btn-chat");
     await page.setViewportSize({ width: 320, height: 568 });
+    await page.tap("#toggle-terminal");
     await page.tap("#btn-wb-isolate");
     await page.selectOption(".guest-dialog select","codex");
     await inside(".guest-dialog, .guest-dialog select, .guest-dialog button");
@@ -88,7 +94,8 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     await page.tap("#btn-close-expert");
     await page.tap('[data-nav-tab="design"]');
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.waitForSelector("#workbench-pane");
+    await page.waitForSelector("#btn-test-draft:visible");
+    if (await page.isHidden("#terminal-panel")) await page.click("#toggle-terminal");
     await inside("#workbench-pane, #preview-iframe, .nav-tab, #btn-expert-toggle, #btn-test-draft");
     if (existsSync("vendor/alpine.erofs")) {
       await page.click("#btn-wb-sandbox");

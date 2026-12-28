@@ -23,8 +23,7 @@ for (const browserType of [firefox, webkit]) {
       })`);
       await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
       await page.goto(platform.studioUrl + "/_studio/");
-      await page.tap("#ob-skip-btn");
-      await page.tap("#mob-btn-chat");
+      await page.tap("#toggle-terminal");
       const area = page.locator("#workbench-xterm");
       await area.getByText("aloha", {exact:false}).first().waitFor({state:"attached"});
       await area.tap();

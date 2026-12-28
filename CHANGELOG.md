@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.0] - 2026-12-28
+
+- Start in Chat. Describe a change, attach an element from the preview and refine the result in follow-up messages. Open Terminal when you need a command line.
+- See the publishing setting before sending a request. Changing who can visit the site preserves the publishing setting.
+- Verify the actual draft when a late filesystem notification arrives during checks. Creating a starter or migrating a site can proceed when the checked files are unchanged.
+- Track long chat requests and migration builds by ID. Check progress after a connection problem without resubmitting the task.
+- Run automated edits without repeated interactive prompts, including full workspace runs in isolated guests. Interactive terminals, account sign-in and review controls remain available.
+
 ## [0.15.0] - 2026-12-28
 
 - Rebuild an existing website from a public URL or a ZIP export. Inspect the extracted text, navigation and styles before giving a migration brief to an agent. Studio leaves source scripts and installers inactive.

@@ -1,6 +1,6 @@
 # Work with an isolated agent
 
-Use **Isolate** in the Studio terminal when you want an agent to try an idea without writing to the working draft. You can compare its edits, bring them back or close the session. The regular CLI buttons still open connected tools with shared sign-in state and direct draft access. **Offline shell** is the small, network-free option for local experiments.
+Expand **Terminal** in **Chat**, then use **Isolate** when you want an agent to try an idea without writing to the working draft. You can compare its edits, bring them back or close the session. The regular CLI buttons still open connected tools with shared sign-in state and direct draft access. **Offline shell** is the small, network-free option for local experiments.
 
 <Film id="isolate" title="Choose a guest and review changes · 30 s" />
 
