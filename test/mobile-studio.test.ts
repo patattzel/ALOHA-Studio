@@ -94,6 +94,26 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click('[data-wb-close="sandbox"]');
       await page.waitForSelector('[data-wb-session="sandbox"]', {state:"detached"});
     }
+    await page.click("#btn-wb-guide");
+    await page.waitForSelector("#btn-close-side-drawer");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#btn-close-side-drawer", {state:"detached"});
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "btn-wb-guide");
+    await page.route("**/health", route => route.fulfill({ json: { ok: true, openrestyPreview: false } }));
+    await page.click("#btn-reload-preview");
+    await page.waitForSelector("#preview-status:visible");
+    assert.match(await page.innerText("#preview-status"), /Reload preview/);
+    await page.unroute("**/health");
+    await page.click("#btn-reload-preview");
+    await page.waitForSelector("#preview-status", { state: "hidden" });
+    await page.click("#btn-test-draft");
+    await inside("#workbench-pane, #quality-report, #close-tests");
+    await page.waitForSelector("#quality-report .qa-pass", {timeout: 90000});
+    await page.click("#close-tests");
+    await inside("#view-report, #preview-iframe");
+    assert.equal(await page.locator("#mobile-pane-switch").isVisible(), false);
+    // Applying guest edits deliberately triggers a second, automatic check.
+    // Finish the manual report assertions before changing the draft.
     if (existsSync("vendor/debian.erofs")) {
       // Exercise the actual guest and approval protocol without downloading a vendor CLI.
       mkdirSync(join(root,"studio/guest-tools","agy-"+guestAgents.agy.version), {recursive:true});
@@ -129,24 +149,6 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click('[data-wb-close="guest-agy"]');
       await page.waitForSelector('[data-wb-session="guest-agy"]', {state:"detached"});
     }
-    await page.click("#btn-wb-guide");
-    await page.waitForSelector("#btn-close-side-drawer");
-    await page.keyboard.press("Escape");
-    await page.waitForSelector("#btn-close-side-drawer", {state:"detached"});
-    assert.equal(await page.evaluate(() => document.activeElement?.id), "btn-wb-guide");
-    await page.route("**/health", route => route.fulfill({ json: { ok: true, openrestyPreview: false } }));
-    await page.click("#btn-reload-preview");
-    await page.waitForSelector("#preview-status:visible");
-    assert.match(await page.innerText("#preview-status"), /Reload preview/);
-    await page.unroute("**/health");
-    await page.click("#btn-reload-preview");
-    await page.waitForSelector("#preview-status", { state: "hidden" });
-    await page.click("#btn-test-draft");
-    await inside("#workbench-pane, #quality-report, #close-tests");
-    await page.waitForSelector("#quality-report .qa-pass", {timeout: 90000});
-    await page.click("#close-tests");
-    await inside("#view-report, #preview-iframe");
-    assert.equal(await page.locator("#mobile-pane-switch").isVisible(), false);
   } finally {
     await browser.close();
     await platform.stop();
