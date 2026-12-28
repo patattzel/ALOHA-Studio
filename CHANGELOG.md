@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.3] - 2026-12-28
+
+- After you approve a guest edit, Studio refreshes the preview and schedules a checked version in History even when the filesystem sends no change events. Existing review and publishing controls still apply.
+- Wait for the first visibility assertion in a UI journey before measuring controls and layout. This prevents false warnings while an app such as Atlas loads data.
+- Add regression checks for automatic guest checkpoints with the file watcher disabled, preservation of the live version and all 18 Atlas controls.
+
 ## [0.14.2] - 2026-12-28
 
 - Extend automatic focus and explicit line ranges to Codex, Claude Code, Gemini CLI and OpenCode in isolated sessions. Use `--explain` to preview the scope without a model call.
