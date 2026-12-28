@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0] - 2026-12-28
+
+- Rebuild an existing website from a public URL or a ZIP export. Inspect the extracted text, navigation and styles before giving a migration brief to an agent. Studio leaves source scripts and installers inactive.
+- Choose a local interview or opt in to **Grill me with AI** for follow-up questions. Copy the brief to another agent or build a draft with publishing set to review mode.
+- Follow the [migration guide](https://patattzel.github.io/ALOHA-Studio/migrate.html) and [Riverfest video](https://patattzel.github.io/ALOHA-Studio/videos.html) with a downloadable sample ZIP and five real agy prompts.
+- Adopt the orange geometric A across Studio, its favicon, the Cloudron catalog and the documentation.
+
 ## [0.14.3] - 2026-12-28
 
 - After you approve a guest edit, Studio refreshes the preview and schedules a checked version in History even when the filesystem sends no change events. Existing review and publishing controls still apply.
