@@ -21,6 +21,9 @@ export interface LauncherDaemonOptions {
   appGid: number;
   agentUid: number;
   agentGid: number;
+  testUid?: number;
+  testGid?: number;
+  guidanceGid?: number;
   agentHome: string;
   cloudronGid: number;
   useSetpriv: boolean;
@@ -28,8 +31,9 @@ export interface LauncherDaemonOptions {
   toolsRoot: string;
 }
 
+const uiScript = fileURLToPath(new URL("../../scripts/aloha-ui.mjs", import.meta.url));
 const SAFE_EXACT_COMMANDS = new Set([
-  "/app/code/scripts/aloha-ui.mjs",
+  uiScript,
   "openresty",
   "/usr/local/openresty/bin/openresty",
   "/usr/bin/openresty",
@@ -146,10 +150,10 @@ export class LauncherDaemon {
       return {
         bin: "setpriv",
         fullArgs: [
-          `--reuid=${role === "agent" ? this.options.agentUid : 2002}`,
-          `--regid=${role === "test" ? 2002 : this.options.agentGid}`,
+          `--reuid=${role === "agent" ? this.options.agentUid : this.options.testUid ?? 2002}`,
+          `--regid=${role === "test" ? this.options.testGid ?? 2002 : this.options.agentGid}`,
           // Only agent processes may read Studio project memory. Preview shares the workspace group.
-          role === "agent" ? "--groups=2003" : "--clear-groups",
+          role === "agent" ? "--groups=" + (this.options.guidanceGid ?? 2003) : "--clear-groups",
           "--no-new-privs",
           "--",
           command,
@@ -178,9 +182,10 @@ export class LauncherDaemon {
         allowed[k] = v;
       }
     }
+    const runtimeBin = dirname(process.execPath);
     if (role === "agent") {
       const home = resolve(this.options.agentHome);
-      try {
+      if (process.env.ALOHA_STANDALONE !== "1") try {
         const agyCfgDir = `${home}/.gemini/antigravity-cli`;
         const agyCfgFile = `${agyCfgDir}/settings.json`;
         if (!existsSync(agyCfgFile)) {
@@ -219,10 +224,10 @@ export class LauncherDaemon {
       allowed.NPM_CONFIG_PREFIX = `${home}/.local`;
       allowed.NPM_CONFIG_CACHE = "/tmp/aloha-agent-cache/npm";
       allowed.TERM = allowed.TERM || "xterm-256color";
-      allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:${home}/.local/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
+      allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:${home}/.local/bin:${runtimeBin}:/opt/aloha-studio/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     } else {
       allowed.HOME = this.options.allowedAppRoot;
-      allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
+      allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:${runtimeBin}:/opt/aloha-studio/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     }
     allowed.PLAYWRIGHT_BROWSERS_PATH = "/opt/aloha-browsers";
     allowed.TMPDIR = "/tmp";
@@ -317,7 +322,7 @@ export class LauncherDaemon {
     if (!isAllowedCwd(spec.cwd, this.options.allowedAppRoot)) {
       throw new Error(`Task cwd outside allowedAppRoot: ${spec.cwd}`);
     }
-    const test = spec.command === "/app/code/scripts/aloha-ui.mjs";
+    const test = spec.command === uiScript;
     const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, test ? "test" : "agent");
     return new Promise((resolvePromise) => {
       const timeoutMs = Math.min(300_000, Math.max(1000, spec.timeoutMs ?? 120_000));
@@ -610,6 +615,9 @@ export function createDefaultLauncherOptions(env: NodeJS.ProcessEnv = process.en
     socketPath: env.ALOHA_LAUNCHER_SOCKET || `${runDir}/launcher.sock`,
     appUid,
     appGid,
+    testUid: Number(env.ALOHA_TEST_UID) || 2002,
+    testGid: Number(env.ALOHA_TEST_GID) || 2002,
+    guidanceGid: Number(env.ALOHA_GUIDANCE_GID) || 2003,
     agentUid: Number.parseInt(env.ALOHA_AGENT_UID || "", 10) || lookupId("id", ["-u", "aloha-agent"], appUid),
     agentGid: Number.parseInt(env.ALOHA_AGENT_GID || "", 10) || lookupId("id", ["-g", "aloha-agent"], appGid),
     agentHome: env.ALOHA_AGENT_HOME || `${dataDir}/agent-home`,

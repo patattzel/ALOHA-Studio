@@ -1372,6 +1372,7 @@ function renderAuthScreen(container: HTMLElement): void {
   const oidcUrl = safeUrl(auth.oidcLoginUrl || "/auth/login", "/auth/login");
   const showOidc = auth.oidcEnabled === true || auth.authMode === "oidc";
   const showDev = auth.devLoginEnabled !== false;
+  const owner = auth.standalone === true;
 
   container.innerHTML = `
     <div class="auth-screen">
@@ -1414,15 +1415,15 @@ function renderAuthScreen(container: HTMLElement): void {
           <form id="dev-login-form" style="display:flex;flex-direction:column;gap:12px;">
             <label class="field">
               <span class="field-label">Username</span>
-              <input id="dev-username" class="input" type="text" value="admin" required autocomplete="username" />
+              <input id="dev-username" class="input" type="text" value="admin" ${owner ? "readonly" : ""} required autocomplete="username" />
             </label>
-            <label class="field">
+            <label class="field" ${owner ? 'style="display:none"' : ""}>
               <span class="field-label">Display Name</span>
               <input id="dev-name" class="input" type="text" value="Studio Owner" autocomplete="name" />
             </label>
             <label class="field">
-              <span class="field-label">Password / Dev Token (if configured)</span>
-              <input id="dev-password" class="input" type="password" placeholder="Optional in local dev" autocomplete="current-password" />
+              <span class="field-label">${owner ? "Owner password" : "Password / Dev Token (if configured)"}</span>
+              <input id="dev-password" class="input" type="password" ${owner ? 'required placeholder="Enter the server-generated password"' : 'placeholder="Optional in local dev"'} autocomplete="current-password" />
             </label>
             <div id="dev-login-error" class="pill pill-danger" style="display:none;"></div>
             <button id="dev-login-submit" type="submit" class="btn ${showOidc ? "" : "btn-primary"}" style="width:100%;padding:9px 14px;">
@@ -4229,7 +4230,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
           </div>
           <span class="pill pill-success">
             ${icon("shield", 13)}
-            <span>Cloudron full backup runs daily</span>
+            <span>${state.bootstrap?.standalone ? "Back up the Studio data directory separately" : "Cloudron full backup runs daily"}</span>
           </span>
         </div>
 
@@ -4441,7 +4442,7 @@ function renderShareAiTab(main: HTMLElement): void {
   const selected = pendingAccount !== undefined ? pendingAccount : isAiAccount(current) ? current : null;
 
   const accessCards: Array<{ id: AccessMode; title: string; desc: string; ic: IconName }> = [
-    { id: "only_me", title: "Only Me", desc: "Protected by your Cloudron owner login", ic: "lock" },
+    { id: "only_me", title: "Only Me", desc: "Protected by your Studio owner login", ic: "lock" },
     { id: "cloudron_team", title: "Cloudron Team", desc: "Signed-in users on your Cloudron server", ic: "users" },
     { id: "password", title: "Password", desc: "Shared link plus a site passphrase", ic: "key" },
     { id: "invite", title: "Invite Links", desc: "Time-limited, revocable visitor invite links", ic: "external-link" },
@@ -4454,7 +4455,7 @@ function renderShareAiTab(main: HTMLElement): void {
         <div class="page-header">
           <div>
             <h1 class="page-title">Site &amp; Access</h1>
-            <p class="page-subtitle">Your live website is served at <code class="mono">/</code> and this console at <code class="mono">/_studio</code> via Cloudron OIDC.</p>
+            <p class="page-subtitle">Your live website is served at <code class="mono">/</code> and this console at <code class="mono">/_studio</code> with ${state.bootstrap?.standalone ? "local sign-in" : "Cloudron OIDC"}.</p>
             <div class="aloha-manifesto-strip">ALOHA Philosophy · Live OpenResty + Lapis + HTMX · Zero lock-in, your server, your CLI.</div>
           </div>
         </div>
@@ -4484,11 +4485,12 @@ function renderShareAiTab(main: HTMLElement): void {
         <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
           <div>
             <h2 class="card-title">1. Who can open this site?</h2>
-            <p class="card-desc">Controls visitor access to <code class="mono">/</code>. The console at <code class="mono">/_studio</code> always requires your Cloudron admin login.</p>
+            <p class="card-desc">Controls visitor access to <code class="mono">/</code>. The console at <code class="mono">/_studio</code> requires a Studio login.</p>
           </div>
 
           <div class="access-grid">
             ${accessCards
+              .filter(c => !state.bootstrap?.standalone || c.id !== "cloudron_team")
               .map(
                 (c) => `
               <button type="button" class="access-card ${config.accessMode === c.id ? "is-active" : ""}" data-access-mode="${escapeHtml(c.id)}">
@@ -5320,7 +5322,7 @@ function renderModal(): void {
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
-            <label class="field">
+            <label class="field" ${owner ? 'style="display:none"' : ""}>
               <span class="field-label">Display Name</span>
               <input id="cu-name" class="input" type="text" required placeholder="Anna Schmidt" />
             </label>
@@ -6233,7 +6235,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
             `}
             <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;">
-              <span style="font-size:12px;color:var(--ink-muted);">Have an encrypted AI profile from another Cloudron site?</span>
+              <span style="font-size:12px;color:var(--ink-muted);">Have an encrypted AI profile from another Studio site?</span>
               <button id="ob-open-import" type="button" class="btn btn-sm">${icon("upload", 12)} Import Profile</button>
             </div>
           `
@@ -6269,6 +6271,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               <span class="field-label">Who can open this site?</span>
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
                 ${(["only_me", "cloudron_team", "public"] as const)
+                  .filter(mode => !state.bootstrap?.standalone || mode !== "cloudron_team")
                   .map(
                     (mode) => `
                   <button type="button" class="btn btn-sm ${state.obAccessMode === mode ? "btn-primary" : ""}" data-ob-access="${escapeHtml(mode)}">
@@ -6280,7 +6283,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               </div>
             </div>
 
-            <label class="check-row">
+            <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
               <input id="ob-mail-check" type="checkbox" ${state.obMailEnabled ? "checked" : ""} />
               <span>Enable Cloudron email sending &amp; receiving (<code class="mono">/_hooks/mail</code>)</span>
             </label>
@@ -6293,7 +6296,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               <div style="font-size:12.5px;color:var(--ink-secondary);">
                 <div><strong>AI Adapter:</strong> ${escapeHtml(state.obAdapter)} (${escapeHtml(state.obProvider)})</div>
                 <div><strong>Template:</strong> ${escapeHtml(state.obStarterId)}</div>
-                <div><strong>Access:</strong> ${escapeHtml(state.obAccessMode.replace("_", " "))} · Cloudron Mail ${state.obMailEnabled ? "enabled" : "off"}</div>
+                <div><strong>Access:</strong> ${escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : " · Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
               </div>
               <div style="font-size:12px;color:var(--ink-muted);">
                 Every change will pass the pre-serve security gate, create a Time Machine snapshot, and run isolated on your live origin.

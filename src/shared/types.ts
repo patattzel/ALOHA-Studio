@@ -339,6 +339,7 @@ export interface LuaGateResult {
 }
 
 export interface StudioBootstrapPayload {
+  standalone?: boolean;
   kernboxEnabled: boolean;
   user: {
     id: string;

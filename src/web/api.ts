@@ -52,6 +52,7 @@ export class ApiError extends Error {
 
 export interface AuthErrorDetails {
   oidcEnabled?: boolean;
+  standalone?: boolean;
   devLoginEnabled?: boolean;
   authMode?: "oidc" | "dev";
   oidcLoginUrl?: string;

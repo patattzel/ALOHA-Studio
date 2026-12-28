@@ -1,0 +1,14 @@
+FROM ubuntu:24.04
+WORKDIR /opt/aloha-studio
+COPY package.json package-lock.json tsconfig*.json vite.config.ts CloudronManifest.json ./
+COPY scripts scripts
+COPY src src
+COPY templates templates
+COPY vendor vendor
+COPY lua lua
+COPY deploy/build-linux.sh deploy/build-linux.sh
+RUN bash deploy/build-linux.sh && rm -rf /var/lib/apt/lists/* /root/.npm /tmp/*
+ENV HOST=0.0.0.0 PORT=3000
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=8s --start-period=60s --retries=3 CMD curl -fsS http://127.0.0.1:3000/health | grep -q '"ok":true'
+CMD ["/opt/aloha-studio/scripts/start-standalone.sh"]

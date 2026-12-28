@@ -1,0 +1,28 @@
+[Unit]
+Description=ALOHA Studio and live application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/aloha-studio
+EnvironmentFile=/etc/aloha-studio/studio.env
+ExecStart=/opt/aloha-studio/scripts/start-standalone.sh
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+StateDirectory=aloha-studio
+RuntimeDirectory=aloha
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_KILL
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

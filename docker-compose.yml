@@ -1,0 +1,22 @@
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile.standalone
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:${{ALOHA_PORT:-3000}:3000"
+    environment:
+      ALOHA_STUDIO_ORIGIN: "${{ALOHA_STUDIO_ORIGIN:-http://127.0.0.1:${{ALOHA_PORT:-3000}}"
+    volumes:
+      - studio-data:/var/lib/aloha-studio
+    tmpfs:
+      - /run:rw,nosuid,nodev,size=256m
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    shm_size: 256m
+    stop_grace_period: 30s
+volumes:
+  studio-data:

@@ -224,6 +224,7 @@ export class StudioServer {
         got.port === expected.port &&
         normalizeHost(got.hostname) === normalizeHost(expected.hostname);
 
+      if (this.options.studioAuth.standalone) return got.origin === expectedStudio.origin;
       if (matchesUrl(expectedStudio)) return true;
 
       if (typeof req.headers.host === "string" && req.headers.host.trim()) {
@@ -425,6 +426,7 @@ export class StudioServer {
     const previewUrl = `${liveUrl}/?__aloha_preview_token=${encodeURIComponent(previewToken)}`;
 
     return {
+      standalone: this.options.studioAuth.standalone,
       user: { ...user, role },
       kernboxEnabled: this.options.kernboxEnabled,
       config,
@@ -525,7 +527,7 @@ export class StudioServer {
         if (this.options.studioAuth.isOidcConfigured()) {
           res.redirect(`/auth/login?returnTo=${encodeURIComponent(sanitizeRelativePath(req.originalUrl))}`);
         } else {
-          res.redirect("/");
+          res.redirect("/_studio/");
         }
         return;
       }
@@ -633,6 +635,7 @@ export class StudioServer {
         res.status(401).json({
           error: "Authentication required",
           oidcEnabled: this.options.studioAuth.isOidcConfigured(),
+          standalone: this.options.studioAuth.standalone,
           devLoginEnabled: this.options.studioAuth.isDevAuthEnabled(),
           authMode: this.options.studioAuth.getAuthMode(),
           oidcLoginUrl: "/auth/login"

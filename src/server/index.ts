@@ -1,3 +1,4 @@
+import { standaloneOrigin } from "./standalone.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DataReview } from "./data-review.js";
@@ -134,6 +135,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const requestedStudioPort = options.studioPort ?? Number.parseInt(env.PORT || "3000", 10);
   const requestedLivePort = options.livePort ?? Number.parseInt(env.LIVE_PORT || "3001", 10);
 
+  const origin = standaloneOrigin(env,requestedStudioPort);
+  if (origin && options.devAuth) throw Error("Standalone cannot use dev auth");
   const dataDir = resolve(options.dataDir ?? env.ALOHA_DATA_DIR ?? "/app/data");
   const runDir = resolve(options.runDir ?? env.ALOHA_RUN_DIR ?? "/run/aloha");
   const studioDir = join(dataDir, "studio");
@@ -167,10 +170,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     env
   });
 
-  const baseStudioOrigin = env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedStudioPort || 3000}`;
-  const baseLiveOrigin = env.LIVE_DOMAIN
+  const baseStudioOrigin = origin || env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedStudioPort || 3000}`;
+  const baseLiveOrigin = origin ?? (env.LIVE_DOMAIN
     ? `https://${env.LIVE_DOMAIN}`
-    : env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedLivePort || 3001}`;
+    : env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedLivePort || 3001}`);
 
   let siteConfig = eventsDb.getSiteConfig();
   if (!siteConfig) {
@@ -189,6 +192,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     eventsDb.saveSiteConfig(siteConfig);
   }
 
+  if (origin) {
+    siteConfig.studioOriginUrl = siteConfig.liveOriginUrl = origin;
+    eventsDb.saveSiteConfig(siteConfig);
+  }
   const getSiteConfig = (): SiteConfig => eventsDb.getSiteConfig() ?? siteConfig!;
   const saveSiteConfig = (cfg: SiteConfig): void => {
     siteConfig = cfg;
@@ -206,7 +213,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     const bootstrapPath = join(studioDir, "admin-bootstrap-password.txt");
     resolvedDevPassword = env.ALOHA_DEV_PASSWORD || loadOrCreateBootstrapPassword(bootstrapPath);
     if (!env.ALOHA_DEV_PASSWORD) {
-      console.log(`[aloha-studio] Cloudron OIDC is disabled; admin bootstrap password stored in ${bootstrapPath}`);
+      console.log(`[aloha-studio] Local admin password stored in ${bootstrapPath}`);
     }
   }
 
@@ -215,6 +222,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     sessionSecret,
     studioOrigin: studioOriginResolved,
     devAuth: effectiveDevAuth,
+    ...(origin ? {devUsername:"admin",devName:"Studio Owner",devEmail:"admin@localhost"} : {}),
     devPassword: resolvedDevPassword
   });
 
@@ -426,6 +434,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const runtimeBackend: RuntimeBackend = existsSync(launcherSocketPath)
     ? new SocketLauncherBackend(launcherSocketPath)
     : new LocalDirectRuntimeBackend(join(dataDir, "agent-home"));
+  if (origin && runtimeBackend.kind === "local-direct") throw Error("Standalone requires the privilege launcher");
   if (runtimeBackend.kind === "local-direct") {
     installGuides(join(dataDir, "agent-home"));
     const bin = join(toolsDir, "bin");
@@ -776,7 +785,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     );
 
     appRouter = new AppRouterServer({
-      host,
+      host: origin ? "127.0.0.1" : host,
       port: requestedLivePort,
       previewSocketPath,
       ensurePreview: () => openresty.ensurePreview(),
@@ -790,7 +799,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     });
     const liveStarted = await appRouter.start();
 
-    if (!env.LIVE_DOMAIN) {
+    if (!origin && !env.LIVE_DOMAIN) {
       liveOriginResolved = `http://127.0.0.1:${liveStarted.port}`;
     }
 
@@ -850,7 +859,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     stopAgent = await serveAgent(agentSocket,studioOptions);
     const studioStarted = await studioServer.start();
 
-    if (!env.CLOUDRON_APP_ORIGIN) {
+    if (origin) {
+      studioOriginResolved = liveOriginResolved = origin;
+    } else if (!env.CLOUDRON_APP_ORIGIN) {
       studioOriginResolved = `http://127.0.0.1:${studioStarted.port}`;
     } else if (!env.LIVE_DOMAIN) {
       liveOriginResolved = env.CLOUDRON_APP_ORIGIN;

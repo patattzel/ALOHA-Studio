@@ -387,6 +387,8 @@ export class StudioAuth {
     return this.devAuthEnabled;
   }
 
+  public get standalone() { return this.env.ALOHA_STANDALONE === "1"; }
+
   public getAuthMode(): "oidc" | "dev" | "unconfigured" {
     if (this.oidcConfig) return "oidc";
     if (this.devAuthEnabled) return "dev";
@@ -398,6 +400,7 @@ export class StudioAuth {
     protocol?: string;
     headers?: Record<string, string | string[] | undefined>;
   }): boolean {
+    if (this.standalone) return this.studioOrigin.startsWith("https://");
     if (req) {
       if (req.secure || req.protocol === "https") {
         return true;
@@ -845,10 +848,13 @@ export class StudioAuth {
     }
     this.devLoginAttempts.push(now);
 
+    if (this.standalone && (credentials?.username !== "admin" || !this.devPassword || this.devPassword.length < 16)) {
+      throw Error("Invalid owner credentials");
+    }
     if (this.devPassword !== undefined && this.devPassword.length > 0) {
       const provided = credentials?.password ?? "";
       if (!timingSafeStringEqual(provided, this.devPassword)) {
-        throw new Error("Invalid dev login credentials");
+        throw new Error(this.standalone ? "Invalid owner credentials" : "Invalid dev login credentials");
       }
     }
 

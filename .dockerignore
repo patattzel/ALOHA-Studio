@@ -3,7 +3,9 @@ dist/
 .git/
 .tmp/
 data/
-docs/ux-prototype.html
+docs/
+.env
+.env.*
 test/
 *.tsbuildinfo
 .impeccable/
