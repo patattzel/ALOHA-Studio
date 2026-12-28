@@ -1,0 +1,1 @@
+[{"path":"/","steps":[{"visible":".ticket"},{"click":"nav [data-page='1']"},{"text":"Ava Noor"},{"click":"nav [data-page='2']"},{"text":"Indigo"},{"click":"nav [data-page='3']"},{"text":"Einlass geöffnet"},{"click":"nav [data-page='0']"},{"visible":".map"}]}]

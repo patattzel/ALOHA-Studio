@@ -1,0 +1,119 @@
+*{box-sizing:border-box}
+:root{font:15px/1.4 "Helvetica Neue",Arial,sans-serif;color:#192620;background:#f4f5f0;--line:#dfe4dc;--green:#087656}
+body,h1,h2{margin:0}
+button,input,select{font:inherit;color:inherit;min-height:44px;border:none;background:none;padding:0;cursor:pointer}
+button{font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #2968b5;outline-offset:1px}
+button:hover:enabled{color:#bb391a}
+.wrap{width:min(94%,1440px);margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+.bar,.heading,.logo,nav,.sim,.row,.tools,footer,.entry,.team{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bar{min-height:74px}
+.logo{font-size:25px;letter-spacing:-1px;gap:7px;font-weight:900}
+nav{gap:clamp(12px,3vw,50px)}
+nav button{min-width:44px;font-size:14px;border-bottom:3px solid transparent;color:#57645c;padding-top:3px;height:74px}
+nav [aria-pressed=true]{border-color:#ff512b;color:#162620}
+.sim{font-weight:600;font-size:13px}
+.sim span{background:#fff1ce;color:#7e5013;padding:5px 10px;border-radius:20px}
+time{font-variant-numeric:tabular-nums}
+.sim time{font-size:18px}
+.sim button,.tools button,.sub,select,input{border:1px solid var(--line);border-radius:10px;padding:0 12px}
+.heading{margin:28px 0 22px}
+small{font-weight:500;font-size:14px;color:#56655f}
+.heading small{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:1.7px}
+h1{font-size:clamp(30px,3.25vw,52px);line-height:1.06;letter-spacing:-.055em;margin-top:4px}
+h2{font-size:20px;letter-spacing:-.65px}
+.primary{background:#202e27;color:white;padding:0 19px;border-radius:12px;min-height:48px}
+.primary:hover:enabled{background:#354d40;color:white}
+.stats,.panel,dialog{border:1px solid var(--line);background:white;border-radius:18px;box-shadow:0 2px 3px #1e302006}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);padding:18px 0;margin-bottom:20px}
+.stats>div{padding:0 8%;position:relative}
+.stats>div+div{border-left:1px solid var(--line)}
+.stats strong{display:block;font-size:32px;letter-spacing:-1.4px;line-height:1.15;margin-top:7px}
+.stats em{font-style:normal;font-size:.65em;color:#637469}
+.stats svg,.stats meter,.summary,.dots{position:absolute;right:8%;bottom:9px;width:30%}
+.stats meter{accent-color:var(--green)}
+.dots{color:var(--green);letter-spacing:2px;width:auto}
+.dots i{font-style:normal;color:#dfe6e2}
+.summary{color:#b23718;background:#fff1e9;font-size:12px;width:auto;font-weight:600;border-radius:20px;padding:4px 9px}
+.grid{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(340px,1fr);gap:20px;align-items:start}
+.panel{overflow:hidden;margin-bottom:25px}
+.row{min-height:68px;padding:10px 22px}
+.tools{gap:6px}
+.tools button,.sub{min-width:44px;font-size:14px}
+.tools button{font-size:21px}
+.scroll,.queue{overflow:auto}
+.map{position:relative;aspect-ratio:900/548;background:center/100% 100% url(/static/park.svg);min-width:525px}
+.map button{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-size:13px}
+.map button span{display:block;background:white;padding:8px 11px;border-radius:10px;box-shadow:0 3px 9px #12241933}
+.map button span:before{content:"";display:inline-block;background:#0a936c;border-radius:50%;width:9px;height:9px;margin-right:6px}
+.map button .marked:before{background:#ff512b}
+.map button:hover{z-index:1}
+footer{padding:14px 22px;justify-content:start;color:#087656;font-size:13px;gap:22px}
+footer span:nth-child(2){color:#b73914}
+footer span:last-child{margin-left:auto;color:#56655f}
+.queue{padding:0 16px 4px;max-height:595px}
+.ticket{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:13px;padding:17px 16px 15px;margin-bottom:13px;overflow-wrap:anywhere}
+.ticket small,.ticket span{display:block;font-size:13px}
+.ticket time,.ticket i{float:right;font-style:normal}
+.ticket strong{display:block;font-size:18px;letter-spacing:-.4px;margin:14px 0}
+.ticket span,.team span{color:var(--green)}
+.ticket b{font-size:12px;padding:4px 8px;border-radius:6px}
+.p1{background:#eaf0f7;color:#355581}
+.p2{background:#fff0c5;color:#805403}
+.p3{background:#ffdfd4;color:#a52e0f}
+.urgent {
+  background: #fff8f4;
+  border-color: #ffc2ad;
+}
+.slot,.team,.entry{padding:18px 24px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.slot{display:grid;grid-template-columns:12% 33% 30% 25%;align-items:center}
+.slot strong,.team strong{font-size:19px}
+.now{background:#e0f6e9;color:#075539}
+.entry{justify-content:flex-start;gap:28px}
+dialog{padding:0;width:min(95%,430px);color:inherit;overflow-wrap:anywhere}
+dialog::backdrop{background:#0d221f66;backdrop-filter:blur(3px)}
+.body{padding:0 22px 24px}
+label{display:block;font-weight:600;margin-bottom:17px}
+label input,label select,.body .primary{width:100%;margin-top:6px;font-weight:400}
+label input{cursor:text}
+[role=alert]{color:#9a2409}
+#error:not(:empty){position:fixed;bottom:20px;left:5%;background:#fff1e9;padding:18px}
+@media(max-width:980px){
+.grid{grid-template-columns:100%}
+.bar{flex-wrap:wrap;gap:0;padding-top:9px}
+nav{order:3;width:100%;justify-content:center;gap:6%}
+nav button{height:51px}
+.dots{letter-spacing:0;font-size:12px}
+}
+@media(max-width:740px){
+.stats{grid-template-columns:1fr 1fr;row-gap:18px}
+.stats>div:nth-child(3){border-left:none}
+.stats strong{font-size:25px}
+.stats small{font-size:12px}
+.summary{bottom:0;font-size:11px}
+.grid{gap:0}
+.slot{grid-template-columns:34% 66%;gap:4px 0}
+}
+@media(max-width:560px){
+.logo{font-size:19px;gap:4px}
+.logo svg{width:23px}
+.sim{gap:6px;font-size:11px}
+.sim span,.sim button{padding:4px}
+.sim time{font-size:14px}
+nav{gap:0;justify-content:space-between}
+nav button,.primary{font-size:13px}
+.heading{margin:18px 0}
+.heading small{font-size:10px;letter-spacing:.8px}
+.primary,.row{padding:0 11px}
+.panel{margin-bottom:14px}
+.stats{margin-bottom:14px}
+.stats svg,.dots{display:none}
+.map{min-width:100%;aspect-ratio:1;background-size:cover}
+.map button{font-size:11px}
+.map button span{padding:6px}
+.map button[data-zone="5"]{left:15%!important}
+.map button[data-zone="6"]{left:86%!important}
+footer{gap:12px;padding:12px;font-size:12px}
+}

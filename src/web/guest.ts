@@ -32,7 +32,7 @@ export function chooseGuest(start:(agent:GuestAgent)=>void) {
     const tool = guestAgents[select.value as GuestAgent];
     confirm.disabled = !tool;
     body.querySelector(".guest-budget")!.textContent = tool ?
-      tool.memory+" MiB guest RAM · "+tool.size+" MiB first download · Sign in with "+tool.login : "";
+      tool.memory+" MiB guest RAM · "+tool.size+" MiB first download · Sign in with "+tool.login+" · Then run "+select.value+"-auto" : "";
     body.querySelector("details p")!.textContent = tool?.hosts.join(", ") ?? "";
   };
   confirm.onclick = () => {

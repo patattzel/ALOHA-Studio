@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 548" width="900" height="548">
+<defs>
+<pattern id="waves" width="84" height="52" patternUnits="userSpaceOnUse" patternTransform="rotate(-19)">
+<path d="M4 17h23m5 0h3m18 19h13" stroke="#fff" stroke-width="2" opacity=".55"/></pattern>
+<pattern id="grove" width="51" height="51" patternUnits="userSpaceOnUse">
+<use href="#tree" x="10" y="14"/><use href="#tree" transform="translate(36 35) scale(1.2)"/></pattern>
+<g id="tree"><ellipse cx="4" cy="5" rx="11" ry="9" fill="#447453" opacity=".28"/><circle r="10" fill="#579a68"/><circle cx="-2" cy="-3" r="8" fill="#85bc72"/><circle cx="-4" cy="-5" r="4" fill="#acd77f"/></g>
+<pattern id="tents" width="52" height="40" patternUnits="userSpaceOnUse" patternTransform="rotate(18)"><path fill="#87ae6e" d="M5 12h41v24H5z"/><path fill="#fff3cf" d="M1 10 20 1h24v28H1z"/><path fill="#f4a757" d="m1 29 19-28 18 28z"/><path fill="#aa613d" d="m10 29 10-16 10 16z"/></pattern>
+<pattern id="crowd" width="28" height="23" patternUnits="userSpaceOnUse"><circle cx="3" cy="4" r="2.4" fill="#526958"/><circle cx="14" cy="8" r="3" fill="#ff7941"/><circle cx="24" cy="16" r="2.5" fill="#fff8d9"/><circle cx="6" cy="19" r="2" fill="#597e75"/></pattern>
+<g id="stall"><path fill="#789e62" d="M4 4h60v31H4z"/><path fill="#f5ecce" d="M0 0h60v30H0z"/><path stroke="#f7734f" stroke-width="30" stroke-dasharray="10" d="M0 15h60"/><path fill="#86502e" opacity=".25" d="M0 15h60v15H0z"/></g>
+<g id="stage"><path opacity=".27" d="M-79 -36H91V48H-79Z"/><path fill="#263b3b" d="M-87 -40H87V38H-87Z"/><path fill="#516263" d="M-70 -43H70V26H-70Z"/><path stroke="#b8c2b3" stroke-width="4" d="M-66 19V-35H66V19M-66 -35 0 15 66-35M-65 17 0-35 65 17"/><path stroke="#ff8056" stroke-width="7" d="M-65 31H65"/><path fill="#fff5b4" opacity=".4" d="M-57 36-109 123-21 126ZM57 36 109 123 21 126Z"/></g>
+</defs>
+<path fill="#e7dfce" d="M0 0H900V548H0Z"/>
+<path fill="none" stroke="#faf6e8" stroke-width="13" d="m-20 344 305 230m-307-114 192 147m-90-29L267 304M-40 493 138 206M598-20l364 166M789-16l132 58M646 201 778-60M742 219 875-42"/>
+<path fill="#c2df98" d="M0 0H625L589 95 816 196 940 156V548H331L120 313 0 293Z"/>
+<path fill="#99c980" d="M0 0H631L584 91 819 184 900 149V283L466 502 380 550 100 303 0 305Z"/>
+<path fill="url(#grove)" d="M0 0H631L584 91 819 184 900 149V283L466 502 380 550 100 303 0 305Z"/>
+<path fill="#cbe398" stroke="#edf2c6" stroke-width="13" d="M-5 85 136 27 358-20 560 0 546 128 797 215 590 419 325 463 208 302 107 240-5 286Z"/>
+<path fill="none" stroke="#fff5d8" stroke-width="19" d="M-10 230 186 192 284 233 433 204 620 296 800 218M212 318 284 233 225 5M422 199 482-12M356 431 427 211M540 128 428 211M35 73 187 192"/>
+<path fill="none" stroke="#ecddbd" stroke-width="9" d="M12 232 186 192 284 233 433 204 620 296 800 218M212 318 284 233 225 5M422 199 482-12M356 431 427 211M540 128 428 211M35 73 187 192"/>
+<path fill="url(#tents)" d="M25 110 100 133 152 185 20 211ZM82 64 204 30 243 194 173 169Z"/>
+<g transform="translate(347 78) rotate(-10)"><ellipse cy="113" rx="92" ry="39" fill="url(#crowd)"/><use href="#stage"/></g>
+<g transform="translate(540 209) rotate(25)"><use href="#stall"/><use href="#stall" x="82"/><use href="#stall" x="164"/><use href="#stall" x="38" y="-50"/><use href="#stall" x="121" y="-50"/></g>
+<path fill="url(#crowd)" d="M255 281 394 250 352 365 248 321ZM451 242 570 300 485 341 402 351Z"/>
+<path d="M-58 302C316 664 490 238 975 197" fill="none" stroke="#f6ebc7" stroke-width="146"/>
+<path d="M-58 302C316 664 490 238 975 197" fill="none" stroke="#73c8cf" stroke-width="124"/>
+<path d="M-58 302C316 664 490 238 975 197" fill="none" stroke="url(#waves)" stroke-width="114"/>
+<text transform="translate(365 462) rotate(-19)" font-family="sans-serif" font-size="20" fill="#24787f" letter-spacing="15">RHEIN</text>
+<path d="m116 350-33 25 31-7zM631 310l-20 28 27-10z" fill="#fff"/>
+<g transform="rotate(-22 580 358)"><rect x="560" y="261" width="40" height="201" fill="#748680"/><rect x="563" y="262" width="34" height="202" fill="#f4ceb0"/><path stroke="#fff" stroke-width="3" stroke-dasharray="10 7" d="M580 262V464"/></g>
+<path d="M414 560 637 469 786 391 937 434" fill="none" stroke="#fff5d8" stroke-width="20"/>
+<g transform="translate(744 477) rotate(159) scale(.78)"><ellipse cy="98" rx="95" ry="42" fill="url(#crowd)"/><use href="#stage"/></g>
+<use href="#stall" x="166" y="269"/><use href="#stall" x="836" y="373"/>
+<use href="#tree" x="40" y="260"/><use href="#tree" x="148" y="236"/><use href="#tree" x="182" y="250"/><use href="#tree" x="215" y="239"/><use href="#tree" x="451" y="63"/><use href="#tree" x="502" y="119"/><use href="#tree" x="523" y="132"/><use href="#tree" x="414" y="302"/><use href="#tree" x="435" y="283"/><use href="#tree" x="458" y="267"/><use href="#tree" x="332" y="318"/><use href="#tree" x="319" y="336"/><use href="#tree" x="300" y="359"/><use href="#tree" x="478" y="518"/><use href="#tree" x="511" y="521"/><use href="#tree" x="536" y="495"/><use href="#tree" x="801" y="354"/><use href="#tree" x="825" y="346"/><use href="#tree" x="839" y="517"/><use href="#tree" x="866" y="506"/><use href="#tree" x="888" y="521"/><use href="#tree" x="705" y="60"/><use href="#tree" x="728" y="70"/><use href="#tree" x="96" y="494"/><use href="#tree" x="110" y="511"/><use href="#tree" x="126" y="525"/>
+</svg>

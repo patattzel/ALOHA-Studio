@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.2] - 2026-12-28
+
+- Extend automatic focus and explicit line ranges to Codex, Claude Code, Gemini CLI and OpenCode in isolated sessions. Use `--explain` to preview the scope without a model call.
+- Add Atlas Festival Operations, a German-language starter with a simulated festival map, crew assignments, a programme and an exportable journal. Choose Only me for a private demo.
+- Test CLI dispatch, bounded replies and escalation in the guest, plus dispatch conflicts, CSRF protection, persistence and mobile navigation in Firefox.
+
 ## [0.14.1] - 2026-12-28
 
 - Keep focused Antigravity edits small in long stylesheets. A distant shared selector can supply context without pulling the intervening rules into the edit.

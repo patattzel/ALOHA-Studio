@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="de-CH"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atlas · Rheinrausch</title><meta name="csrf-token" content="<%= csrf_token %>">
+<link rel="stylesheet" href="/static/css/atlas.css">
+<script defer src="/static/atlas.js"></script></head>
+<body><header><div class="wrap bar">
+<strong class="logo"><svg width="33" height="32" viewBox="0 0 33 32" aria-hidden="true"><path fill="#ff512b" d="M0 30 15 2h7L7 30zm10 0 13-24 4 8-9 16zm11 0 7-13 5 13z"/></svg>ATLAS</strong>
+<nav aria-label="Leitstelle"><button data-page="0">Übersicht</button><button data-page="1">Programm</button><button data-page="2">Teams</button><button data-page="3">Journal</button></nav>
+<div class="sim"><span>Simulation</span><time></time><button data-advance>+15 min</button></div>
+</div></header><main class="wrap"><div class="heading"><div><small>Basel &nbsp; / &nbsp; Sa, 17. Juli 2027</small><h1>Rheinrausch</h1></div>
+<button class="primary" data-new>＋ Meldung</button></div><div id="content" aria-live="polite">Lädt …</div></main>
+<dialog aria-labelledby="modal"></dialog><div id="error" role="alert"></div></body></html>

@@ -49,10 +49,10 @@ const agentSetup = `
 cp /tmp/tools/lib/ld-musl-aarch64.so.1 /lib/
 echo /tmp/tools/usr/lib >/etc/ld-musl-aarch64.path
 chown -R user:user /work
-if test -f /seed/agy-quick; then
-  install -m 755 /seed/agy-quick /usr/local/bin/agy-quick
-  ln -s agy-quick /usr/local/bin/agy-auto
-fi
+agent=$(cat /seed/guest-name)
+case "$agent" in agy|codex|claude|gemini|opencode) ;; *) exit 1;; esac
+install -m 755 /seed/guest-edit "/usr/local/bin/$agent-quick"
+ln -s "$agent-quick" "/usr/local/bin/$agent-auto"
 if test -x /opt/cli/node; then
   printf '%s\\n' '#!/bin/sh' 'exec /opt/cli/node /opt/cli/package/bundle/gemini.js "$@"' >/usr/local/bin/gemini
   chmod +x /usr/local/bin/gemini
@@ -87,7 +87,8 @@ async function run(job) {
       }
       seed.writeFile("/runtime.tgz", readFileSync(vendor("kernbox-runtime.tar.gz")));
       if (agent) {
-        if (agent.name === "agy") seed.writeFile("/agy-quick",readFileSync(new URL("./agy-quick.sh",import.meta.url)));
+        seed.writeFile("/guest-name",Buffer.from(agent.name));
+        seed.writeFile("/guest-edit",readFileSync(new URL("./guest-edit.sh",import.meta.url)));
         // One LuaJIT reader per find batch. Keep raw bytes until the server
         // validates lengths, paths and UTF-8, including embedded newlines.
         seed.writeFile("/review.lua", Buffer.from(`for _, path in ipairs(arg) do

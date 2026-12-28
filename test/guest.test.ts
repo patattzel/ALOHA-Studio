@@ -400,3 +400,76 @@ printf '%s\\n' '<aloha-edit>' '${original}${focus.trimEnd()}' '</aloha-edit>'
   term.close();
   await done.promise;
 });
+
+for (const agent of ["codex","claude","gemini","opencode"] as const) {
+  test(agent+" auto and quick stay in the selected guest, validate replies and explain without model calls",runtime,async t=>{
+    const dir=fixture(t),cache=join(dir,".cache"),bin=join(cache,agent+"-"+guestAgents[agent].version);
+    mkdirSync(bin,{recursive:true});
+    writeFileSync(join(dir,"card.css"),".card{}\n");
+    // Match the argument vector of each pinned client, including Gemini's Node shim.
+    writeFileSync(join(bin,agent==="gemini"?"node":agent),`#!/bin/bash
+set -eu
+agent=${agent}
+if [[ $agent == gemini ]]; then [[ $1 == */bundle/gemini.js ]]; shift; fi
+if [[ $PWD == /work ]]; then
+  case "$agent" in
+    gemini) [[ $1 == --prompt-interactive=* ]]; task=\${1#*=} ;;
+    opencode) [[ $1 == --prompt=* ]]; task=\${1#*=} ;;
+    *) [[ $1 == -- && $# == 2 ]]; task=$2 ;;
+  esac
+  echo "full $task" >>/tmp/calls
+  exit
+fi
+[[ $PWD == /tmp/$agent-quick.* ]]
+case "$agent" in
+  codex) [[ "$1 $2 $3 $4 $5 $6 $8" == 'exec --ephemeral --skip-git-repo-check --sandbox read-only --output-last-message --' ]]
+         echo 'untrusted progress'
+         exec >"$7" ;;
+  claude) [[ "$1 $2 $3 $5 $6 $7" == '--print --no-session-persistence --tools --output-format text --' && -z "$4" ]] ;;
+  gemini) [[ "$1 $2 $3 $4 $5" == '--approval-mode plan --output-format text --prompt' ]] ;;
+  opencode) [[ "$1 $2 $3 $4 $5" == 'run --pure --format default --' && $OPENCODE_PERMISSION == *deny* ]] ;;
+esac
+prompt=\${!#}
+[[ $prompt == *'.card'* ]]
+echo focused >>/tmp/calls
+case "$prompt" in
+ *BROKEN*) echo 'touch /tmp/bad' ;;
+ *MISSING*) exit 1 ;;
+ *ESCALATE*) echo '<aloha-full/>' ;;
+ *) printf '%s\\n' '<aloha-edit>' '.card{color:red}' '</aloha-edit>' ;;
+esac
+`,{mode:0o755});
+    const done=completion();
+    let output="";
+    const term=await openGuest({cwd:dir,command:"",args:[],env:{},cols:120,rows:32},{
+      onData:s=>output+=s,onExit:done.resolve},60000,{name:agent,cache});
+    t.after(()=>term.close());
+    const checks=[
+      "set -e",
+      agent+"-auto --explain 'Style .card'",
+      agent+"-auto --explain 'Inspect the app'",
+      "test ! -e /tmp/calls && ! command -v agy-auto",
+      agent+"-quick card.css 1:1 BROKEN && exit 1",
+      agent+"-auto 'MISSING card.css' && exit 2",
+      "test ! -e /tmp/bad && grep -qx '.card{}' card.css",
+      agent+"-auto 'Style .card'",
+      "grep -q red card.css",
+      agent+"-auto 'ESCALATE card.css'",
+      agent+"-auto 'Inspect all routes'",
+      "grep -qx 'full ESCALATE card.css' /tmp/calls",
+      "grep -qx 'full Inspect all routes' /tmp/calls",
+      "test $(wc -l </tmp/calls) = 6",
+      "echo GUEST'PASS'"
+    ];
+    term.write("("+checks.join("; ")+")\r");
+    for(let i=0;i<200&&!output.includes("GUESTPASS");i++)await new Promise(r=>setTimeout(r,100));
+    assert.ok(output.includes("GUESTPASS"),output.slice(-900));
+    assert.ok(output.includes("Run "+agent+"-auto"));
+    assert.match(output,/agent requested more context/);
+    const review=await prepareReview(term.baseline!,await term.review!());
+    assert.deepEqual(review.files.map(f=>[f.path,f.content]),[["card.css",".card{color:red}\n"]]);
+    assert.equal(readFileSync(join(dir,"card.css"),"utf8"),".card{}\n");
+    term.close();
+    await done.promise;
+  });
+}

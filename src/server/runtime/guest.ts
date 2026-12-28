@@ -63,7 +63,7 @@ function launch(dir?: string) {
     execArgv: ["--max-old-space-size=128", "--permission",
       "--allow-fs-read=" + script,
       "--allow-fs-read=" + join(root,"scripts/guest-network.mjs"),
-      ...(dir ? ["--allow-fs-read=" + join(root,"scripts/agy-quick.sh"), "--allow-fs-read=" + dir + "/"] : []),
+      ...(dir ? ["--allow-fs-read=" + join(root,"scripts/guest-edit.sh"), "--allow-fs-read=" + dir + "/"] : []),
       "--allow-fs-read=" + join(root,"node_modules") + "/",
       "--allow-fs-read=" + vendor + "/"]
   });
@@ -156,7 +156,7 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
         idle = setTimeout(() => stop("Session expired. Temporary files discarded."), idleMs);
         if (agent) handlers.onData(agent.label + " · Debian · " + agent.memory + " MiB · temporary home and draft copy\r\n" +
           "Sign in here: " + agent.login + "\r\n" +
-          (agent.name === "agy" ? "Run agy-auto and describe your task. The agent chooses focused or full editing.\r\n" : "") +
+          "Run " + agent.name + "-auto and describe your task. The agent chooses focused or full editing.\r\n" +
           "Run: " + agent.name + "   ·   Review changes before leaving. 15 min input timeout.\r\n");
         else handlers.onData("Offline · Alpine Linux · 64 MiB · LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
         resolve({

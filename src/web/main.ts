@@ -6153,6 +6153,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
   const templates = [
     { id: "blank", title: "Start from scratch", idea: "" },
+    { id: "atlas", title: "Atlas Festival Operations", idea: "", description: "Interactive festival map, crew dispatch and simulation. Keep private." },
     {
       id: "portal-auth",
       title: "Member Portal & Projects",
@@ -6254,7 +6255,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                     (tpl) => `
                   <button type="button" class="ob-option ${state.obStarterId === tpl.id ? "is-active" : ""}" data-ob-tpl="${escapeHtml(tpl.id)}">
                     <div style="font-weight:600;font-size:12.5px;">${escapeHtml(tpl.title)}</div>
-                    <div style="font-size:11px;color:var(--ink-muted);">${escapeHtml(tpl.idea || "Start from your own description")}</div>
+                    <div style="font-size:11px;color:var(--ink-muted);">${escapeHtml(tpl.description || tpl.idea || "Start from your own description")}</div>
                   </button>
                 `
                   )
@@ -6369,6 +6370,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       btn.addEventListener("click", () => {
         const id = btn.dataset.obTpl ?? "blank";
         state.obStarterId = id;
+        if (id === "atlas") state.obAccessMode = "only_me";
         const found = templates.find((t) => t.id === id);
         if (found && (!state.obIdea.trim() || templates.some(t => t.idea === state.obIdea))) {
           state.obIdea = found.idea;

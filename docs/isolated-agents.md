@@ -21,9 +21,21 @@ Use **Isolate** in the Studio terminal when you want an agent to try an idea wit
 
 Each guest starts with a fresh home. Existing AI account connections, Studio tools, the host environment, the live database and uploads stay outside. Signing into the guest does not configure automatic reviews, repairs or the connected shell. The agent can use the credentials you provide inside this guest and may send source code to its provider. Use trusted CLI packages and remove secrets from source files. Provider policies, subscription eligibility and billing still apply. Some providers require an API key or device login. A redirect to a localhost callback in your browser cannot reach the guest.
 
-## Let Antigravity choose the scope
+## Let your agent choose the scope
 
-In an isolated Antigravity guest, sign in and run `agy-auto`. At **Task**, describe the outcome. You can also pass one quoted instruction.
+Studio 0.14.2 installs two helpers in the guest for your selected provider.
+
+| Guest | Automatic | Explicit range |
+| --- | --- | --- |
+| Antigravity | `agy-auto` | `agy-quick` |
+| Codex | `codex-auto` | `codex-quick` |
+| Claude Code | `claude-auto` | `claude-quick` |
+| Gemini CLI | `gemini-auto` | `gemini-quick` |
+| OpenCode | `opencode-auto` | `opencode-quick` |
+
+Preview the selection with `codex-auto --explain 'Style .shift-card in static/css/components.css'` or the equivalent command for your guest. This runs the local selector without invoking the CLI, sending the task or editing files. The model may still request more context during the actual run.
+
+For example, in an Antigravity guest, sign in and run `agy-auto`. At **Task**, describe the outcome. You can also pass one quoted instruction.
 
 ```sh
 agy-auto 'Improve the contrast of .shift-card in static/css/components.css'
@@ -35,9 +47,9 @@ From 0.14.1, a request about one class or ID in a large stylesheet can use just 
 
 Look for **Focused edit** with the file and line range. **Using regular agy** includes the reason. Multiple separate definitions, unsupported selectors or excessive context can cause a direct full run. **Agent requested more context** means the model saw the excerpt and asked for the workspace. If the task involves changing a shared rule, use the regular CLI or let the agent request the full workspace.
 
-Automatic scope selection is available in isolated Antigravity from Studio 0.14.0. It keeps your selected provider. Plain `agy` opens the regular interactive agent. Other CLIs use their own workflows. You still decide whether to bring the edits back to Studio.
+The helpers stay with the selected CLI. Its own authentication, provider defaults, tool permissions and workspace trust settings apply. Focused mode limits the prompt assembled by Studio. It is not a separate security boundary within the guest. Full runs can be interactive and require approval. Open the plain CLI for its usual workflow. You still decide whether to bring the edits back to Studio.
 
-## Quick edits with Antigravity
+## Quick edits by line range
 
 Use `agy-quick` when you know which lines to change. Sign in as above, locate the relevant lines and adjust the example to match your draft.
 

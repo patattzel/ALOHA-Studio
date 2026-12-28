@@ -1,8 +1,19 @@
 #!/bin/bash
-# Installed only inside the disposable Antigravity guest.
+# Installed under the selected CLI name in a disposable guest.
 set -euo pipefail
 export LC_ALL=C
-fail() { echo "agy-quick: $*" >&2; exit 1; }
+helper=${0##*/}
+agent=${helper%-*}
+fail() { echo "$helper: $*" >&2; exit 1; }
+case "$agent" in
+  agy|codex|claude|opencode) cli=/opt/cli/$agent ;;
+  gemini) cli=/usr/local/bin/gemini ;;
+  *) fail "Unknown guest agent." ;;
+esac
+[[ -x "$cli" && $(cat /seed/guest-name) == "$agent" ]] || fail "Wrong guest."
+# Show the selected scope without transmitting the task or invoking any CLI.
+explain=false
+if [[ ${1:-} == --explain ]]; then explain=true; shift; fi
 valid_file() {
   [[ $1 =~ ^([a-zA-Z0-9_-][a-zA-Z0-9_.\ -]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.\ -]*\.(css|html|js|mjs|lua|etlua)$ &&
      ! ${1,,} =~ (^|/)(secrets?|credentials?|private|data|uploads|config\.local)(\.|/|$) &&
@@ -11,7 +22,7 @@ valid_file() {
 }
 # Select a single family of complete CSS rules. A comma list may impose
 # additional constraints (e.g. touch sizes) without belonging in the edit.
-# Only emit line numbers. Unknown syntax or competing regions need full agy.
+# Only emit line numbers. Unknown syntax or competing regions need the full workspace.
 css_ranges() {
   awk -v atom="$1" '
     BEGIN {
@@ -63,21 +74,28 @@ css_ranges() {
 # The agent can answer from a focused excerpt or explicitly request the full
 # workspace. Only the original user request is forwarded to a second invocation.
 full_task() {
-  echo "Using regular agy in /work. Reason: $1."
+  echo "Using regular $agent in /work. Reason: $1."
+  if $explain; then exit 0; fi
   cd /work
-  /opt/cli/agy --no-server -p "$task"
+  # Keep each interactive client's normal permission prompts in the full workspace.
+  case "$agent" in
+    agy) "$cli" --no-server -p "$task" ;;
+    gemini) "$cli" --prompt-interactive="$task" ;;
+    opencode) "$cli" --prompt="$task" ;;
+    claude|codex) "$cli" -- "$task" ;;
+  esac
   exit $?
 }
 contexts=()
 auto=false
-if [[ ${0##*/} == agy-auto ]]; then
+if [[ $helper == "$agent-auto" ]]; then
   auto=true
   if [[ $# == 0 ]]; then
     read -r -p "Task: " task
   elif [[ $# == 1 ]]; then
     task=$1
   else
-    fail "usage: agy-auto 'instruction'"
+    fail "usage: $helper [--explain] 'instruction'"
   fi
   (( ${#task} > 0 && ${#task} <= 2048 )) || fail "Give a short instruction."
   cd /work
@@ -121,13 +139,13 @@ if [[ ${0##*/} == agy-auto ]]; then
   set -- "$name" "$start:$stop" "$task"
 fi
 [[ $# == 3 && $2 =~ ^([1-9][0-9]{0,6}):([1-9][0-9]{0,6})$ ]] ||
-  fail "usage: agy-quick FILE FIRST:LAST 'instruction' (paths relative to /work)"
+  fail "usage: $helper [--explain] FILE FIRST:LAST 'instruction' (paths relative to /work)"
 first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
 (( last >= first && last - first < 120 && ${#3} > 0 && ${#3} <= 2048 )) ||
   fail "Select 1–120 lines and give a short instruction."
 file=/work/$1
 valid_file "$1" || fail "Choose a regular source file in /work."
-tmp=$(mktemp -d /tmp/agy-quick.XXXXXXXX)
+tmp=$(mktemp -d /tmp/$agent-quick.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 cp -- "$file" original
@@ -163,8 +181,22 @@ $prompt"
 fi
 echo "Focused edit: $1 ($2)…"
 # The model's stdout is data. Never source, evaluate or run a returned command.
-/opt/cli/agy --no-server --effort low --disable-slash-commands --print-timeout 240s -p "$prompt" </dev/null |
-  head -c 16385 >reply || fail "CLI failed. Check your login or try regular agy."
+if $explain; then exit 0; fi
+focused_task() {
+  local -a run=(timeout -k 10s 250s "$cli")
+  export NO_COLOR=1
+  case "$agent" in
+    agy) "${run[@]}" --no-server --effort low --disable-slash-commands --print-timeout 240s -p "$prompt" ;;
+    codex)
+      # Only the final message is a candidate edit, never the event stream.
+      "${run[@]}" exec --ephemeral --skip-git-repo-check --sandbox read-only --output-last-message "$tmp/last" -- "$prompt" >/dev/null || return 1
+      [[ -f last && ! -L last ]] && head -c 16385 last ;;
+    claude) "${run[@]}" --print --no-session-persistence --tools "" --output-format text -- "$prompt" ;;
+    gemini) "${run[@]}" --approval-mode plan --output-format text --prompt "$prompt" ;;
+    opencode) OPENCODE_PERMISSION='{"*":"deny"}' "${run[@]}" run --pure --format default -- "$prompt" ;;
+  esac
+}
+focused_task </dev/null | head -c 16385 >reply || fail "CLI failed. Check your login or try regular $agent."
 [[ $(stat -c %s reply) -le 16384 ]] && text_ok reply || fail "Invalid or oversized reply."
 awk 'NF {if (!start) start=NR; finish=NR} {line[NR]=$0}
      END {if (start) for(i=start;i<=finish;i++) print line[i]}' reply >response
@@ -173,7 +205,7 @@ if $auto && [[ $(cat response) == '<aloha-full/>' ]]; then
   full_task "agent requested more context"
 fi
 [[ $(head -n 1 response) == '<aloha-edit>' && $(tail -n 1 response) == '</aloha-edit>' ]] ||
-  fail "Unexpected reply. Retry or use regular agy."
+  fail "Unexpected reply. Retry or use regular $agent."
 sed '1d;$d' response >edit
 grep -q '[^[:space:]]' edit && ! grep -Eq '(^[[:space:]]*~~~|</?aloha-edit>|^[[:space:]]*```)' edit ||
   fail "Expected one non-empty code block."

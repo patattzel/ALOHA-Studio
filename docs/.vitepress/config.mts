@@ -20,6 +20,7 @@ export default defineConfig({
     sidebar:[
       {text:'Get started',items:[
         {text:'Your first app',link:'/getting-started'},
+        {text:'Atlas demo',link:'/atlas'},
         {text:'Video guides',link:'/videos'}
       ]},
       {text:'Host Studio',items:[
