@@ -85,6 +85,7 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click("#btn-wb-sandbox");
       await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("Temporary draft copy"));
       await page.waitForSelector("#btn-wb-upload-img", {state:"hidden"});
+      assert.equal((await page.innerText("#workbench-xterm")).split("Temporary draft copy").length,2);
       await page.locator("#workbench-xterm").click();
       await page.keyboard.type("uname -m");
       await page.keyboard.press("Enter");

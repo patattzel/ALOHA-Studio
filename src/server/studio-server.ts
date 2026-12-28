@@ -2710,7 +2710,9 @@ export class StudioServer {
                   running: true,
                   exitCode: null,
                   createdAt: new Date().toISOString(),
-                  subscribers: new Set([ws])
+                  // Early PTY output is replayed in terminal:attached. Subscribe
+                  // after startup so the banner is not also sent as live data.
+                  subscribers: new Set()
                 };
 
                 const open: typeof this.options.runtimeBackend.openTerminal = agent
@@ -2784,6 +2786,7 @@ export class StudioServer {
                       return;
                     }
                     session.handle = handle;
+                    session.subscribers.add(ws);
                     this.persistentTerminals.set(session.id, session);
                     attachedSessionId = session.id;
                     sendWs({

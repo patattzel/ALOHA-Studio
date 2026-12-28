@@ -1539,7 +1539,7 @@ function renderTopbar(): void {
       </button>
       <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
         ${icon("table", 14)}
-        <span>Data &amp; Mail</span>
+        <span>${state.bootstrap?.standalone ? "Data" : "Data &amp; Mail"}</span>
       </button>
       <button class="nav-tab ${state.activeTab === "history" ? "is-active" : ""}" data-nav-tab="history" role="tab" aria-selected="${state.activeTab === "history"}">
         ${icon("clock", 14)}

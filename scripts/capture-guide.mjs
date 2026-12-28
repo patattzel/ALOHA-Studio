@@ -21,6 +21,7 @@ try {
   await page.fill("#dev-password",readFileSync("/var/lib/aloha-studio/studio/admin-bootstrap-password.txt","utf8").trim());
   await page.click("#dev-login-submit");
   await page.waitForSelector("#workbench-pane");
+  await page.waitForSelector("#dev-password",{state:"detached"});
   const boot=await (await page.request.get(base+"/api/bootstrap")).json();
   assert.equal(boot.standalone,true);
   if(!boot.config.onboarded) {
@@ -56,6 +57,7 @@ try {
   await page.keyboard.type("uname -m && luajit -v");
   await page.keyboard.press("Enter");
   await page.waitForFunction(()=>document.querySelector("#workbench-xterm")?.textContent?.includes("aarch64"));
+  assert.equal((await page.innerText("#workbench-xterm")).split("Temporary draft copy").length,2);
   await shot("offline");
   await page.click("#btn-wb-sandbox");
   await page.click('[data-wb-close="sandbox"]');
