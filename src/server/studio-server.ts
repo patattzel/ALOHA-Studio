@@ -821,6 +821,16 @@ export class StudioServer {
       }
     });
 
+    this.app.get("/api/migration/build/:requestId", (req, res) => {
+      res.set("Cache-Control", "no-store");
+      const job = this.options.eventsDb.getAgentJobByRequestId("migration:" + req.params.requestId);
+      if (!job || job.trigger !== "user-prompt") {
+        res.status(404).json({ error: "Unknown migration request." });
+        return;
+      }
+      res.json({ status: job.status, error: job.errorMessage });
+    });
+
     this.app.post(["/api/chat", "/api/migration/build"], async (req, res) => {
       const draftOnly = req.path.toLowerCase().startsWith("/api/migration/");
       try {
@@ -835,6 +845,19 @@ export class StudioServer {
             ? (body.selectedElement as StudioBootstrapPayload["messages"][0]["selectedElement"])
             : null;
 
+        const deferred = draftOnly && req.get("Prefer") === "respond-async";
+        const rawId = typeof body.requestId === "string" ? body.requestId.trim() : "";
+        if (deferred && !/^[a-zA-Z0-9_-]{1,100}$/.test(rawId)) {
+          res.status(400).json({ error: "A valid migration request ID is required." });
+          return;
+        }
+        const requestId = rawId.slice(0, 120) || undefined;
+        const jobId = deferred ? "migration:" + rawId : requestId;
+        if (deferred && jobId && this.options.eventsDb.getAgentJobByRequestId(jobId)) {
+          res.status(202).json({ requestId });
+          return;
+        }
+
         const userMessage = this.options.eventsDb.addChatMessage({
           role: "user",
           content: messageText,
@@ -842,15 +865,17 @@ export class StudioServer {
         });
         this.broadcast({ type: "chat", message: userMessage });
 
-        const requestId = typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim().slice(0, 120) : undefined;
-        const outcome = await this.options.orchestrator.enqueueRun({
+        const pending = this.options.orchestrator.enqueueRun({
           draftOnly,
           prompt: messageText,
           trigger: "user-prompt",
-          requestId,
+          requestId: jobId,
           selectedElement
         });
 
+        // enqueueRun persists the job synchronously, before waiting for the workspace lock.
+        if (deferred) res.status(202).json({ requestId });
+        const outcome = await pending;
         const assistantMessage = this.options.eventsDb.addChatMessage({
           role: "assistant",
           content: outcome.summary,
@@ -859,6 +884,8 @@ export class StudioServer {
           commitSha: outcome.checkpoint?.sha ?? null
         });
         this.broadcast({ type: "chat", message: assistantMessage });
+
+        if (res.headersSent) return;
 
         const config = {
           ...this.options.getSiteConfig(),
@@ -880,6 +907,7 @@ export class StudioServer {
           ...(outcome.errorMessage ? { error: outcome.errorMessage } : {})
         });
       } catch (err) {
+        if (res.headersSent) return; // The job records its own failure.
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }
     });
