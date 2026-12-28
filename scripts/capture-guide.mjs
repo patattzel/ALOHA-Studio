@@ -18,7 +18,7 @@ try {
   await page.goto(base+"/_studio/");
   await page.waitForSelector("#dev-password");
   await shot("login");
-  await page.fill("#dev-password",readFileSync("/var/lib/aloha-studio/studio/admin-bootstrap-password.txt","utf8").trim());
+  await page.fill("#dev-password",readFileSync(process.argv.includes("--password-stdin") ? 0 : "/var/lib/aloha-studio/studio/admin-bootstrap-password.txt","utf8").trim());
   await page.click("#dev-login-submit");
   await page.waitForSelector("#workbench-pane");
   await page.waitForSelector("#dev-password",{state:"detached"});

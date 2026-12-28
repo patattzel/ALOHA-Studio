@@ -38,10 +38,11 @@ jobs:
           sudo -u aloha-studio node/bin/node scripts/standalone-smoke.mjs
           sudo -u aloha-agent test ! -r /var/lib/aloha-studio/studio/admin-bootstrap-password.txt
           sudo -u aloha-app test ! -r /var/lib/aloha-studio/studio/events.db
-          sudo -u aloha-studio env HOME=/var/lib/aloha-studio/studio ALOHA_DEMO=fresh-test-vm \
-            PLAYWRIGHT_BROWSERS_PATH=/opt/aloha-browsers node/bin/node scripts/capture-guide.mjs
+          sudo cat /var/lib/aloha-studio/studio/admin-bootstrap-password.txt | ALOHA_DEMO=fresh-test-vm \
+            PLAYWRIGHT_BROWSERS_PATH=/opt/aloha-browsers node/bin/node scripts/capture-guide.mjs --password-stdin
           sudo systemctl restart aloha-studio
-          curl --retry 25 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:3000/ | grep -q 'Volunteer Shift Planner'
+          curl --retry 25 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:3000/ -o /tmp/public.html
+          grep -q 'Volunteer Shift Planner' /tmp/public.html
           sudo -u aloha-studio node/bin/node scripts/standalone-smoke.mjs
       - if: failure()
         run: sudo journalctl -u aloha-studio --no-pager -n 40
