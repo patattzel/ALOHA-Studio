@@ -3347,3 +3347,29 @@ a:hover {
   .workbench-keys-bar .wb-key-btn { grid-column: span 1; padding-inline: 0; font-size: 11px; min-width: 0; }
   .workbench-keys-bar #btn-wb-restart { grid-column: span 1; }
 }
+
+/* File references and live task feedback in the chat composer. */
+#chat-attach, #chat-files button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  background:var(--surface); border:1px solid var(--border); border-radius:10px;
+  color:var(--ink); cursor:pointer; min-height:38px; padding:4px 9px;
+}
+#chat-attach:hover, #chat-files button:hover, .compose-frame.dragging { border-color:var(--accent); background:var(--accent-soft); }
+#chat-files { display:flex; gap:6px; overflow-x:auto; }
+#chat-files button { flex:none; max-width:90%; font-size:13px; }
+#chat-files span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#chat-files img { border-radius:5px; object-fit:cover; }
+#chat-file-info:not(:empty) { font-size:12px; color:var(--ink-secondary); margin:5px 0 7px; }
+#chat-file-info.failed { color:var(--danger); }
+#chat-progress:not(:empty) { display:grid; grid-template-columns:1fr auto; align-items:center; gap:2px 10px; }
+#chat-progress strong::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; margin-right:7px; }
+#chat-progress small { grid-column:1/-1; font-size:12px; color:var(--ink-secondary); }
+#chat-progress time { font-variant-numeric:tabular-nums; color:var(--ink-secondary); }
+@media (prefers-reduced-motion:no-preference) {
+  #chat-progress strong::before { animation:chat-beat 1.5s ease-in-out infinite alternate; }
+  @keyframes chat-beat { to { opacity:.35; } }
+}
+@media(max-width:500px) {
+  .compose-actions { gap:8px; }
+  #chat-attach, #chat-files button { min-height:44px; }
+}

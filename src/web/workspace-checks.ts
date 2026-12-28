@@ -7,7 +7,7 @@ type Escape = (value: unknown) => string;
 type Action = "test" | "repair";
 const titles = {
   idle: "No checks yet",
-  running: "Checking draft…",
+  running: "Draft in progress…",
   stale: "Draft changed since last check",
   passed: "Draft checks passed",
   failed: "Checks failed"

@@ -82,15 +82,36 @@ test("Chat opens without a shell, attaches an element, resumes and never resends
     assert.equal((await ack).status(), 202);
     await page.reload();
     await page.waitForSelector("#chat-progress:visible");
+    assert.match(await page.innerText("#preview-chrome-root"),/in progress/);
     finish();
     await page.getByText("Saved change 1", {exact:true}).waitFor();
     await page.waitForSelector("#chat-progress", {state:"hidden"});
+    assert.doesNotMatch(await page.innerText("#preview-chrome-root"),/in progress/);
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0].selectedElement?.selector, "h1");
     assert.deepEqual(tasks[0].conversation, []);
     assert.equal(await page.locator("#workbench-xterm .xterm").count(), 0);
     await page.setViewportSize({width:320,height:568});
     let posts = 0;
+    const picker = page.locator("#chat-picker");
+    const text = {name:"notes.md",mimeType:"text/markdown",buffer:Buffer.from("A dark theme")};
+    await picker.setInputFiles(text);
+    await page.getByRole("button",{name:"Remove notes.md"}).click();
+    assert.equal(await page.locator("#chat-files button").count(),0);
+    const image = await page.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+    const pdf = Buffer.from([
+      "%PDF-1.4","1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+      "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >> endobj",
+      "4 0 obj << /Length 27 >> stream","1 0 0 rg 0 0 50 50 re f","endstream","endobj",
+      "trailer << /Root 1 0 R /Size 5 >>","%%EOF"
+    ].join("\n"));
+    await picker.setInputFiles([text,{name:"sketch.png",mimeType:"image/png",buffer:Buffer.from(image,"base64")},
+      {name:"style.pdf",mimeType:"application/pdf",buffer:pdf}]);
+    await page.waitForFunction(()=>!document.querySelector("#chat-file-info")!.textContent?.includes("Preparing"));
+    assert.match(await page.innerText("#chat-file-info"),/1\/1 pages/);
+    assert.equal(await page.locator("#chat-files img").count(),2);
+    assert.equal(tasks.length,1);
     await page.route("**/api/chat", async route => {
       posts++;
       await route.fetch();
@@ -103,6 +124,10 @@ test("Chat opens without a shell, attaches an element, resumes and never resends
     await page.getByText("Saved change 2", {exact:true}).waitFor();
     await page.waitForFunction(() => (document.querySelector("#chat-input") as HTMLTextAreaElement)?.value === "");
     assert.equal(posts, 1);
+    assert.equal(tasks[1].attachments?.length,3);
+    assert.equal(tasks[1].attachments?.[0].text,"A dark theme");
+    assert.equal(await page.locator("#chat-files button").count(),0);
+    assert.ok(!JSON.stringify(platform.eventsDb.listChatMessages(10)).includes("A dark theme"));
     assert.equal(tasks.length, 2);
     assert.deepEqual(tasks[1].conversation?.map(m => m.text), ["Change the heading", "Saved change 1"]);
     assert.deepEqual(errors, []);

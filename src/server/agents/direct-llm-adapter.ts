@@ -57,6 +57,7 @@ export async function runDirectLlmAgent(opts: {
   model: string;
   appRepoDir: string;
   prompt: string;
+  images?: string[];
   signal?: AbortSignal;
   reserveInspectionReply?: () => void;
   onCard?: (title: string, detail?: string) => void;
@@ -147,7 +148,7 @@ export function applyPlan(root: string, base: Map<string,Buffer>, changes: Direc
 }
 
 export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlmAgent>[0],
-  "proxyBaseUrl" | "runToken" | "provider" | "model" | "signal">, systemPrompt: string, userPrompt: string) {
+  "proxyBaseUrl" | "runToken" | "provider" | "model" | "signal" | "images">, systemPrompt: string, userPrompt: string) {
   let responseText = "";
   let costUsd = 0;
   let rawLog = "";
@@ -164,7 +165,8 @@ export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlm
         model: opts.model,
         max_tokens: 4096,
         system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }]
+        messages: [{ role: "user", content: opts.images?.length ? [{type:"text",text:userPrompt},
+          ...opts.images.map(data=>({type:"image",source:{type:"base64",media_type:"image/jpeg",data}}))] : userPrompt }]
       })
     });
     rawLog = await res.text();
@@ -185,7 +187,7 @@ export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlm
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          contents: [{ role: "user", parts: [{ text: userPrompt }, ...(opts.images ?? []).map(data=>({inlineData:{mimeType:"image/jpeg",data}}))] }],
           generationConfig: { responseMimeType: "application/json" }
         })
       }
@@ -213,7 +215,8 @@ export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlm
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
+          { role: "user", content: opts.images?.length ? [{type:"text",text:userPrompt},
+            ...opts.images.map(data=>({type:"image_url",image_url:{url:"data:image/jpeg;base64,"+data}}))] : userPrompt }
         ]
       })
     });

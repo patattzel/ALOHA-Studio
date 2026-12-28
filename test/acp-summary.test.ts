@@ -215,3 +215,89 @@ test("Returning to Studio on a phone refreshes a missed review result without a 
     rmSync(root,{recursive:true,force:true});
   }
 });
+
+test("Active ACP edits outlive the idle interval and send images without logging them", async () => {
+  const script = agent.replace('result: {}','result:{agentCapabilities:{promptCapabilities:{image:true}}}')
+    .replace('if (method === "session/prompt") {', 'if (method === "session/prompt") { if(params.prompt[1]?.data!=="photo") process.exit(9);')
+    .replace('send({ id, result: { stopReason: "end_turn" } });', [
+      'update("plan",{entries:[{status:"completed"},{status:"pending"}]});',
+      'const timer = setInterval(()=>update("tool_call_update",{title:"edit"}),150);',
+      'setTimeout(()=>{clearInterval(timer); send({id,result:{stopReason:"end_turn"}});},1400);'
+    ].join("\n"));
+  const updates:unknown[] = [];
+  const opts = {command:process.execPath,args:["-e",script],cwd:process.cwd(),env:{},prompt:"Edit",
+    idleMs:950,referenceImages:["photo"]};
+  const result = await runAcpSession({...opts,onActivity:u=>updates.push(u)});
+  assert.equal(result.exitCode,0);
+  assert.equal(result.rawLog,"");
+  assert.ok(updates.length>5);
+  assert.ok(!JSON.stringify(updates).includes("Thinking"));
+  assert.ok(updates.some(u=>JSON.stringify(u).includes('"done":1,"total":2')));
+  const silent = await runAcpSession({...opts, args:["-e",'setInterval(()=>console.log("{}"),50)'],idleMs:300});
+  assert.equal(silent.exitCode,124);
+});
+
+test("A stalled chat with valid changes saves a checked draft even in Instant Live", async t => {
+  const { LocalDirectRuntimeBackend } = await import("../src/server/runtime/launcher.js");
+  const root = mkdtempSync(join(tmpdir(), "aloha-stall-"));
+  const platform = await createAlohaPlatform({
+    dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0
+  });
+  try {
+    const bin = join(root, "tools", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "agy"), "#!" + process.execPath + "\n" + agent, { mode: 0o755 });
+    const cfg = platform.eventsDb.getSiteConfig()!;
+    cfg.agentConfig.adapter = "antigravity";
+    cfg.publishMode = "turbo";
+    const live = cfg.publishedCommitSha;
+    platform.eventsDb.saveSiteConfig(cfg);
+    let called = false;
+    t.mock.method(LocalDirectRuntimeBackend.prototype,"runAcpTask",async (spec:import("../src/server/runtime/launcher.js").RuntimeAcpSpec)=>{
+      assert.equal(spec.idleMs,600000);
+      assert.deepEqual(spec.referenceImages,["design"]);
+      spec.onActivity!({kind:"tool"});
+      assert.equal(platform.orchestrator.getProgress("chat:abc")?.stage,"Working with files");
+      if (!called) writeFileSync(join(spec.cwd,"app.lua"),"\n-- a completed edit\n",{flag:"a"});
+      called = true;
+      return {exitCode:124,assistantText:"",rawLog:""};
+    });
+    const input = {prompt:"Update",trigger:"user-prompt" as const,
+      attachments:[{kind:"image" as const,name:"ref.jpg",images:["design"]}]};
+    const result = await platform.orchestrator.enqueueRun({...input,requestId:"chat:abc"});
+    assert.ok(result.ok,result.errorMessage);
+    assert.match(result.summary,/unfinished/);
+    assert.equal(result.checkpoint?.isPublished,false);
+    assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha,live);
+    assert.equal(platform.orchestrator.getProgress("chat:abc"),undefined);
+  } finally {
+    await platform.stop();
+    rmSync(root,{recursive:true,force:true});
+  }
+});
+
+test("The isolated launcher forwards plan counts and final answer over the same socket",async()=>{
+  const { LauncherDaemon } = await import("../src/server/launcher-daemon.js");
+  const { SocketLauncherBackend } = await import("../src/server/runtime/launcher.js");
+  const root = mkdtempSync(join(tmpdir(),"acp-"));
+  const socketPath = join(root,"l.sock");
+  const daemon = new LauncherDaemon({socketPath,appUid:2000,appGid:2000,agentUid:2001,agentGid:2001,
+    agentHome:root, cloudronGid:1000,useSetpriv:false,allowedAppRoot:root,toolsRoot:root});
+  try {
+    mkdirSync(join(root,"bin"));
+    const command = join(root,"bin","agy");
+    writeFileSync(command, "#!" + process.execPath + "\n" + agent.replace('update("usage_update", { used: 12 });',
+      'update("plan",{entries:[{status:"completed"}]});'), {mode:0o755});
+    await daemon.listen();
+    const socket = new SocketLauncherBackend(socketPath);
+    let done = 0;
+    const result = await socket.runAcpTask({command,args:[],cwd:root,env:{},prompt:"Update",
+      idleMs:3000,onActivity:e=>{done=e.steps?.done || done;}});
+    assert.equal(result.exitCode,0);
+    assert.equal(result.assistantText,"No issues.");
+    assert.equal(done,1);
+  } finally {
+    await daemon.close();
+    rmSync(root,{recursive:true,force:true});
+  }
+});

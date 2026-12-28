@@ -467,7 +467,7 @@ export class LauncherDaemon {
     });
   }
 
-  private async handleMessage(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async handleMessage(msg: Record<string, unknown>, notify?: (event: unknown)=>void): Promise<Record<string, unknown>> {
     const op = msg.op;
     if (op === "terminal_busy") return { ok: true, busy: terminalJobsRunning(this.terminals) };
     if (op === "ping") {
@@ -523,6 +523,9 @@ export class LauncherDaemon {
         env: sanitizedEnv,
         prompt: spec.prompt,
         images: spec.images,
+        referenceImages: spec.referenceImages,
+        idleMs: spec.idleMs,
+        onActivity: notify,
         timeoutMs: spec.timeoutMs
       });
       return { ok: true, ...res };
@@ -562,7 +565,14 @@ export class LauncherDaemon {
           this.attachTerminalSession(socket, parsed.spec as RuntimeTerminalSpec);
           return;
         }
-        void this.handleMessage(parsed)
+        socket.off("data", onInitialData);
+        socket.on("error", () => socket.destroy());
+        let lastUpdate = 0;
+        void this.handleMessage(parsed, activity => {
+          if (socket.destroyed || (Date.now()-lastUpdate < 500 && (activity as {kind:string}).kind !== "plan")) return;
+          lastUpdate = Date.now();
+          socket.write(JSON.stringify({activity}) + "\n");
+        })
           .then((res) => socket.end(JSON.stringify(res) + "\n"))
           .catch((err) => {
             socket.end(

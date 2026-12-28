@@ -413,6 +413,16 @@ export class EventsDb {
       .run(status, costUsd, new Date().toISOString(), runId);
   }
 
+  typicalSeconds(adapter:string, provider:string, model:string): number | undefined {
+    const rows = this.db.prepare(
+      "SELECT started_at, finished_at FROM agent_runs WHERE trigger = 'user-prompt' AND status = 'completed' AND adapter = ? AND provider = ? AND model = ? ORDER BY started_at DESC LIMIT 10"
+    ).all(adapter, provider, model) as {started_at:string;finished_at:string}[];
+    const seconds = rows.map(r => (Date.parse(r.finished_at)-Date.parse(r.started_at))/1000)
+      .filter(s => s>0).sort((a,b)=>a-b);
+    const mid = Math.floor(seconds.length/2);
+    if (seconds.length >= 3) return Math.max(1, Math.round((seconds[mid]+seconds[seconds.length-1-mid])/2));
+  }
+
   listRecentAgentRuns(limit = 20): AgentRunRecord[] {
     const rows = this.db
       .prepare(

@@ -698,6 +698,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     const dataInspector = new DataInspector(appDbPath);
 
     const orchestrator = new AgentOrchestrator({
+      attachmentRoot: join(runDir, "guidance"),
       quality,
       eventsDb,
       vault,
@@ -830,6 +831,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     // A workspace lock can mask a file event, and recursive watch is optional.
     function queueWorkspaceChange(external: boolean) {
       if (stopped) return;
+      if (!external) orchestrator.noteWrite();
       const revision = ++editRevision;
       // Preview refresh and release checks have different costs. A managed
       // run checkpoints itself at turn end. A terminal has no turn protocol.

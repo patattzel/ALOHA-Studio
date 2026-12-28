@@ -26,6 +26,23 @@ If the connection drops, use **Check status**. Studio looks up the same task. Re
 
 ### Optional terminal
 
+### Attach design references
+
+Click the paperclip, drop files on the message box or paste a screenshot. Try a PNG of a timetable and a text file with the club colours. Ask “Use the spacing in the screenshot and the colours from the brief. Keep the shift times unchanged.” Select **×** to remove a file. Studio prepares references in the browser and sends them with your message. Reloading clears unsent attachments.
+
+- Select up to five files totalling 8 MiB. The prepared message allows 20,000 characters of UTF-8 text and about 1 MiB of binary data.
+- Studio sends up to six still images as JPEG previews, up to 1,200 pixels on the long edge. Use a vision-capable agent.
+- For unlocked PDFs, Studio includes pictures of the first three pages and selectable text from the first twelve. Export specific pages to share a longer document.
+- Text includes Markdown, CSV, JSON and code. Other binary formats require a command-line adapter with file access. Studio provides temporary paths for those agents. For agy, ACP and direct API models, export binary documents to PDF or text first. Use **Import site** to migrate a ZIP.
+
+Filenames appear in the shared conversation. The agent receives the prepared content for this request, and it may quote or incorporate that content into the site. Attach the reference again if a later request needs the original. Never send secrets.
+
+### Follow the work
+
+Chat shows the current phase and elapsed time. A plan counter appears when the agent reports steps. After three completed requests with the same adapter, provider and model label, Studio shows the median duration of up to ten recent runs. This is a guide. Larger changes can take longer.
+
+The preview may change before the agent finishes. Wait for a saved version and check the result. Agy and other ACP chat agents can continue while reporting activity. If an agent stops reporting for ten minutes, Studio checks any changes made from a clean workspace and saves a passing result as an unfinished draft, even in Instant Live. Review it before publishing. Failed checks block saving. Background reviews and other CLI adapters have separate limits.
+
 Administrators can expand **Terminal** above Chat. On a phone tap **Chat** to return to your messages. Collapsing the terminal keeps the session open. For a separate copy, choose [**Isolate**](isolated-agents.md), sign in there and review the diff before selecting **Apply to draft**. If you prefer to experiment without an account, open [Offline Linux](offline.md) and inspect the app files in `/work`. Offline changes disappear on exit.
 
 ## 3. Check the draft

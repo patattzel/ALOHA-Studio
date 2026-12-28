@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.1] - 2026-12-28
+
+- Attach design references in Chat. Pick files, drop them into the composer or paste a screenshot. Review and remove files before sending.
+- See elapsed time, agent activity, reported plan steps, typical past duration and pending checks in Chat. Preview distinguishes an active edit from a saved version.
+- Keep active agy and ACP chat sessions running past two minutes. After ten minutes of silence, valid changes from a clean workspace can be saved as an unfinished draft, including in Instant Live.
+
 ## [0.16.0] - 2026-12-28
 
 - Start in Chat. Describe a change, attach an element from the preview and refine the result in follow-up messages. Open Terminal when you need a command line.

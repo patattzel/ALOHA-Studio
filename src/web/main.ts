@@ -1,3 +1,4 @@
+import { chatFiles } from "./chat-files.js";
 import { migrateSite } from "./migration.js";
 import { chooseGuest, showGuestReview } from "./guest.js";
 import { guestAgent, guestAgents, type GuestAgent } from "../shared/guest-agents.js";
@@ -718,6 +719,7 @@ function handleWsEvent(event: StudioWsEvent): void {
     case "health": {
       const prevState = b.health.state;
       b.health = event.health;
+      renderPreviewChrome();
       renderTopbar();
       if (state.healDrawerOpen) renderSideDrawer();
       if (
@@ -786,6 +788,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       b.checkpoints = exists
         ? b.checkpoints.map((c) => (c.sha === event.checkpoint.sha ? event.checkpoint : c))
         : [event.checkpoint, ...b.checkpoints];
+      renderPreviewChrome();
       if (b.checkpoints.length > 1) {
         document.getElementById("btn-setup")?.remove();
         if (!b.messages.length) renderChatFeed();
@@ -819,12 +822,14 @@ function handleWsEvent(event: StudioWsEvent): void {
       void checks.refresh();
       state.activeRunId = event.runId || "active";
       state.chatPending = true;
+      renderPreviewChrome();
       paintChatStatus();
       break;
     case "run_end":
       void checks.refresh();
       state.activeRunId = null;
       state.chatPending = false;
+      renderPreviewChrome();
       paintChatStatus();
       if (state.mobilePane === "chat" && phoneLayout.matches) {
         state.mobilePreviewUnread = true;
@@ -1974,6 +1979,13 @@ function openMigration() {
 let terminalOpen = false;
 let draftText = "";
 let trackingChat = false;
+type JobProgress = {stage:string; quiet?:number; written?:boolean; typical?:number; steps?:{done:number;total:number}};
+let jobStage:JobProgress | undefined;
+let started = 0;
+function duration(seconds:number) {
+  const n = Math.max(0,Math.round(seconds));
+  return n < 60 ? n+"s" : Math.floor(n/60)+"m "+String(n%60).padStart(2,"0")+"s";
+}
 let chatError = "";
 let connectFromChat = false;
 
@@ -2034,10 +2046,16 @@ function chatPanel(): string {
       <div id="chat-error" role="alert"></div>
       <div class="compose-frame">
         <div id="composer-chip-slot"></div>
+        <input id="chat-picker" hidden type="file" multiple>
+        <div id="chat-files"></div>
+        <div id="chat-file-info" role="status"></div>
         <form id="chat-form">
           <textarea id="chat-input" rows="2" maxlength="12000" aria-label="Message to ALOHA"
             placeholder="Describe what you’d like to change…">${escapeHtml(draftText)}</textarea>
           <div class="compose-actions">
+            <button id="chat-attach" type="button" aria-label="Attach files" title="Attach images, PDFs and other files">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m20 11-8.6 8.6a6 6 0 0 1-8.5-8.5L12 2a4 4 0 0 1 5.7 5.7l-9.1 9.1a2 2 0 1 1-2.8-2.8L14 5.8"/></svg>
+            </button>
             ${isStudioAdmin() ? `<button id="btn-wb-migrate" type="button" class="chat-link" title="Clone from URL or import a ZIP">${icon("upload",14)} Import site</button>` : ""}
             ${setup ? `<button id="btn-setup" type="button" class="chat-link">Setup</button>` : ""}
             <button id="chat-send-btn" class="btn btn-primary" type="submit" aria-label="Send message" title="Send message">${icon("send",17)}</button>
@@ -2056,10 +2074,26 @@ function paintChatStatus() {
   const active = trackingChat || state.chatPending;
   const unknown = !!chatRequest() && !trackingChat;
   const previewRequired = state.bootstrap.user.role === "editor" && c.publishMode !== "safe" && !c.liveHeld;
-  send.disabled = active || unknown || previewRequired || !draftText.trim();
+  send.disabled = chatFiles.preparing || active || unknown || previewRequired || !draftText.trim();
   const progress = document.getElementById("chat-progress")!;
   const error = document.getElementById("chat-error")!;
-  progress.textContent = active ? "Working on your request…" : "";
+  progress.replaceChildren();
+  if (active) {
+    const p = jobStage;
+    const headline = document.createElement("strong");
+    headline.textContent = p?.stage || "Working on your request";
+    const clock = document.createElement("time");
+    if (started) clock.textContent = duration((Date.now()-started)/1000);
+    clock.setAttribute("aria-hidden","true");
+    const line = document.createElement("small");
+    line.textContent = [
+      p?.steps && (p.steps.done+" of "+p.steps.total+" steps done"),
+      p?.written && "Preview updated · not saved yet",
+      p?.quiet && p.quiet >= 45 && ("Last activity "+duration(p.quiet)+" ago"),
+      p?.typical && ("Recent runs typically took "+duration(p.typical))
+    ].filter(Boolean).join(" · ");
+    progress.append(headline,clock,line);
+  }
   error.textContent = chatError;
   if (unknown) {
     const check = document.createElement("button");
@@ -2100,6 +2134,7 @@ function suggestTask(text: string) {
 }
 
 function bindChat() {
+  chatFiles.bind(paintChatStatus);
   document.getElementById("toggle-terminal")?.addEventListener("click", () => setTerminal(!terminalOpen));
   document.getElementById("btn-setup")?.addEventListener("click", () => {
     state.obIdea = "";
@@ -2506,7 +2541,7 @@ function renderChatFeed(): void {
                 <button type="button" class="btn btn-sm" data-inspect-sha="${escapeHtml(msg.commitSha)}">
                   ${icon("code", 12)}
                   <span class="sha-badge">${escapeHtml(msg.commitSha.slice(0, 7))}</span>
-                  <span>Inspect change</span>
+                  <span>Saved · Inspect change</span>
                 </button>
               </div>`
             : ""
@@ -2554,7 +2589,7 @@ function renderComposerSelectionChip(): void {
 
 // Keep a draft until the POST or the status endpoint confirms acceptance.
 // A status retry must never erase text written while a previous request was running.
-let submittedChat: { id: string; text: string; element: SelectedElementContext | null } | null = null;
+let submittedChat: { files: ReturnType<typeof chatFiles.snapshot>; id: string; text: string; element: SelectedElementContext | null } | null = null;
 function acceptChat(id: string) {
   if (submittedChat?.id !== id) return;
   if (draftText === submittedChat.text) {
@@ -2563,6 +2598,7 @@ function acceptChat(id: string) {
     if (field) field.value = "";
   }
   if (state.selectedElement === submittedChat.element) state.selectedElement = null;
+  chatFiles.accepted(submittedChat.files);
   submittedChat = null;
   renderComposerSelectionChip();
 }
@@ -2574,13 +2610,20 @@ async function followChat() {
   chatError = "";
   paintChatStatus();
   try {
-    for (let i = 0; i < 120; i++) {
-      if (i) await new Promise(resolve => window.setTimeout(resolve, 2500));
-      const job = await requestJson<{status:string; error?:string}>("/api/chat/" + encodeURIComponent(id), {
+    for (let first=true; ; first=false) {
+      if (!first) await new Promise(resolve => window.setTimeout(resolve, 2500));
+      const job = await requestJson<{status:string; error?:string; startedAt?:string; progress?:JobProgress}>("/api/chat/" + encodeURIComponent(id), {
         cache:"no-store", signal:AbortSignal.timeout(10000)
       });
       acceptChat(id);
-      if (["running","queued","awaiting_approval"].includes(job.status)) continue;
+      if (["running","queued","awaiting_approval"].includes(job.status)) {
+        started = Date.parse(job.startedAt || "") || started || Date.now();
+        jobStage = job.progress || {stage:job.status==="queued" ? "Waiting for workspace" :
+          job.status==="awaiting_approval" ? "Waiting for approval" : "Agent working"};
+        paintChatStatus();
+        if (first) renderPreviewChrome();
+        continue;
+      }
       if (!["completed","failed","interrupted"].includes(job.status)) break;
       const updated = await studioApi.bootstrap();
       const b = state.bootstrap!;
@@ -2604,6 +2647,9 @@ async function followChat() {
   } finally {
     trackingChat = false;
     state.chatPending = false;
+    jobStage = undefined;
+    started = 0;
+    renderPreviewChrome();
     if (chatRequest()) chatError = "Could not confirm completion. Check the original task before sending again.";
     renderChatFeed();
     paintChatStatus();
@@ -2613,7 +2659,7 @@ async function followChat() {
 async function submitChatForm(): Promise<void> {
   const b = state.bootstrap;
   const text = draftText.trim();
-  if (!b || !canEdit() || !text || trackingChat || state.chatPending || chatRequest()) return;
+  if (!b || !canEdit() || !text || chatFiles.preparing || trackingChat || state.chatPending || chatRequest()) return;
   if (needsConnection()) {
     startConnection();
     addToast("Connect an AI account first. Your message is still in Chat.", "info");
@@ -2623,7 +2669,10 @@ async function submitChatForm(): Promise<void> {
   const selectedElement = state.selectedElement;
   const thread = chatThreadKey();
   const contextIds = recentChatIds();
-  submittedChat = { id, text: draftText, element: selectedElement };
+  const attachments = chatFiles.snapshot();
+  submittedChat = { files:attachments, id, text: draftText, element: selectedElement };
+  started = Date.now();
+  jobStage = {stage:attachments.length ? "Sending files" : "Sending request"};
   sessionStorage.setItem(chatStorageKey(), id);
   trackingChat = true;
   chatError = "";
@@ -2632,8 +2681,8 @@ async function submitChatForm(): Promise<void> {
   field.readOnly = true;
   try {
     const result = await requestJson<{userMessage?:ChatMessageRecord}>("/api/chat", {
-      method:"POST", headers:{ Prefer:"respond-async" }, signal:AbortSignal.timeout(15000),
-      body:JSON.stringify({ message:text, selectedElement, requestId:id, contextIds })
+      method:"POST", headers:{ Prefer:"respond-async" }, signal:AbortSignal.timeout(attachments.length ? 60000 : 15000),
+      body:JSON.stringify({ message:text, attachments, selectedElement, requestId:id, contextIds })
     });
     if (result.userMessage) {
       b.messages = upsertById(b.messages, result.userMessage);
@@ -2643,6 +2692,9 @@ async function submitChatForm(): Promise<void> {
   } catch (err) {
     if (err instanceof ApiError && err.status < 500) {
       chatError = err.message;
+      submittedChat = null;
+      jobStage = undefined;
+      started = 0;
       sessionStorage.removeItem(chatStorageKey());
       return;
     }
@@ -2755,12 +2807,14 @@ function renderPreviewChrome(): void {
 
   const isTurbo = b.config.publishMode === "turbo";
   const pending = b.health.pendingPublishCount ?? 0;
-  const statusPill = b.config.liveHeld
+  const statusPill = trackingChat || state.chatPending
+    ? '<span class="pill pill-accent">Preview · in progress</span>'
+    : chatRequest() ? '<span class="pill pill-warning">Check task status</span>'
+    : b.config.liveHeld
     ? `<span class="pill pill-accent">Preview · live held</span>`
-    : isTurbo
-    ? `<span class="pill pill-accent">Instant Live</span>`
     : pending > 0
       ? `<span class="pill pill-warning">Preview · ${escapeHtml(pending)} unpublished</span>`
+      : isTurbo ? `<span class="pill pill-accent">Instant Live</span>`
       : `<span class="pill pill-success">In sync with live</span>`;
 
   let displayUrl = state.previewRoute || "/";

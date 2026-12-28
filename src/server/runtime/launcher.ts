@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runAcpSession, type AcpRunResult } from "../agents/acp-adapter.js";
+import { runAcpSession, type AcpActivity, type AcpRunResult } from "../agents/acp-adapter.js";
 
 const PTY_BRIDGE_PATH = resolve(fileURLToPath(new URL("../../../scripts/pty-bridge.py", import.meta.url)));
 const PYTHON3_BIN = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
@@ -33,6 +33,9 @@ export interface RuntimeAcpSpec {
   env: Record<string, string>;
   prompt: string;
   images?: string[];
+  referenceImages?: string[];
+  idleMs?: number;
+  onActivity?: (event:AcpActivity) => void;
   timeoutMs?: number;
 }
 
@@ -103,7 +106,7 @@ export class SocketLauncherBackend implements RuntimeBackend {
 
   constructor(private readonly socketPath: string) {}
 
-  private request(payload: Record<string, unknown>, timeoutMs = 180_000): Promise<LauncherRpcResponse> {
+  private request(payload: Record<string, unknown>, timeoutMs = 180_000, onActivity?: (event:AcpActivity)=>void): Promise<LauncherRpcResponse> {
     return new Promise((resolve, reject) => {
       const sock = net.createConnection({ path: this.socketPath });
       let buffer = "";
@@ -117,21 +120,31 @@ export class SocketLauncherBackend implements RuntimeBackend {
       });
       sock.on("data", (chunk) => {
         buffer += chunk.toString("utf8");
-        const nl = buffer.indexOf("\n");
-        if (nl !== -1) {
-          clearTimeout(timer);
+        for (;;) {
+          const nl = buffer.indexOf("\n");
+          if (nl === -1) break;
           const line = buffer.slice(0, nl);
-          sock.end();
+          buffer = buffer.slice(nl+1);
           try {
-            const parsed = JSON.parse(line) as LauncherRpcResponse;
+            const parsed = JSON.parse(line) as LauncherRpcResponse & {activity?:AcpActivity};
+            if (parsed.activity && onActivity) {
+              timer.refresh();
+              onActivity(parsed.activity);
+              continue;
+            }
+            clearTimeout(timer);
+            sock.end();
             if (!parsed.ok) {
               reject(new Error(parsed.error || "Launcher RPC error"));
             } else {
               resolve(parsed);
             }
           } catch (err) {
+            clearTimeout(timer);
+            sock.destroy();
             reject(err);
           }
+          return;
         }
       });
       sock.on("error", (err) => {
@@ -188,7 +201,7 @@ export class SocketLauncherBackend implements RuntimeBackend {
   }
 
   async runAcpTask(spec: RuntimeAcpSpec): Promise<AcpRunResult> {
-    const res = await this.request({ op: "run_acp", spec }, (spec.timeoutMs ?? 120_000) + 10_000);
+    const res = await this.request({ op: "run_acp", spec }, (spec.idleMs ?? spec.timeoutMs ?? 120_000) + 10_000, spec.idleMs ? spec.onActivity ?? (()=>{}) : undefined);
     return {
       exitCode: res.exitCode ?? 1,
       assistantText: res.assistantText ?? "",
@@ -450,6 +463,9 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       env: { HOME: this.agentHome, ...spec.env },
       prompt: spec.prompt,
       images: spec.images,
+      referenceImages: spec.referenceImages,
+      idleMs: spec.idleMs,
+      onActivity: spec.onActivity,
       timeoutMs: spec.timeoutMs
     });
   }

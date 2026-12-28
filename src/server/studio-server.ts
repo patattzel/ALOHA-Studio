@@ -1,3 +1,4 @@
+import { parseFiles } from "./agents/chat-files.js";
 import { inspectArchive, inspectSite } from "./agents/site-source.js";
 import { interviewQuestion } from "./agents/interview.js";
 import { mountMcp } from "./mcp.js";
@@ -834,7 +835,9 @@ export class StudioServer {
         res.status(404).json({ error: "Unknown build request." });
         return;
       }
-      res.json({ status: job.status, error: job.errorMessage });
+      res.json({ status: job.status, error: job.errorMessage, ...(!migration && job.status === "running" && {
+        startedAt:job.startedAt, progress:this.options.orchestrator.getProgress?.(job.requestId ?? "")
+      }) });
     });
 
     this.app.post(["/api/chat", "/api/migration/build"], async (req, res) => {
@@ -876,6 +879,20 @@ export class StudioServer {
           res.status(400).json({ error: "Reserved request ID." });
           return;
         }
+        let attachments: ReturnType<typeof parseFiles> = [];
+        try {
+          if (!migration && body.attachments !== undefined) {
+            const ai = this.options.getSiteConfig().agentConfig;
+            attachments = parseFiles(body.attachments, ai.accountAdapter || ai.adapter);
+          }
+        } catch (err) {
+          res.status(400).json({error:(err as Error).message});
+          return;
+        }
+        if (attachments.length && this.options.orchestrator.isBusy()) {
+          res.status(409).json({error:"Wait for the current task to finish before sending files."});
+          return;
+        }
         // Only include recent turns explicitly referenced by this conversation.
         const ids = !migration && Array.isArray(body.contextIds) ? body.contextIds.slice(-4) : [];
         const context = ids.length ? this.options.eventsDb.listChatMessages(4)
@@ -884,7 +901,7 @@ export class StudioServer {
 
         const userMessage = this.options.eventsDb.addChatMessage({
           role: "user",
-          content: messageText,
+          content: messageText + (attachments.length ? "\n\n📎 " + attachments.map(f=>f.name).join(" · ") : ""),
           selectedElement
         });
         this.broadcast({ type: "chat", message: userMessage });
@@ -892,6 +909,7 @@ export class StudioServer {
         const pending = this.options.orchestrator.enqueueRun({
           draftOnly,
           prompt: messageText,
+          attachments,
           conversation: context,
           trigger: "user-prompt",
           requestId: jobId,
