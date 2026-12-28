@@ -77,14 +77,22 @@ full_task() {
   echo "Using regular $agent in /work. Reason: $1."
   if $explain; then exit 0; fi
   cd /work
-  # Keep each interactive client's normal permission prompts in the full workspace.
+  # A full run is still a one-shot request. Do not let the CLI consume
+  # terminal input or switch into a TUI after a focused edit escalates.
+  local -a run=(timeout -k 10s 600s "$cli")
+  export NO_COLOR=1
+  local status=0
   case "$agent" in
-    agy) "$cli" --no-server -p "$task" ;;
-    gemini) "$cli" --prompt-interactive="$task" ;;
-    opencode) "$cli" --prompt="$task" ;;
-    claude|codex) "$cli" -- "$task" ;;
-  esac
-  exit $?
+    agy) "${run[@]}" --no-server --mode accept-edits --disable-slash-commands -p "$task" ;;
+    codex) "${run[@]}" exec --ephemeral --skip-git-repo-check --sandbox workspace-write -- "$task" ;;
+    claude) "${run[@]}" --print --no-session-persistence --permission-mode acceptEdits --permission-prompts none --output-format text -- "$task" ;;
+    gemini) "${run[@]}" --approval-mode auto_edit --output-format text --prompt="$task" ;;
+    opencode) "${run[@]}" run --pure --format default -- "$task" ;;
+  esac </dev/null || status=$?
+  if (( status != 0 )); then
+    echo "$helper: $agent stopped (exit $status). Check sign-in and review any partial changes before retrying. Open $agent for interactive approvals." >&2
+  fi
+  exit "$status"
 }
 contexts=()
 auto=false

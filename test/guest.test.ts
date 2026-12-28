@@ -301,9 +301,9 @@ test("agy-auto leaves scope to the agent, escalates only on an explicit signal a
   writeFileSync(join(dir,"card.css"),".card{}\n");
   writeFileSync(join(bin,"agy"),`#!/bin/bash
 set -eu
-if [[ $2 == -p ]]; then
-  [[ $PWD == /work && $# == 3 ]] || exit 7
-  echo "full $3" >>/tmp/model
+if [[ $PWD == /work ]]; then
+  [[ ! -t 0 && $# == 6 && "$1 $2 $3 $4 $5" == '--no-server --mode accept-edits --disable-slash-commands -p' ]]
+  echo "full $6" >>/tmp/model
   exit
 fi
 [[ $2 == --effort && $8 == *"Decide whether"* && $8 == *".card"* ]]
@@ -357,7 +357,11 @@ test("agy-auto isolates a CSS rule family from a distant shared touch rule, pres
   writeFileSync(join(css,"size.css"),before+".huge { color: red; }\n.other, .huge { /*"+"x".repeat(8200)+"*/ }\n");
   writeFileSync(join(bin,"agy"),`#!/bin/bash
 set -eu
-if [[ $2 == -p ]]; then echo "full $3" >>/tmp/model; exit; fi
+if [[ $PWD == /work ]]; then
+  [[ ! -t 0 && $# == 6 && "$1 $2 $3 $4 $5" == '--no-server --mode accept-edits --disable-slash-commands -p' ]]
+  echo "full $6" >>/tmp/model
+  exit
+fi
 [[ $2 == --effort && $8 == *'Read-only'* && $8 == *'${shared}'* ]]
 [[ $8 != *".unrelated"* && $8 != *toggle-icon* && $8 != *'pad'* ]]
 [[ \${8##*Selected lines:} == $'\\n${original.trimEnd()}' ]]
@@ -413,10 +417,13 @@ agent=${agent}
 if [[ $agent == gemini ]]; then [[ $1 == */bundle/gemini.js ]]; shift; fi
 if [[ $PWD == /work ]]; then
   case "$agent" in
-    gemini) [[ $1 == --prompt-interactive=* ]]; task=\${1#*=} ;;
-    opencode) [[ $1 == --prompt=* ]]; task=\${1#*=} ;;
-    *) [[ $1 == -- && $# == 2 ]]; task=$2 ;;
+    gemini) [[ $# == 5 && "$1 $2 $3 $4" == '--approval-mode auto_edit --output-format text' && $5 == --prompt=* ]]; task=\${5#*=} ;;
+    opencode) [[ $# == 6 && "$1 $2 $3 $4 $5" == 'run --pure --format default --' ]]; task=$6 ;;
+    codex) [[ $# == 7 && "$1 $2 $3 $4 $5 $6" == 'exec --ephemeral --skip-git-repo-check --sandbox workspace-write --' ]]; task=$7 ;;
+    claude) [[ $# == 10 && "$1 $2 $3 $4 $5 $6 $7 $8 $9" == '--print --no-session-persistence --permission-mode acceptEdits --permission-prompts none --output-format text --' ]]; task=\${10} ;;
   esac
+  [[ ! -t 0 ]]
+  if [[ $task == BLOCKED ]]; then exit 19; fi
   echo "full $task" >>/tmp/calls
   exit
 fi
@@ -458,6 +465,7 @@ esac
       agent+"-auto 'Inspect all routes'",
       "grep -qx 'full ESCALATE card.css' /tmp/calls",
       "grep -qx 'full Inspect all routes' /tmp/calls",
+      agent+"-auto BLOCKED && exit 3 || test $? = 19",
       "test $(wc -l </tmp/calls) = 6",
       "echo GUEST'PASS'"
     ];
@@ -465,6 +473,7 @@ esac
     for(let i=0;i<200&&!output.includes("GUESTPASS");i++)await new Promise(r=>setTimeout(r,100));
     assert.ok(output.includes("GUESTPASS"),output.slice(-900));
     assert.ok(output.includes("Run "+agent+"-auto"));
+    assert.ok(output.includes("exit 19"));
     assert.match(output,/agent requested more context/);
     const review=await prepareReview(term.baseline!,await term.review!());
     assert.deepEqual(review.files.map(f=>[f.path,f.content]),[["card.css",".card{color:red}\n"]]);

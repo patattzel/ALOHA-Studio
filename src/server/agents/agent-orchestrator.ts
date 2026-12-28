@@ -182,7 +182,9 @@ export class AgentOrchestrator {
       ].join("\n");
     }
     const parts = [input.prompt, workflow];
-    if (cli) parts.push(previewTools, agentTools, "If shell tools are unavailable, rely on Studio checks.");
+    if (cli) parts.push(previewTools, agentTools,
+      "This is a non-interactive task. Make the requested draft edits directly. If a tool requires approval or is denied, do not retry it or seek broader permissions. Rely on Studio checks and report any blocked work."
+    );
     if (input.trigger === "user-prompt" && !input.subjectHint) {
       if (!cli) parts.push("Only for substantive new decisions, update project-notes.json with short plain facts under DESIGN, ARCHITECTURE, DECISIONS, TESTS or ROADMAP. No personal data or credentials.");
       parts.push("Add new journeys only for changed behavior. Example ui-checks.json entry: " +

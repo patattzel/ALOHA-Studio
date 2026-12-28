@@ -213,20 +213,20 @@ export function buildCliInvocation(opts: {
     case "antigravity":
       return {
         command: opts.binaryPath,
-        args: ["-p", opts.prompt, "--output-format", "stream-json"]
+        args: ["--mode", "accept-edits", "--disable-slash-commands", "-p", opts.prompt, "--output-format", "stream-json"]
       };
     case "opencode": {
       const modelArg = opts.model.includes("/") ? opts.model : `${opts.provider}/${opts.model}`;
       return {
         command: opts.binaryPath,
-        args: ["run", "--format", "json", "-m", modelArg, opts.prompt]
+        args: ["run", "--format", "json", "-m", modelArg, "--", opts.prompt]
       };
     }
     case "claude-code":
       return {
         command: opts.binaryPath,
         args: ["-p", "--output-format", "stream-json", "--verbose",
-          ...(opts.account ? ["--permission-mode", "acceptEdits"] : ["--model", opts.model]), "--", opts.prompt]
+          "--permission-mode", "acceptEdits", ...(opts.account ? [] : ["--model", opts.model]), "--", opts.prompt]
       };
     case "codex":
       return {
@@ -237,7 +237,7 @@ export function buildCliInvocation(opts: {
     case "gemini":
       return {
         command: opts.binaryPath,
-        args: ["-p", opts.prompt, "--output-format", "stream-json", "--model", opts.model]
+        args: ["--approval-mode", "auto_edit", "--output-format", "stream-json", "--model", opts.model, "--prompt=" + opts.prompt]
       };
     case "custom": {
       if (!opts.customCommand?.trim()) {

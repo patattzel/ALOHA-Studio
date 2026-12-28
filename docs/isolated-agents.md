@@ -23,7 +23,7 @@ Each guest starts with a fresh home. Existing AI account connections, Studio too
 
 ## Let your agent choose the scope
 
-Studio 0.14.2 installs two helpers in the guest for your selected provider.
+Studio installs two helpers in the guest for your selected provider.
 
 | Guest | Automatic | Explicit range |
 | --- | --- | --- |
@@ -41,13 +41,25 @@ For example, in an Antigravity guest, sign in and run `agy-auto`. At **Task**, d
 agy-auto 'Improve the contrast of .shift-card in static/css/components.css'
 ```
 
-Use a path or selector from your app. If Studio can locate one small file or a bounded CSS excerpt, it asks the agent whether that context is enough. The agent can return replacement text or request a full run. The full run receives your original task in `/work`. Ambiguous tasks go straight to the regular CLI. An escalation may take two model runs and incur additional usage. A malformed reply stops the edit.
+Use a path or selector from your app. If Studio can locate one small file or a bounded CSS excerpt, it asks the agent whether that context is enough. The agent can return replacement text or request a full run. The full run receives your original task in `/work`. Ambiguous tasks go straight to a full run. An escalation may take two model runs and incur additional usage. A malformed reply stops the edit.
 
 From 0.14.1, a request about one class or ID in a large stylesheet can use just its consecutive rules, including states such as `:hover`. For example, if `.toggle` and `.toggle:hover` are at the top and a shared `.lang, .toggle` rule sets touch sizes near the bottom, the focused edit replaces only the first two rules. The shared rule goes into the prompt as read-only context. It counts toward the same combined limit of 120 lines and 8 KiB. Up to eight shared rules can be included. A similarly named selector such as `.toggle-icon` does not count as a match.
 
 Look for **Focused edit** with the file and line range. **Using regular agy** includes the reason. Multiple separate definitions, unsupported selectors or excessive context can cause a direct full run. **Agent requested more context** means the model saw the excerpt and asked for the workspace. If the task involves changing a shared rule, use the regular CLI or let the agent request the full workspace.
 
-The helpers stay with the selected CLI. Its own authentication, provider defaults, tool permissions and workspace trust settings apply. Focused mode limits the prompt assembled by Studio. It is not a separate security boundary within the guest. Full runs can be interactive and require approval. Open the plain CLI for its usual workflow. You still decide whether to bring the edits back to Studio.
+### How automatic runs handle permissions
+
+Sign in once per guest before using the helper. After you submit your task, even a full `-auto` run uses a single non-interactive command with closed input. The helper returns to the prompt when the command finishes. Full runs have a ten-minute limit. You can still open the plain CLI for an interactive conversation.
+
+| Guest | Full automatic run |
+| --- | --- |
+| Antigravity | Print mode with `accept-edits` and slash-command expansion disabled |
+| Claude Code | Print mode with `acceptEdits`. Other requests that need confirmation are denied |
+| Codex | Ephemeral `exec` in the `workspace-write` sandbox |
+| Gemini CLI | Headless prompt with `auto_edit` |
+| OpenCode | `run --pure` with the client's permission policy |
+
+Provider rules still apply. A blocked operation can fail or leave partial work. Review the result before retrying. Studio never answers every permission request with yes. Focused mode limits the prompt and shares the same guest. **Review changes** and **Apply to draft** remain separate steps. Your site's publishing setting still governs release.
 
 ## Quick edits by line range
 

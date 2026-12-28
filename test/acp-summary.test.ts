@@ -92,6 +92,35 @@ test("A finished ACP turn releases Studio even when the server ignores EOF", asy
   assert.equal(hung.exitCode,124);
 });
 
+test("ACP answers repeated draft edits once per request without granting persistent access", async () => {
+  const script = agent.replace('if (method === "session/prompt") {', `
+    if (method === "session/prompt") {
+      global.promptId = id;
+      for (const [n,path] of ["app.lua", "views/index.etlua", "../outside", "data/site.db"].entries()) {
+        send({id:"edit-"+n, method:"session/request_permission", params:{
+          toolCall:{title:"Edit file",kind:"edit",locations:[{path}]},
+          options:[{kind:"allow_always",optionId:"always"},{kind:"allow_once",optionId:"once"}]
+        }});
+      }
+      return;
+    }
+    if (String(id).startsWith("edit-")) {
+      const answer = JSON.parse(line).result.outcome;
+      if (id === "edit-0" || id === "edit-1") {
+        if (answer.outcome !== "selected" || answer.optionId !== "once") process.exit(2);
+      } else if (answer.outcome !== "cancelled") process.exit(3);
+      if (id === "edit-3") {
+        update("agent_message_chunk", {content:{type:"text",text:"Finished"}});
+        send({id:global.promptId,result:{stopReason:"end_turn"}});
+      }
+      return;
+  `);
+  const result = await runAcpSession({command:process.execPath,args:["-e",script],
+    cwd:process.cwd(),env:{},prompt:"Edit draft",timeoutMs:4000});
+  assert.equal(result.exitCode,0);
+  assert.equal(result.assistantText,"Finished");
+});
+
 test("A denied string-ID permission request does not stall the ACP turn", async () => {
   const script = agent.replace('if (method === "session/prompt") {', `
     if (method === "session/prompt") {
