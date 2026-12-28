@@ -194,3 +194,19 @@ test("Debian session keeps a separate home, limits egress and returns only regul
   term.close();
   await done.promise;
 });
+
+import { approvedDestination } from "../scripts/guest-network.mjs";
+
+test("agent egress binds provider name, synthetic address and TLS port before public DNS lookup", async () => {
+  const name = "oauth2.googleapis.com", host = "198.18.0.1";
+  const targets = new Map([[name,host]]);
+  const tls = {transport:"tcp",protocol:"tls",name,host,port:443};
+  let calls = 0;
+  const upstream = {lookup:async () => { calls++; return ["127.0.0.1","10.0.0.1","169.254.169.254","::1"]; }};
+  for (const change of [{name:"example.org"},{host:"198.18.0.2"},{host:"8.8.8.8"},{transport:"udp"},{port:80},{protocol:"http"}]) {
+    assert.equal(await approvedDestination(targets,{...tls,...change},upstream),false);
+  }
+  assert.equal(calls,0);
+  assert.equal(await approvedDestination(targets,tls,upstream),false);
+  assert.deepEqual(await approvedDestination(targets,tls,{lookup:async()=>["1.1.1.1"]}),{host:"1.1.1.1"});
+});

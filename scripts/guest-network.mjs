@@ -8,12 +8,14 @@ export function agentNetwork(hosts, upstream = directBackend()) {
   return policyBackend({
     connect: (addr, events) => upstream.connect(addr, events),
     lookup: async name => targets.has(name) ? [targets.get(name)] : []
-  }, async info => {
-    if (info.transport !== "tcp" || info.port !== 443 || info.protocol !== "tls" ||
-        !targets.has(info.name) || targets.get(info.name) !== info.host) return false;
-    const records = await upstream.lookup(info.name);
-    const host = records.find(ip => ipaddr.IPv4.isValidFourPartDecimal(ip) &&
-      ipaddr.parse(ip).range() === "unicast");
-    return host ? {host} : false;
-  });
+  }, info => approvedDestination(targets,info,upstream));
+}
+
+export async function approvedDestination(targets,info,upstream) {
+  if (info.transport !== "tcp" || info.port !== 443 || info.protocol !== "tls" ||
+      !targets.has(info.name) || targets.get(info.name) !== info.host) return false;
+  const records = await upstream.lookup(info.name);
+  const host = records.find(ip => ipaddr.IPv4.isValidFourPartDecimal(ip) &&
+    ipaddr.parse(ip).range() === "unicast");
+  return host ? {host} : false;
 }

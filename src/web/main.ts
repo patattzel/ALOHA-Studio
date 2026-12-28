@@ -558,6 +558,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   const data = event.data as Record<string, unknown>;
 
   if (data.type === "aloha:element-selected") {
+    if (!state.pickerEnabled) return;
     const selected = extractSelectedElement(data);
     if (!selected) return;
     state.selectedElement = selected;
@@ -570,6 +571,10 @@ window.addEventListener("message", (event: MessageEvent) => {
     }
     renderPreviewToolbar();
 
+    if (guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox") {
+      addToast("Preview references are available in connected shells only.", "info");
+      return;
+    }
     const refParts = [
       `Element: "${selected.label}"`,
       `selector="${selected.selector}"`,
@@ -579,7 +584,7 @@ window.addEventListener("message", (event: MessageEvent) => {
       refParts.push(`text="${selected.textSnippet.replace(/\s+/g, " ").slice(0, 90)}"`);
     }
     const refText = `[${refParts.join(" ")}] `;
-    sendWorkbenchInput(refText);
+    sendWorkbenchInput(refText.replace(/[\x00-\x1f\x7f-\x9f]/g," "));
     wbXterm?.focus();
     addToast(`Referenced "${selected.label}" in terminal`, "success");
     return;
@@ -1160,6 +1165,7 @@ async function uploadAndInjectImage(file: File): Promise<void> {
       mimeType: file.type || "image/png",
       dataBase64: base64
     });
+    if (guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox") return;
     sendWorkbenchInput(`@${res.relativePath} `);
     wbXterm?.focus();
     addToast(`Uploaded & inserted @${res.relativePath}`, "success");
