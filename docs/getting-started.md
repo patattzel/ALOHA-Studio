@@ -4,6 +4,8 @@
 
 <Film id="tour" title="From an empty workspace to a volunteer planner · 24 s" />
 
+Already have a website? [Migrate a URL or ZIP](migrate.md) and decide what to rebuild with the agent.
+
 ## 1. Create the site
 
 In the welcome dialog, choose a tool. You can select the direct model option and leave the API key blank for this starter. Choose **Volunteer Club Schedule**, name the site **Cedar Street Club** and review who can visit it. Use **Public** only on a private test server or when the site is ready for everyone. **Create & Launch** makes the initial site available to the audience you selected.

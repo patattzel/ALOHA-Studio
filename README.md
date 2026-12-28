@@ -8,7 +8,7 @@ ALOHA Studio is an independent, [MIT-licensed](LICENSE) project for Docker Compo
 
 > **Experimental.** Try Studio with sample data first. Keep a current backup before making major changes to a live app.
 
-[Documentation](https://patattzel.github.io/ALOHA-Studio/) · [Three short video guides](https://patattzel.github.io/ALOHA-Studio/videos.html) · [Your first app](docs/getting-started.md)
+[Documentation](https://patattzel.github.io/ALOHA-Studio/) · [Short video guides](https://patattzel.github.io/ALOHA-Studio/videos.html) · [Your first app](docs/getting-started.md) · [Migrate a site](docs/migrate.md)
 
 ## Install without Cloudron
 
