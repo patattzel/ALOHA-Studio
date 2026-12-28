@@ -167,7 +167,12 @@ test(
       const done = page.waitForResponse((r) => r.url().endsWith("/api/migration/build"), { timeout: 60000 });
       await page.click("#mi-next");
       const response = await done;
-      assert.equal(response.status(), 200, (await response.text()).slice(0, 200));
+      assert.equal(response.status(), 202, (await response.text()).slice(0, 200));
+      const { requestId } = await response.json();
+      const statusUrl = platform.studioUrl + "/api/migration/build/" + requestId;
+      await page.waitForSelector("dialog.migration", { state: "detached", timeout: 60000 });
+      assert.equal((await (await page.request.get(statusUrl)).json()).status, "completed");
+      assert.equal(prompts.length, 6);
       assert.match(prompts.at(-1)!, /Public schedule and map/);
       assert.match(platform.timeMachine.readRepoFile("views/index.etlua"), /Festival schedule/);
       assert.equal(platform.eventsDb.getSiteConfig()!.publishMode, "safe");

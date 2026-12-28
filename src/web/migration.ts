@@ -1,4 +1,5 @@
-import { requestJson, studioApi, type ChatResponse } from "./api.js";
+import { requestJson, studioApi } from "./api.js";
+import { startMigration, migrationStatus } from "./migration-build.js";
 import type { SiteConfig } from "../shared/types.js";
 import { interviewTopics, migrationPrompt, type Exchange, type SourceReport } from "../shared/migration.js";
 
@@ -193,12 +194,24 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       async () => {
         if (!$<HTMLInputElement>("confirm").checked) throw Error("Review and confirm the brief first.");
         if (switchMode) await studioApi.saveSettings({ publishMode: "safe" });
-        const result = await requestJson<ChatResponse>("/api/migration/build", {
-          method: "POST",
-          body: JSON.stringify({ message: brief, requestId: crypto.randomUUID() }),
-        });
-        dialog.close();
-        finished(result.assistantMessage?.content || "Migration ready. Check the draft before publishing.");
+        const requestId = crypto.randomUUID();
+        const result = await startMigration(brief, requestId);
+        const follow = async () => {
+          const job = await migrationStatus(requestId);
+          if (job?.status === "completed") return complete();
+          if (job?.status === "failed" || job?.status === "interrupted") {
+            review(archive);
+            $("error").textContent = job.error || "Build stopped. Check History before trying again.";
+            return;
+          }
+          show("Check migration", "<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p>", "Check status", follow);
+        };
+        function complete() {
+          dialog.close();
+          finished("Migration ready. Check the draft before publishing.");
+        }
+        if (result === "completed") complete();
+        else await follow();
       },
       () => void ask(archive, index),
     );

@@ -27,6 +27,10 @@ Download the [Riverfest example ZIP](/riverfest-example.zip) and choose **Import
 
 ![Riverfest page text and the opt-in AI interview in the source review](/migrate-review.png)
 
+## Follow a long build
+
+Studio tracks the original build while the agent works. If the connection drops, choose **Check status** to look up the same request. This does not start another model run. If you closed the dialog or see an HTTP 524 on an older version, check **History** and the preview before submitting again. The draft may already be ready.
+
 ## Check the result
 
 This is an assisted rebuild. A URL cannot recover server code, databases or password-protected screens. Original media, backend integrations, user accounts and production records need separate work. Supply approved assets and test with fictional data. Compare the draft at phone and desktop sizes, check important links and form submissions, then review the diff in History before publishing.
