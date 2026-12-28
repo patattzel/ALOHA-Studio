@@ -146,8 +146,18 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click(".guest-review .btn-primary");
       await page.getByText(/file\(s\) applied/).first().waitFor();
       assert.equal(readFileSync(target,"utf8"),"p{}\n");
-      await page.click('[data-wb-close="guest-agy"]');
+      // Keeping the guest is the default. A second import can reclaim it immediately.
+      await page.locator("#workbench-xterm").click();
+      await page.keyboard.type("echo 'b{}' >review.css && echo SE'COND'");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("SECOND"));
+      await page.click("#btn-wb-isolate");
+      const closeGuest = page.getByRole("checkbox",{name:/Close guest after applying/});
+      assert.equal(await closeGuest.isChecked(),false);
+      await closeGuest.check();
+      await page.click(".guest-review .btn-primary");
       await page.waitForSelector('[data-wb-session="guest-agy"]', {state:"detached"});
+      assert.equal(readFileSync(target,"utf8"),"b{}\n");
     }
   } finally {
     await browser.close();

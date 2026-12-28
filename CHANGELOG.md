@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.2] - 2026-12-28
+
+- Run `agy-quick` in an isolated Antigravity session for a focused edit. Select a file and line range, then inspect the result in Review changes.
+- Reduce Antigravity guest RAM from 256 to 224 MiB with compressed in-memory swap for bursts. Optionally close any isolated CLI on successful import to free memory for browser checks.
+- Batch guest file reads and remove Base64 overhead from reviews. Validate byte lengths, source limits and malformed responses in regression tests.
+
 ## [0.13.1] - 2026-12-28
 
 - Use only a complete sign-in link for the active CLI in an isolated terminal. Earlier API diagnostics no longer take precedence over the provider login page.

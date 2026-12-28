@@ -2627,7 +2627,10 @@ export class StudioServer {
                       if (!current()) throw Error("Guest closed");
                       return applyReview(this.options.timeMachine.options.appRepoDir,base,proposal,this.options.getSiteConfig());
                     });
-                    sendWs({type:"terminal:applied",sessionId:id,count});
+                    // Release the kernel before browser checks, only after a successful import.
+                    const closed = count > 0 && msg.closeGuest === true;
+                    if (closed) sess.handle.close();
+                    sendWs({type:"terminal:applied",sessionId:id,count,closed});
                   }
                 })().catch(err => {
                   if (current()) sendWs({type:"terminal:review-error",sessionId:id,error:err.message});

@@ -28,26 +28,20 @@ const env = {
 async function review(vm) {
   const script = `set -e
 cd /work
-find . -xdev -maxdepth 13 -name '.*' ! -name . -prune -o -type f -links 1 \\( -iname '*.lua' -o -iname '*.etlua' -o -iname '*.css' -o -iname '*.html' -o -iname '*.js' -o -iname '*.mjs' \\) -exec /bin/bash -ec '
-  for file do
-    printf "%s\\0" "$file"
-    base64 -w0 < "$file"
-    printf "\\n"
-  done
-' bash {} +`;
+find . -xdev -maxdepth 13 -name '.*' ! -name . -prune -o -type f -links 1 \\( -iname '*.lua' -o -iname '*.etlua' -o -iname '*.css' -o -iname '*.html' -o -iname '*.js' -o -iname '*.mjs' \\) -exec /tmp/tools/usr/bin/luajit -E /seed/review.lua {} +`;
   const task = await vm.spawn("/bin/bash", ["-c", script], {user:1000,pty:false,cwd:"/work"});
   await task.stdin.close();
-  let remaining = 6 * 1024 * 1024;
+  let remaining = 5 * 1024 * 1024; // 4 MiB source + bounded headers
   async function read(stream) {
     const chunks = [];
     for await (const chunk of stream) {
       if ((remaining -= chunk.length) < 0) throw Error("Review exceeds 4 MiB");
       chunks.push(chunk);
     }
-    return Buffer.concat(chunks).toString("utf8");
+    return Buffer.concat(chunks);
   }
   const [data, err, end] = await Promise.all([read(task.stdout), read(task.stderr), task.ended]);
-  if (err || end.type !== "exit" || end.code) throw Error("Could not read the guest copy.");
+  if (err.length || end.type !== "exit" || end.code) throw Error("Could not read the guest copy.");
   return data;
 }
 
@@ -55,6 +49,7 @@ const agentSetup = `
 cp /tmp/tools/lib/ld-musl-aarch64.so.1 /lib/
 echo /tmp/tools/usr/lib >/etc/ld-musl-aarch64.path
 chown -R user:user /work
+if test -f /seed/agy-quick; then install -m 755 /seed/agy-quick /usr/local/bin/agy-quick; fi
 if test -x /opt/cli/node; then
   printf '%s\\n' '#!/bin/sh' 'exec /opt/cli/node /opt/cli/package/bundle/gemini.js "$@"' >/usr/local/bin/gemini
   chmod +x /usr/local/bin/gemini
@@ -73,6 +68,7 @@ async function run(job) {
   const vm = await createKernel({
     distro: vendor(agent ? "debian.erofs" : "alpine.erofs"), worker: false,
     ...(agent ? {net:agentNetwork(agent.hosts)} : {}),
+    ...(agent?.name === "agy" ? {zram:64} : {}),
     memoryMiB: agent ? agent.memory : job.kind === "release" ? 128 : 64, memoryFallbackMiB: []
   });
   try {
@@ -87,6 +83,23 @@ async function run(job) {
         seed.writeFile("/src/" + path, bytes);
       }
       seed.writeFile("/runtime.tgz", readFileSync(vendor("kernbox-runtime.tar.gz")));
+      if (agent) {
+        if (agent.name === "agy") seed.writeFile("/agy-quick",readFileSync(new URL("./agy-quick.sh",import.meta.url)));
+        // One LuaJIT reader per find batch. Keep raw bytes until the server
+        // validates lengths, paths and UTF-8, including embedded newlines.
+        seed.writeFile("/review.lua", Buffer.from(`for _, path in ipairs(arg) do
+  local file = assert(io.open(path, "rb"))
+  local length = assert(file:seek("end"))
+  assert(length <= 4194304)
+  assert(file:seek("set"))
+  local bytes, err = file:read(length + 1)
+  assert(not err, err)
+  bytes = bytes or ""
+  assert(file:close())
+  assert(#bytes == length)
+  assert(io.write(path, string.char(0), #bytes, string.char(0), bytes))
+end`));
+      }
       await vm.mount("/seed", seed, { readOnly: true });
       if (agent) await vm.mount("/opt/cli", nodeFs(agent.dir), {readOnly:true});
       const init = await vm.exec("/bin/sh", ["-c", setup + (agent ? agentSetup : "")], { user: 0, timeout: 10000 });

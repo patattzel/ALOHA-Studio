@@ -866,14 +866,15 @@ function handleWsEvent(event: StudioWsEvent): void {
     case "terminal:review":
       if (event.sessionId !== state.wbActiveSessionId) break;
       if (!event.proposal.files.length) addToast("No source changes to apply.", "info");
-      else showGuestReview(event.proposal,event.blocked,() => {
-        wsClient?.send({type:"terminal:apply",sessionId:event.sessionId,id:event.proposal.id});
+      else showGuestReview(event.proposal,event.blocked,closeGuest => {
+        wsClient?.send({type:"terminal:apply",sessionId:event.sessionId,id:event.proposal.id,closeGuest});
       });
       break;
     case "terminal:review-error":
       addToast(event.error,"danger");
       break;
     case "terminal:applied":
+      if (event.closed && event.sessionId === state.wbActiveSessionId) attachWorkbenchSession("main");
       addToast(event.count + " file(s) applied to the draft. Check the preview.", "success");
       break;
     case "terminal:attached": {

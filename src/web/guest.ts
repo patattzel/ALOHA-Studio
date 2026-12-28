@@ -43,7 +43,7 @@ export function chooseGuest(start:(agent:GuestAgent)=>void) {
   popup.showModal();
 }
 
-export function showGuestReview(proposal:GuestReview, blocked:boolean, apply:()=>void) {
+export function showGuestReview(proposal:GuestReview, blocked:boolean, apply:(closeGuest:boolean)=>void) {
   const {popup,body,confirm,cancel} = dialog("Review changes","Apply to draft");
   popup.classList.add("guest-review");
   body.innerHTML = `<p>Compare the original copy with the proposed files. Only additions and edits to Lua, EtLua, CSS, HTML and JavaScript are included. Deletions stay in the guest.</p>`;
@@ -71,6 +71,13 @@ export function showGuestReview(proposal:GuestReview, blocked:boolean, apply:()=
     cancel.textContent = "Close";
     confirm.disabled = true;
   }
-  confirm.onclick = () => { popup.close(); apply(); };
+  const close = document.createElement("input");
+  close.type = "checkbox";
+  if (!blocked) {
+    const label = document.createElement("label");
+    label.append(close," Close guest after applying to free RAM. This discards its sign-in and any remaining edits.");
+    body.prepend(label);
+  }
+  confirm.onclick = () => { popup.close(); apply(close.checked); };
   popup.showModal();
 }

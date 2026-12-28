@@ -63,7 +63,8 @@ function launch(dir?: string) {
     execArgv: ["--max-old-space-size=128", "--permission",
       "--allow-fs-read=" + script,
       "--allow-fs-read=" + join(root,"scripts/guest-network.mjs"),
-      ...(dir ? ["--allow-fs-read=" + dir + "/"] : []), "--allow-fs-read=" + join(root,"node_modules") + "/",
+      ...(dir ? ["--allow-fs-read=" + join(root,"scripts/agy-quick.sh"), "--allow-fs-read=" + dir + "/"] : []),
+      "--allow-fs-read=" + join(root,"node_modules") + "/",
       "--allow-fs-read=" + vendor + "/"]
   });
 }
@@ -120,7 +121,7 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
     throw error;
   }
   return new Promise((resolve, reject) => {
-    let pending: ((data:string, error?:string) => void) | undefined;
+    let pending: ((data:Buffer, error?:string) => void) | undefined;
     let ready = false, closing = false, failure = "Could not start Linux guest";
     let quota = 0;
     const interval = setInterval(() => { quota = 0; }, 1000);
@@ -139,14 +140,14 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
     child.on("error", err => { failure = err.message; stop(); });
     child.on("close", code => {
       terminalActive = false;
-      pending?.("", "Session closed");
+      pending?.(Buffer.alloc(0), "Session closed");
       clearInterval(interval);
       clearTimeout(boot);
       clearTimeout(idle);
       if (ready) handlers.onExit(code ?? (closing ? 0 : 1));
       else reject(Error(failure));
     });
-    child.on("message", (msg: {type:string; message:string; data:string}) => {
+    child.on("message", (msg: {type:"review"; message?:string; data:Buffer} | {type:"failure"|"output"|"ready"; message:string; data:string}) => {
       if (msg.type === "failure") failure = msg.message;
       if (msg.type === "review" && !closing) pending?.(msg.data,msg.message);
       if (msg.type === "ready") {
@@ -154,11 +155,13 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
         clearTimeout(boot);
         idle = setTimeout(() => stop("Session expired. Temporary files discarded."), idleMs);
         if (agent) handlers.onData(agent.label + " · Debian · " + agent.memory + " MiB · temporary home and draft copy\r\n" +
-          "Sign in here: " + agent.login + "\r\nRun: " + agent.name + "   ·   Review changes before leaving. 15 min input timeout.\r\n");
+          "Sign in here: " + agent.login + "\r\n" +
+          (agent.name === "agy" ? "Small edits: agy-quick FILE FIRST:LAST 'instruction' (low effort)\r\n" : "") +
+          "Run: " + agent.name + "   ·   Review changes before leaving. 15 min input timeout.\r\n");
         else handlers.onData("Offline · Alpine Linux · 64 MiB · LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
         resolve({
           baseline: agent ? new Map(files) : undefined,
-          review: !agent ? undefined : () => new Promise<string>((accept,fail) => {
+          review: !agent ? undefined : () => new Promise<Buffer>((accept,fail) => {
             if (closing || pending) return fail(Error("Guest is busy or closing"));
             idle?.refresh();
             const timer = setTimeout(() => stop("Review timed out"), 20000);

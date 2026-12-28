@@ -52,7 +52,7 @@ export interface TerminalSessionHandlers {
 }
 
 export interface TerminalHandle {
-  review?(): Promise<string>;
+  review?(): Promise<Buffer>;
   baseline?: Map<string, Buffer>;
   write(data: string): void;
   resize(cols: number, rows: number): void;

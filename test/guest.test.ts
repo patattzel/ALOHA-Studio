@@ -150,17 +150,17 @@ test("provider selection is explicit and sign-in links are checked per session",
     "https://evil@accounts.google.com/login","https://auth.openai.com/device"]) assert.equal(guestLoginUrl("agy",url),null);
 });
 
-const record = (file:string, content:string) => "./"+file+"\0"+Buffer.from(content).toString("base64")+"\n";
+const record = (file:string, content:string) => Buffer.from("./"+file+"\0"+Buffer.byteLength(content)+"\0"+content);
 test("review applies only the frozen approved changes, preserves concurrent edits and blocks Turbo", async t => {
   const dir = fixture(t), base = new Map(sourceFiles(dir));
-  const input = record("static/test.css","body{}")+record("app.lua","return 123");
+  const input = Buffer.concat([record("static/test.css","body{}"),record("app.lua","return 123")]);
   const proposal = await prepareReview(base,input);
   assert.equal(proposal.files[1].before,"return 42");
   assert.throws(()=>applyReview(dir,base,proposal,{publishMode:"turbo"}),/Hold/);
   assert.equal(existsSync(join(dir,"static/test.css")),false);
   assert.equal(applyReview(dir,base,proposal,{publishMode:"safe"}),2);
   assert.equal((await prepareReview(base,input)).files.length,0);
-  const second = await prepareReview(base,record("b.css","b{}")+record("app.lua","return 1"));
+  const second = await prepareReview(base,Buffer.concat([record("b.css","b{}"),record("app.lua","return 1")]));
   writeFileSync(join(dir,"app.lua"),"return 999");
   assert.throws(()=>applyReview(dir,base,second,{publishMode:"safe"}),/changed/);
   assert.equal(existsSync(join(dir,"b.css")),false);
@@ -168,7 +168,7 @@ test("review applies only the frozen approved changes, preserves concurrent edit
   for (const file of ["../a.js","data/a.js","AGENTS.md",".git/a.lua","secrets.js","foo//a.css","bad\na.css"]) {
     await assert.rejects(prepareReview(base,record(file,"test")));
   }
-  await assert.rejects(prepareReview(base,record("a.css","a").repeat(2)));
+  await assert.rejects(prepareReview(base,Buffer.concat([record("a.css","a"),record("a.css","a")])));
   await assert.rejects(prepareReview(base,record("a.lua",'os.execute("date")')));
   await assert.rejects(prepareReview(base,record("a.js","\0")));
   const unsafe = await prepareReview(base,record("linked/x.js","test"));
@@ -226,4 +226,71 @@ test("guest sign-in follows the current complete authorization URL and clears on
   assert.equal(activeGuestLogin("opencode","https://api.openai.com/login\n"),null);
   assert.equal(activeGuestLogin("gemini","https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code\n"),
     "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code");
+});
+
+test("binary review rejects truncated, oversized, ambiguous and non-UTF8 frames", async () => {
+  const base = new Map<string,Buffer>();
+  const ok = Buffer.concat([record("a.css","/* Grüezi */\n"),record("b.js","")]);
+  const result = await prepareReview(base,ok);
+  assert.deepEqual(result.files.map(f=>f.content),["/* Grüezi */\n",""]);
+  for (const bad of [ok.subarray(0,-1),record("a.css","x").subarray(0,-1),
+    Buffer.from("./a.js\0-1\0"),Buffer.from("./a.js\0"+"01\0x"),
+    Buffer.concat([Buffer.from("./a.js\0"+"1\0"),Buffer.from([255])]),
+    Buffer.alloc(5*1024*1024+1),Buffer.concat(Array.from({length:513},(_,i)=>record(i+".js",""))),
+    Buffer.concat([record("a.css","a".repeat(2097152)),record("b.css","b")])]) {
+    await assert.rejects(prepareReview(base,bad));
+  }
+});
+
+test("agy-quick uses one bounded prompt, validates replies and only changes selected guest lines",runtime,async t=>{
+  const dir=fixture(t), cache=join(dir,".cache"), bin=join(cache,"agy-"+guestAgents.agy.version);
+  mkdirSync(bin,{recursive:true});
+  writeFileSync(join(dir,"demo.css"),"before{}\np{}\nafter{}");
+  writeFileSync(join(bin,"agy"),`#!/bin/bash
+set -eu
+[[ $1 == --no-server && $2 == --effort && $3 == low && $4 == --disable-slash-commands && $7 == -p ]]
+[[ $PWD == /tmp/agy-quick.* && $8 != *before* && $8 != *after* && $8 == *'p{}'* ]]
+echo called >>/tmp/calls
+case "$8" in
+ *FAIL*) exit 2;;
+ *MALFORMED*) echo 'touch /tmp/bad'; exit 0;;
+ *STALE*) echo 'other{}' >/work/demo.css;;
+ *BIG*) head -c 17000 /dev/zero; exit 0;;
+ *EMPTY*) echo -e '<aloha-edit>\n\n</aloha-edit>'; exit 0;;
+esac
+printf '\n<aloha-edit>\n  p{color:red}\n</aloha-edit>\n\n'
+`,{mode:0o755});
+  const spec={cwd:dir,command:"ignored",args:[],env:{},cols:120,rows:30};
+  let output="";
+  const done=completion();
+  const term=await openGuest(spec,{onData:s=>output+=s,onExit:done.resolve},60000,{name:"agy",cache});
+  t.after(()=>term.close());
+  const checks = [
+    "set -e",
+    "grep -E '^SwapTotal: +65[0-9]+ kB' /proc/meminfo",
+    "ln -s demo.css link.css",
+    'for name in link.css ../demo.css /work/demo.css; do agy-quick "$name" 2:2 TEST && exit 3; done',
+    'for span in 3:2 0:1 2:4 1:121; do agy-quick demo.css "$span" TEST && exit 4; done',
+    "test ! -f /tmp/calls",
+    'for task in FAIL MALFORMED BIG EMPTY; do agy-quick demo.css 2:2 "$task" && exit 5; done',
+    "test ! -e /tmp/bad",
+    "agy-quick demo.css 2:2 COLOR",
+    'test "$(wc -l </tmp/calls)" = 5',
+    "echo VER'IFIED'"
+  ];
+  term.write("(" + checks.join("; ") + ")\r");
+  async function wait(word:string){
+    for(let i=0;i<160&&!output.includes(word);i++)await new Promise(r=>setTimeout(r,100));
+    assert.ok(output.includes(word),output.slice(-950));
+  }
+  await wait("VERIFIED");
+  assert.match(output,/224 MiB/);
+  const result=await prepareReview(term.baseline!,await term.review!());
+  assert.deepEqual(result.files.map(f=>[f.path,f.content]),[["demo.css","before{}\n  p{color:red}\nafter{}"]]);
+  term.write("sed -i '2cp{}' demo.css; agy-quick demo.css 2:2 STALE || grep -qx 'other{}' demo.css && echo CHE'CKED'\r");
+  await wait("CHECKED");
+  assert.match(output,/Source changed/);
+  assert.equal(readFileSync(join(dir,"demo.css"),"utf8"),"before{}\np{}\nafter{}");
+  term.close();
+  await done.promise;
 });

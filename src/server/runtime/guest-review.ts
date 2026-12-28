@@ -7,23 +7,33 @@ import { sourceName } from "./guest.js";
 
 // Only the owner can request a proposal. Never accept a path or content from
 // the browser on approval, or re-read the mutable guest after the review.
-export async function prepareReview(base: Map<string,Buffer>, data: string): Promise<GuestReview> {
-  if (data.length > 6*1024*1024 || (data && !data.endsWith("\n"))) throw Error("Invalid review size");
+export async function prepareReview(base: Map<string,Buffer>, data: Buffer): Promise<GuestReview> {
+  if (data.length > 5*1024*1024) throw Error("Invalid review size");
   const files: GuestReview["files"] = [];
   const seen = new Set<string>();
-  let bytes = 0;
-  const lines = data.split("\n",514);
-  if (lines.length > 513) throw Error("Review exceeds 512 files");
-  for (const line of lines.slice(0,-1)) {
-    const end = line.indexOf("\0");
-    const path = line.slice(2,end);
+  let bytes = 0, offset = 0, total = 0;
+  // A NUL-terminated path and decimal byte length precede each raw file.
+  function field(limit:number) {
+    const end = data.indexOf(0,offset);
+    if (end < offset || end-offset > limit) throw Error("Invalid review header");
+    const value = data.toString("utf8",offset,end);
+    offset = end+1;
+    return value;
+  }
+  while (offset < data.length) {
+    if (seen.size >= 512) throw Error("Review exceeds 512 files");
+    const name = field(1600);
+    const path = name.slice(2);
     const parts = path.split("/");
-    if (!line.startsWith("./") || end < 3 || parts.length > 13 || parts.some(p=>!sourceName(p)) ||
+    if (!name.startsWith("./") || parts.length > 13 || parts.some(p=>!sourceName(p)) ||
         !/\.(lua|etlua|js|mjs|html|css)$/i.test(path) || seen.has(path)) throw Error("Invalid guest file path");
     seen.add(path);
-    const encoded = line.slice(end+1);
-    const buf = Buffer.from(encoded,"base64");
-    if (encoded !== buf.toString("base64")) throw Error("Invalid file encoding");
+    const size = field(7);
+    const length = Number(size);
+    if (!/^(0|[1-9]\d*)$/.test(size) || offset+length > data.length || (total+=length) > 4*1024*1024)
+      throw Error("Invalid review size");
+    const buf = data.subarray(offset,offset+length);
+    offset += length;
     const old = base.get(path);
     if (old?.equals(buf)) continue;
     if (files.length >= 64 || (bytes += buf.length) > 2*1024*1024) throw Error("Review exceeds 64 edits or 2 MiB");
