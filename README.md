@@ -52,7 +52,7 @@ Choose **Fix with AI** on a failing draft to request a repair and a fresh check.
 
 ## Faster edits in the terminal
 
-In an [isolated Antigravity session](docs/isolated-agents.md), run `agy-auto` and describe the task. The agent can use a focused excerpt or request a full workspace run. Review proposed changes before applying them to the draft.
+In an [isolated Antigravity session](docs/isolated-agents.md), run `agy-auto` and describe the task. The agent can use a focused excerpt or request a full workspace run. For large stylesheets, name one class or ID. Shared rules can supply context, and the terminal explains any switch to the full workspace. Review proposed changes before applying them to the draft.
 
 The agy, Claude and Gemini quick launchers use your CLI permission settings. Review the requested access before approving changes. Start a fresh agy, Gemini, Claude Code, Codex or OpenCode session after updating. Studio installs the guide in the CLI profiles and keeps your app’s own rules in place. Run `aloha-context` to see owner notes, project observations, relevant files and tools. The CLI can send these notes to its provider, so leave private data and credentials out.
 

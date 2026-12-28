@@ -31,7 +31,11 @@ agy-auto 'Improve the contrast of .shift-card in static/css/components.css'
 
 Use a path or selector from your app. If Studio can locate one small file or a bounded CSS excerpt, it asks the agent whether that context is enough. The agent can return replacement text or request a full run. The full run receives your original task in `/work`. Ambiguous tasks go straight to the regular CLI. An escalation may take two model runs and incur additional usage. A malformed reply stops the edit.
 
-This choice is available in isolated Antigravity from Studio 0.14.0. It keeps your selected provider. Plain `agy` opens the regular interactive agent. Other CLIs use their own workflows. You still decide whether to bring the edits back to Studio.
+From 0.14.1, a request about one class or ID in a large stylesheet can use just its consecutive rules, including states such as `:hover`. For example, if `.toggle` and `.toggle:hover` are at the top and a shared `.lang, .toggle` rule sets touch sizes near the bottom, the focused edit replaces only the first two rules. The shared rule goes into the prompt as read-only context. It counts toward the same combined limit of 120 lines and 8 KiB. Up to eight shared rules can be included. A similarly named selector such as `.toggle-icon` does not count as a match.
+
+Look for **Focused edit** with the file and line range. **Using regular agy** includes the reason. Multiple separate definitions, unsupported selectors or excessive context can cause a direct full run. **Agent requested more context** means the model saw the excerpt and asked for the workspace. If the task involves changing a shared rule, use the regular CLI or let the agent request the full workspace.
+
+Automatic scope selection is available in isolated Antigravity from Studio 0.14.0. It keeps your selected provider. Plain `agy` opens the regular interactive agent. Other CLIs use their own workflows. You still decide whether to bring the edits back to Studio.
 
 ## Quick edits with Antigravity
 

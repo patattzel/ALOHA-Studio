@@ -334,7 +334,69 @@ esac
   term.write("("+checks.join("; ")+")\r");
   for(let i=0;i<160&&!output.includes("ROUTED");i++)await new Promise(r=>setTimeout(r,100));
   assert.ok(output.includes("ROUTED"),output.slice(-650));
+  assert.match(output,/agent requested more context/);
   assert.equal(readFileSync(join(dir,"card.css"),"utf8"),".card{}\n");
+  term.close();
+  await done.promise;
+});
+
+test("agy-auto isolates a CSS rule family from a distant shared touch rule, preserving all other bytes",runtime,async t=>{
+  const dir=fixture(t),cache=join(dir,".cache"),bin=join(cache,"agy-"+guestAgents.agy.version);
+  const css=join(dir,"static/css");
+  mkdirSync(bin,{recursive:true});
+  mkdirSync(css,{recursive:true});
+  const original=".toggle {\n  color: gray;\n}\n.toggle:hover {\n  color: teal;\n}\n";
+  const focus=".toggle:focus-visible { color: teal; }\n";
+  const shared=".lang, .toggle { min-width: 44px; }";
+  const before="/* pad */\n".repeat(637);
+  const gap=".unrelated { visibility: visible; }\n".repeat(1335);
+  const after=gap+shared+"\n.toggle-icon { color: blue; }";
+  writeFileSync(join(css,"components.css"),before+original+after);
+  writeFileSync(join(css,"theme.css"),".toggle-icon { color: blue; }");
+  writeFileSync(join(css,"ambiguous.css"),before+".badge {}\n"+gap+".badge { color: red; }\n");
+  writeFileSync(join(css,"size.css"),before+".huge { color: red; }\n.other, .huge { /*"+"x".repeat(8200)+"*/ }\n");
+  writeFileSync(join(bin,"agy"),`#!/bin/bash
+set -eu
+if [[ $2 == -p ]]; then echo "full $3" >>/tmp/model; exit; fi
+[[ $2 == --effort && $8 == *'Read-only'* && $8 == *'${shared}'* ]]
+[[ $8 != *".unrelated"* && $8 != *toggle-icon* && $8 != *'pad'* ]]
+[[ \${8##*Selected lines:} == $'\\n${original.trimEnd()}' ]]
+echo focused >>/tmp/model
+if [[ $8 == *REPEAT* ]]; then
+  echo '<aloha-edit>'
+  echo '${shared}'
+  echo '</aloha-edit>'
+  exit
+fi
+printf '%s\\n' '<aloha-edit>' '${original}${focus.trimEnd()}' '</aloha-edit>'
+`,{mode:0o755});
+  const done=completion();
+  let output="";
+  const term=await openGuest({cwd:dir,command:"",args:[],env:{},cols:130,rows:35},{
+    onData:s=>output+=s,onExit:done.resolve},60000,{name:"agy",cache});
+  t.after(()=>term.close());
+  const checks=[
+    "set -e",
+    "agy-auto 'REPEAT .toggle' && exit 9",
+    "agy-auto 'In static/css/components.css give .toggle a focus-visible rule using hover colours.'",
+    "grep -qx focused /tmp/model",
+    "agy-auto 'Style .badge'",
+    "agy-auto 'Style .huge'",
+    "grep -qx 'full Style .badge' /tmp/model",
+    "grep -qx 'full Style .huge' /tmp/model",
+    "test $(wc -l </tmp/model) = 4",
+    "echo CSS'CHECKED'"
+  ];
+  term.write("("+checks.join("; ")+")\r");
+  for(let i=0;i<120&&!output.includes("CSSCHECKED");i++)await new Promise(r=>setTimeout(r,100));
+  assert.ok(output.includes("CSSCHECKED"),output.slice(-800));
+  assert.match(output,/components\.css \(638:643\)/);
+  assert.match(output,/Reply repeats shared CSS/);
+  assert.match(output,/ambiguous CSS/);
+  assert.match(output,/8 KiB/);
+  const result=await prepareReview(term.baseline!,await term.review!());
+  assert.deepEqual(result.files.map(f=>[f.path,f.content]),[["static/css/components.css",before+original+focus+after]]);
+  assert.equal(readFileSync(join(css,"components.css"),"utf8"),before+original+after);
   term.close();
   await done.promise;
 });

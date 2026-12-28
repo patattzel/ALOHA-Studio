@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.1] - 2026-12-28
+
+- Keep focused Antigravity edits small in long stylesheets. A distant shared selector can supply context without pulling the intervening rules into the edit.
+- Show why `agy-auto` switches to the full workspace. Distinguish ambiguous input and size limits from an explicit request by the model.
+- Test focused selection, similarly named classes, shared rules, ambiguous regions and the combined source budget in a Debian guest.
+
 ## [0.14.0] - 2026-12-28
 
 - Run `agy-auto` in an isolated Antigravity guest. Describe the task and let the agent decide whether a focused excerpt is enough. Review the changes before applying them to your draft.
