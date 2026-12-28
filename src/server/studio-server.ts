@@ -1,3 +1,5 @@
+import { inspectArchive, inspectSite } from "./agents/site-source.js";
+import { interviewQuestion } from "./agents/interview.js";
 import { mountMcp } from "./mcp.js";
 import { CliManager } from "./agents/cli-manager.js";
 import { STUDIO_VERSION } from "./version.js";
@@ -315,6 +317,7 @@ export class StudioServer {
     const m = method.toUpperCase();
     // Admin-only routes (secrets, publishing, restore, CLI/terminal, settings, invites/roles, git sync, alerts, cleanup)
     if (
+      path.toLowerCase().startsWith("/migration/") ||
       path === "/settings" ||
       path === "/secrets" ||
       path === "/app-secrets" ||
@@ -707,6 +710,27 @@ export class StudioServer {
       await requireAiAccount(id, this.options.toolsDir, this.options.timeMachine.options.appRepoDir, this.options.runtimeBackend);
     };
 
+    const importZip = express.raw({type:"application/zip",limit:"16mb",inflate:false});
+    this.app.post("/api/migration/source", importZip, async (req,res) => {
+      res.set("Cache-Control","no-store");
+      try {
+        if (Buffer.isBuffer(req.body)) res.json(await inspectArchive(req.body));
+        else if (typeof req.body?.url === "string") res.json(await inspectSite(req.body.url));
+        else res.status(400).json({error:"Provide a site URL or ZIP file."});
+      } catch (err) {
+        res.status(400).json({error:err instanceof Error ? err.message.slice(0,250) : "Unable to read this site."});
+      }
+    });
+    this.app.post("/api/migration/question", async (req,res) => {
+      res.set("Cache-Control","no-store");
+      try {
+        res.json(await interviewQuestion(this.options,req.body));
+      } catch {
+        res.status(422).json({error:"AI interview unavailable. Check sign-in and budget, or continue with guided questions."});
+      }
+    });
+
+
     this.app.post("/api/onboarding", async (req, res) => {
       try {
         const body = (req.body ?? {}) as Record<string, unknown>;
@@ -797,7 +821,8 @@ export class StudioServer {
       }
     });
 
-    this.app.post("/api/chat", async (req, res) => {
+    this.app.post(["/api/chat", "/api/migration/build"], async (req, res) => {
+      const draftOnly = req.path.toLowerCase().startsWith("/api/migration/");
       try {
         const body = (req.body ?? {}) as Record<string, unknown>;
         const messageText = typeof body.message === "string" ? body.message.trim() : "";
@@ -819,6 +844,7 @@ export class StudioServer {
 
         const requestId = typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim().slice(0, 120) : undefined;
         const outcome = await this.options.orchestrator.enqueueRun({
+          draftOnly,
           prompt: messageText,
           trigger: "user-prompt",
           requestId,

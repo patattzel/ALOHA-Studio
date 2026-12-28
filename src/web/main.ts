@@ -1,3 +1,4 @@
+import { migrateSite } from "./migration.js";
 import { chooseGuest, showGuestReview } from "./guest.js";
 import { guestAgent, guestAgents, type GuestAgent } from "../shared/guest-agents.js";
 import { WorkspaceChecks, testsPane } from "./workspace-checks.js";
@@ -1972,6 +1973,13 @@ function renderWorkbenchUrlBanner(): void {
     : "";
 }
 
+function openMigration() {
+  if (state.bootstrap && isStudioAdmin()) migrateSite(state.bootstrap.config, () => {
+    reloadPreviewIframe();
+    addToast("Migration complete. Review the draft and tests before publishing.", "success");
+  });
+}
+
 function renderDesignTab(main: HTMLElement): void {
   if (!document.getElementById("design-split-root")) {
     main.innerHTML = `
@@ -1981,6 +1989,7 @@ function renderDesignTab(main: HTMLElement): void {
           <div class="workbench-actions">
             <button type="button" class="wb-chip" id="btn-wb-sandbox" title="Open a temporary Linux copy of the draft with LuaJIT and SQLite. No network or saved edits.">Offline shell</button>
             <button type="button" class="wb-chip" id="btn-wb-isolate" title="Choose an agent in a separate Linux guest or review its changes">Isolate</button>
+            ${isStudioAdmin()?'<button type="button" class="wb-chip" id="btn-wb-migrate" title="Clone a website or migrate a ZIP">Migrate site</button>':""}
             <small id="wb-offline-hint" hidden>64 MiB · Temporary copy · Resets after 5 min idle</small>
             ${WORKBENCH_CLI_LAUNCHERS.map(
               (cli) => `
@@ -2054,6 +2063,7 @@ function renderDesignTab(main: HTMLElement): void {
       }
       chooseGuest(agent => attachWorkbenchSession("guest-"+agent,undefined,agent));
     });
+    document.getElementById("btn-wb-migrate")?.addEventListener("click", openMigration);
     document.getElementById("btn-wb-sandbox")?.addEventListener("click", () => {
       const destination = state.wbActiveSessionId === "sandbox" || guestAgent(state.wbActiveSessionId) ? "main" : "sandbox";
       attachWorkbenchSession(destination);
@@ -6153,6 +6163,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
   const templates = [
     { id: "blank", title: "Start from scratch", idea: "" },
+    ...(isStudioAdmin() ? [{ id: "migration", title: "Migrate a site", idea: "", description: "Start a private draft, then clone a URL or import a ZIP." }] : []),
     { id: "atlas", title: "Atlas Festival Operations", idea: "", description: "Interactive festival map, crew dispatch and simulation. Keep private." },
     {
       id: "portal-auth",
@@ -6263,6 +6274,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               </div>
             </div>
 
+            <div ${state.obStarterId === "migration" ? "hidden" : ""}>
             <label class="field">
               <span class="field-label">What should your app do?</span>
               <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Who will use it? What should they do first? Describe the look you want…">${escapeHtml(state.obIdea)}</textarea>
@@ -6283,6 +6295,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                   .join("")}
               </div>
             </div>
+            </div>
 
             <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
               <input id="ob-mail-check" type="checkbox" ${state.obMailEnabled ? "checked" : ""} />
@@ -6297,7 +6310,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               <div style="font-size:12.5px;color:var(--ink-secondary);">
                 <div><strong>AI Adapter:</strong> ${escapeHtml(state.obAdapter)} (${escapeHtml(state.obProvider)})</div>
                 <div><strong>Template:</strong> ${escapeHtml(state.obStarterId)}</div>
-                <div><strong>Access:</strong> ${escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : " · Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
+                <div><strong>Access:</strong> ${state.obStarterId === "migration" ? "only me" : escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : " · Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
               </div>
               <div style="font-size:12px;color:var(--ink-muted);">
                 Every change will pass the pre-serve security gate, create a Time Machine snapshot, and run isolated on your live origin.
@@ -6370,7 +6383,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       btn.addEventListener("click", () => {
         const id = btn.dataset.obTpl ?? "blank";
         state.obStarterId = id;
-        if (id === "atlas") state.obAccessMode = "only_me";
+        if (id === "atlas" || id === "migration") state.obAccessMode = "only_me";
         const found = templates.find((t) => t.id === id);
         if (found && (!state.obIdea.trim() || templates.some(t => t.idea === state.obIdea))) {
           state.obIdea = found.idea;
@@ -6417,9 +6430,9 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       try {
         const res = await studioApi.completeOnboarding({
           siteName: state.obSiteName.trim() || "My ALOHA Site",
-          starterId: state.obStarterId,
-          idea: state.obIdea.trim(),
-          accessMode: state.obAccessMode,
+          starterId: state.obStarterId === "migration" ? "blank" : state.obStarterId,
+          idea: state.obStarterId === "migration" ? "" : state.obIdea.trim(),
+          accessMode: state.obStarterId === "migration" ? "only_me" : state.obAccessMode,
           mailEnabled: state.obMailEnabled,
           agentConfig: {
             adapter: account ? "direct-llm" : state.obAdapter,
@@ -6440,7 +6453,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         }
         renderRoot();
         reloadPreviewIframe();
-        addToast("ALOHA Studio initialized — your app is ready!", "success");
+        if (state.obStarterId === "migration") openMigration();
+        else addToast("ALOHA Studio initialized — your app is ready!", "success");
       } catch (err) {
         state.obSubmitting = false;
         renderModal();

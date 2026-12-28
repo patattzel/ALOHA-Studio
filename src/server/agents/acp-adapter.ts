@@ -186,7 +186,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
           capabilities: {}
         });
         if (init.error) throw Error("ACP initialization failed");
-        if (opts.images && !(init.result as { agentCapabilities?: { promptCapabilities?: { image?: boolean } } })?.agentCapabilities?.promptCapabilities?.image) {
+        if (opts.images?.length && !(init.result as { agentCapabilities?: { promptCapabilities?: { image?: boolean } } })?.agentCapabilities?.promptCapabilities?.image) {
           throw Error("ACP server does not support image review");
         }
         const newRes = await sendRpc("session/new", { cwd: opts.cwd, mcpServers: [] });

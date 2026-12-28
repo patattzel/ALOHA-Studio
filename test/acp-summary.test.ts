@@ -112,6 +112,30 @@ test("A denied string-ID permission request does not stall the ACP turn", async 
   assert.equal(result.exitCode,0);
 });
 
+test("A text-only agy interview needs no image capability and cannot approve a draft edit", async () => {
+  const script = agent.replace('if (method === "session/prompt") {', `
+    if (method === "session/prompt") {
+      if (params.prompt.length !== 1 || params.prompt[0].type !== "text") process.exit(3);
+      global.promptId = id;
+      send({id:"edit-1",method:"session/request_permission",params:{
+        toolCall:{title:"Edit file", locations:[{path:"app.lua"}]},
+        options:[{kind:"allow_once",optionId:"yes"}]
+      }});
+      return;
+    }
+    if (id === "edit-1") {
+      if (JSON.parse(line).result.outcome.outcome !== "cancelled") process.exit(2);
+      update("agent_message_chunk", {content:{type:"text", text:"Which routes should stay?"}});
+      send({id:global.promptId,result:{stopReason:"end_turn"}});
+      return;
+  `);
+  const result = await runAcpSession({command:process.execPath, args:["-e",script],
+    cwd:process.cwd(),env:{},prompt:"Interview the owner",images:[],timeoutMs:4000});
+  assert.equal(result.exitCode,0);
+  assert.equal(result.assistantText,"Which routes should stay?");
+  assert.doesNotMatch(result.rawLog,/Interview the owner/);
+});
+
 test("Returning to Studio on a phone refreshes a missed review result without a page reload", {
   skip: !existsSync("dist/web/index.html")
 }, async () => {

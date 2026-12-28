@@ -30,6 +30,7 @@ export interface SsrfFetchOptions {
   body?: string;
   timeoutMs?: number;
   redirect?: "error";
+  checkRedirect?: (next: URL) => void;
   maxBytes?: number;
 }
 
@@ -552,6 +553,7 @@ export async function ssrfSafeFetch(
         }
 
         const nextUrlObj = new URL(location, currentUrl);
+        options.checkRedirect?.(nextUrlObj);
         const nextUrl = nextUrlObj.toString();
         const nextValidated = await validateOutboundUrl(nextUrl, allowedInternalHosts);
 

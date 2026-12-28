@@ -77,91 +77,7 @@ export async function runDirectLlmAgent(opts: {
   const userPrompt = `Current app workspace files:\n${contextText}\n\nTask:\n${opts.prompt}`;
   opts.onCard?.("Preparing workspace context", `Loaded ${files.length} files for ${opts.model}`);
 
-  async function request(userPrompt: string) {
-    let responseText = "";
-    let costUsd = 0;
-    let rawLog = "";
-
-    if (opts.provider === "anthropic") {
-      const res = await fetch(`${opts.proxyBaseUrl}/anthropic/v1/messages`, {
-        method: "POST", signal: opts.signal,
-        headers: {
-          "content-type": "application/json",
-          "x-api-key": opts.runToken,
-          "anthropic-version": "2023-06-01"
-        },
-        body: JSON.stringify({
-          model: opts.model,
-          max_tokens: 4096,
-          system: systemPrompt,
-          messages: [{ role: "user", content: userPrompt }]
-        })
-      });
-      rawLog = await res.text();
-      if (!res.ok) throw new Error(`Anthropic proxy returned ${res.status}: ${rawLog.slice(0, 300)}`);
-      const json = JSON.parse(rawLog) as {
-        content?: Array<{ text?: string }>;
-        usage?: { input_tokens?: number; output_tokens?: number };
-      };
-      responseText = json.content?.map((c) => c.text ?? "").join("\n") ?? "";
-      const inTok = json.usage?.input_tokens ?? 0;
-      const outTok = json.usage?.output_tokens ?? 0;
-      costUsd = Math.round(((inTok * 3 + outTok * 15) / 1_000_000) * 10000) / 10000;
-    } else if (opts.provider === "gemini") {
-      const res = await fetch(
-        `${opts.proxyBaseUrl}/gemini/v1beta/models/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.runToken)}`,
-        {
-          method: "POST", signal: opts.signal,
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-            generationConfig: { responseMimeType: "application/json" }
-          })
-        }
-      );
-      rawLog = await res.text();
-      if (!res.ok) throw new Error(`Gemini proxy returned ${res.status}: ${rawLog.slice(0, 300)}`);
-      const json = JSON.parse(rawLog) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-      };
-      responseText = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("\n") ?? "";
-      const inTok = json.usageMetadata?.promptTokenCount ?? 0;
-      const outTok = json.usageMetadata?.candidatesTokenCount ?? 0;
-      costUsd = Math.round(((inTok * 0.5 + outTok * 3) / 1_000_000) * 10000) / 10000;
-    } else {
-      // OpenAI, OpenRouter, Ollama, or Custom OpenAI-compatible (LlmProxy routes by spec.provider)
-      const res = await fetch(`${opts.proxyBaseUrl}/openai/v1/chat/completions`, {
-        method: "POST", signal: opts.signal,
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${opts.runToken}`
-        },
-        body: JSON.stringify({
-          model: opts.model,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt }
-          ]
-        })
-      });
-      rawLog = await res.text();
-      if (!res.ok) throw new Error(`LLM proxy returned ${res.status}: ${rawLog.slice(0, 300)}`);
-      const json = JSON.parse(rawLog) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      responseText = json.choices?.[0]?.message?.content ?? "";
-      const inTok = json.usage?.prompt_tokens ?? 0;
-      const outTok = json.usage?.completion_tokens ?? 0;
-      costUsd = opts.provider === "ollama" ? 0 : Math.round(((inTok * 1.5 + outTok * 6) / 1_000_000) * 10000) / 10000;
-    }
-
-    return {responseText, costUsd, rawLog};
-  }
-
+  const request = (message: string) => requestModelText(opts, systemPrompt, message);
   let {responseText, costUsd, rawLog} = await request(userPrompt);
   let reply = parseReply(responseText);
   if (inspect && typeof reply.inspect === "string" && !reply.files && reply.inspect.trim() &&
@@ -228,4 +144,90 @@ export function applyPlan(root: string, base: Map<string,Buffer>, changes: Direc
     for (const tmp of staged.keys()) rmSync(tmp,{force:true});
   }
   return [...paths];
+}
+
+export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlmAgent>[0],
+  "proxyBaseUrl" | "runToken" | "provider" | "model" | "signal">, systemPrompt: string, userPrompt: string) {
+  let responseText = "";
+  let costUsd = 0;
+  let rawLog = "";
+
+  if (opts.provider === "anthropic") {
+    const res = await fetch(`${opts.proxyBaseUrl}/anthropic/v1/messages`, {
+      method: "POST", signal: opts.signal,
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": opts.runToken,
+        "anthropic-version": "2023-06-01"
+      },
+      body: JSON.stringify({
+        model: opts.model,
+        max_tokens: 4096,
+        system: systemPrompt,
+        messages: [{ role: "user", content: userPrompt }]
+      })
+    });
+    rawLog = await res.text();
+    if (!res.ok) throw new Error(`Anthropic proxy returned ${res.status}: ${rawLog.slice(0, 300)}`);
+    const json = JSON.parse(rawLog) as {
+      content?: Array<{ text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
+    responseText = json.content?.map((c) => c.text ?? "").join("\n") ?? "";
+    const inTok = json.usage?.input_tokens ?? 0;
+    const outTok = json.usage?.output_tokens ?? 0;
+    costUsd = Math.round(((inTok * 3 + outTok * 15) / 1_000_000) * 10000) / 10000;
+  } else if (opts.provider === "gemini") {
+    const res = await fetch(
+      `${opts.proxyBaseUrl}/gemini/v1beta/models/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.runToken)}`,
+      {
+        method: "POST", signal: opts.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          generationConfig: { responseMimeType: "application/json" }
+        })
+      }
+    );
+    rawLog = await res.text();
+    if (!res.ok) throw new Error(`Gemini proxy returned ${res.status}: ${rawLog.slice(0, 300)}`);
+    const json = JSON.parse(rawLog) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    };
+    responseText = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("\n") ?? "";
+    const inTok = json.usageMetadata?.promptTokenCount ?? 0;
+    const outTok = json.usageMetadata?.candidatesTokenCount ?? 0;
+    costUsd = Math.round(((inTok * 0.5 + outTok * 3) / 1_000_000) * 10000) / 10000;
+  } else {
+    // OpenAI, OpenRouter, Ollama, or Custom OpenAI-compatible (LlmProxy routes by spec.provider)
+    const res = await fetch(`${opts.proxyBaseUrl}/openai/v1/chat/completions`, {
+      method: "POST", signal: opts.signal,
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${opts.runToken}`
+      },
+      body: JSON.stringify({
+        model: opts.model,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ]
+      })
+    });
+    rawLog = await res.text();
+    if (!res.ok) throw new Error(`LLM proxy returned ${res.status}: ${rawLog.slice(0, 300)}`);
+    const json = JSON.parse(rawLog) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    responseText = json.choices?.[0]?.message?.content ?? "";
+    const inTok = json.usage?.prompt_tokens ?? 0;
+    const outTok = json.usage?.completion_tokens ?? 0;
+    costUsd = opts.provider === "ollama" ? 0 : Math.round(((inTok * 1.5 + outTok * 6) / 1_000_000) * 10000) / 10000;
+  }
+
+  return {responseText, costUsd, rawLog};
 }

@@ -28,6 +28,7 @@ export interface AgentRunInput {
   requestId?: string;
   selectedElement?: SelectedElementContext | null;
   modelOverride?: string;
+  draftOnly?: boolean;
   subjectHint?: string;
   simulateFailure?: boolean;
   expectedSha?: string;
@@ -319,6 +320,7 @@ export class AgentOrchestrator {
 
   private async executeRun(input: AgentRunInput, frozenTests?: string): Promise<AgentRunOutcome> {
     const config = this.deps.getSiteConfig();
+    if (input.draftOnly && config.publishMode !== "safe" && !config.liveHeld) throw Error("Switch to review before migrating.");
     const account = config.agentConfig.accountAdapter;
     if (account != null && !isAiAccount(account)) throw Error("Unknown AI account. Check Site & Access.");
     const agentConfig = account
@@ -606,7 +608,7 @@ export class AgentOrchestrator {
             trigger: input.trigger,
             costUsd: recordedCostUsd,
             safeMode: config.safeMode,
-            publishMode: config.publishMode === "safe" ? "safe" : this.deps.getSiteConfig().publishMode
+            publishMode: input.draftOnly || config.publishMode === "safe" ? "safe" : this.deps.getSiteConfig().publishMode
           });
 
           break;
