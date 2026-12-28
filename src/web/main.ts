@@ -2673,6 +2673,9 @@ async function submitChatForm(): Promise<void> {
   submittedChat = { files:attachments, id, text: draftText, element: selectedElement };
   started = Date.now();
   jobStage = {stage:attachments.length ? "Sending files" : "Sending request"};
+  // Record the server's deterministic message ID before the POST. A reload may
+  // interrupt response parsing after the server has already accepted the message.
+  sessionStorage.setItem(thread, contextIds[0] ?? "chat:" + id);
   sessionStorage.setItem(chatStorageKey(), id);
   trackingChat = true;
   chatError = "";

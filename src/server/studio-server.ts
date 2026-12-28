@@ -900,6 +900,8 @@ export class StudioServer {
           .map(m => ({ role: m.role, text: m.content.slice(0, 1200), element: m.selectedElement?.label })) : [];
 
         const userMessage = this.options.eventsDb.addChatMessage({
+          // The browser can resume its own thread even if navigation loses the POST reply.
+          ...(deferred && !migration ? {id:jobId} : {}),
           role: "user",
           content: messageText + (attachments.length ? "\n\n📎 " + attachments.map(f=>f.name).join(" · ") : ""),
           selectedElement

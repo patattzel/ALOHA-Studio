@@ -77,9 +77,16 @@ test("Chat opens without a shell, attaches an element, resumes and never resends
       parent.postMessage({type:"aloha:element-selected",element:{label:"Title",selector:"h1",route:"/"}}, "*");
     });
     await page.waitForSelector("#btn-clear-selected-el");
-    const ack = page.waitForResponse(r => r.url().endsWith("/api/chat"));
+    // Navigate after acceptance but before the browser can read the reply.
+    let accepted!: (status:number)=>void;
+    const ack = new Promise<number>(resolve=>{accepted=resolve;});
+    await page.route("**/api/chat",async route=>{
+      const response = await route.fetch();
+      accepted(response.status());
+      await route.abort();
+    },{times:1});
     await page.click("#chat-send-btn");
-    assert.equal((await ack).status(), 202);
+    assert.equal(await ack, 202);
     await page.reload();
     await page.waitForSelector("#chat-progress:visible");
     assert.match(await page.innerText("#preview-chrome-root"),/in progress/);
@@ -225,14 +232,17 @@ test("A starter keeps the chat draft private and preserves Safe Preview", {
     const repo = tm.options.appRepoDir;
     const app = join(repo,"app.lua");
     const content = readFileSync(app, "utf8");
-    const tree = await tm.testWorkspace(true);
-    writeFileSync(app, content);
-    await tm.assertDraftUnchanged(tree);
-    writeFileSync(app, content + "\n-- concurrent edit\n");
-    await assert.rejects(tm.assertDraftUnchanged(tree), /Workspace changed/);
-    writeFileSync(app, content);
-    writeFileSync(join(repo,"concurrent.lua"), "return {}");
-    await assert.rejects(tm.assertDraftUnchanged(tree), /Workspace changed/);
+    // Use the same lock as Studio so a background save cannot race the test's Git index.
+    await platform.orchestrator.withWorkspaceLock(async () => {
+      const tree = await tm.testWorkspace(true);
+      writeFileSync(app, content);
+      await tm.assertDraftUnchanged(tree);
+      writeFileSync(app, content + "\n-- concurrent edit\n");
+      await assert.rejects(tm.assertDraftUnchanged(tree), /Workspace changed/);
+      writeFileSync(app, content);
+      writeFileSync(join(repo,"concurrent.lua"), "return {}");
+      await assert.rejects(tm.assertDraftUnchanged(tree), /Workspace changed/);
+    });
   } finally {
     await browser.close();
     await platform.stop();
