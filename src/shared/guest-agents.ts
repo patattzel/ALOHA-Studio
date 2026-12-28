@@ -25,3 +25,25 @@ export function guestLoginUrl(name: GuestAgent, raw: string | null) {
       guestAgents[name].hosts.includes(url.hostname) ? url.href : null;
   } catch { return null; }
 }
+
+// A PTY chunk can end halfway through a URL. Do not offer a partial link or
+// reuse a link from a previous command, even if the earlier host was allowed.
+export function activeGuestLogin(agent: GuestAgent, plain: string): string | null {
+  const start = plain.lastIndexOf("\nisolated ");
+  const current = start < 0 ? plain : plain.slice(start);
+  const urls = current.match(/https:\/\/[^\s"'<>)\]]+(?=\s)/g) ?? [];
+  for (const raw of urls.reverse()) {
+    const link = guestLoginUrl(agent,raw);
+    if (!link) continue;
+    const url = new URL(link);
+    if (url.hostname === "accounts.google.com") {
+      if (/^\/o\/oauth2\/(v2\/)?auth$/.test(url.pathname) && url.searchParams.get("client_id") &&
+          url.searchParams.get("response_type") === "code") return link;
+      continue;
+    }
+    if (url.hostname === "auth.openai.com" && /^\/(codex\/)?device\/?$/.test(url.pathname)) return link;
+    if (["claude.ai","console.anthropic.com","platform.claude.com","opencode.ai"].includes(url.hostname)
+        && /\/(authorize|device|login)\/?$/.test(url.pathname)) return link;
+  }
+  return null;
+}

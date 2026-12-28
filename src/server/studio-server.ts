@@ -41,7 +41,7 @@ import {
 import type { BridgeServer } from "./bridges/bridge-server.js";
 import type { MailService } from "./bridges/mail-service.js";
 import { hashScryptPassword, type DataInspector } from "./data-inspector.js";
-import { guestAgent, guestLoginUrl, type GuestReview } from "../shared/guest-agents.js";
+import { guestAgent, activeGuestLogin, type GuestReview } from "../shared/guest-agents.js";
 import { applyReview, prepareReview } from "./runtime/guest-review.js";
 import { openGuest } from "./runtime/guest.js";
 import type { EventsDb } from "./db/events-db.js";
@@ -2729,13 +2729,14 @@ export class StudioServer {
                       onData: (chunk) => {
                         if (!session.guestOwner) this.lastTerminalOutput = Date.now();
                         session.scrollback = (session.scrollback + chunk).slice(-65_536);
-                        const candidate = preset === "sandbox" ? null : extractOAuthUrl(session.scrollback.slice(-4096));
-                        const foundUrl = agent ? guestLoginUrl(agent,candidate) : candidate;
-                        if (foundUrl && foundUrl !== session.lastUrl) {
+                        const recent = session.scrollback.slice(-8192);
+                        const foundUrl = agent ? activeGuestLogin(agent,stripAnsi(recent).replace(/\r/g, "")) :
+                          preset === "sandbox" ? null : extractOAuthUrl(recent);
+                        if ((agent || foundUrl) && foundUrl !== session.lastUrl) {
                           session.lastUrl = foundUrl;
                           for (const sub of session.subscribers) {
                             if (sub.readyState === WebSocket.OPEN) {
-                              sub.send(JSON.stringify({ type: "terminal:url", sessionId: session.id, url: foundUrl }));
+                              sub.send(JSON.stringify({ type: "terminal:url", sessionId: session.id, url: foundUrl ?? "" }));
                             }
                           }
                         }

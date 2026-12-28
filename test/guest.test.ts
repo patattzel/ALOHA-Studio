@@ -138,7 +138,7 @@ test("API agent gets one metered offline probe, bounded edits and conflict prote
 });
 
 import { prepareReview, applyReview } from "../src/server/runtime/guest-review.js";
-import { guestAgent, guestAgents, guestLoginUrl } from "../src/shared/guest-agents.js";
+import { activeGuestLogin, guestAgent, guestAgents, guestLoginUrl } from "../src/shared/guest-agents.js";
 import { existsSync } from "node:fs";
 
 test("provider selection is explicit and sign-in links are checked per session", () => {
@@ -209,4 +209,21 @@ test("agent egress binds provider name, synthetic address and TLS port before pu
   assert.equal(calls,0);
   assert.equal(await approvedDestination(targets,tls,upstream),false);
   assert.deepEqual(await approvedDestination(targets,tls,{lookup:async()=>["1.1.1.1"]}),{host:"1.1.1.1"});
+});
+
+test("guest sign-in follows the current complete authorization URL and clears on return to bash", () => {
+  const probe = "isolated /work $ curl https://oauth2.googleapis.com/\n404\nisolated /work $ agy login --no-browser\n";
+  const google = "https://accounts.google.com/o/oauth2/auth?client_id=example&response_type=code&state=demo";
+  assert.equal(activeGuestLogin("agy",probe),null);
+  assert.equal(activeGuestLogin("agy",probe+google),null);
+  const waiting = probe+google+"\nPaste the authorization code";
+  assert.equal(activeGuestLogin("agy",waiting),google);
+  assert.equal(activeGuestLogin("agy",waiting+"\nisolated /work $ "),null);
+  assert.equal(activeGuestLogin("agy",waiting+"\n"+google+"2\n"),google+"2");
+  assert.equal(activeGuestLogin("codex",waiting),null);
+  assert.equal(activeGuestLogin("codex","https://auth.openai.com/codex/device\n"),"https://auth.openai.com/codex/device");
+  assert.equal(activeGuestLogin("claude","https://claude.ai/oauth/authorize?client_id=test\n"),"https://claude.ai/oauth/authorize?client_id=test");
+  assert.equal(activeGuestLogin("opencode","https://api.openai.com/login\n"),null);
+  assert.equal(activeGuestLogin("gemini","https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code\n"),
+    "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code");
 });

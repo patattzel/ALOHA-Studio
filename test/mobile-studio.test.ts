@@ -102,6 +102,19 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click(".guest-dialog .btn-primary");
       await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("isolated /work"));
       await page.locator("#workbench-xterm").click();
+      // A URL in an earlier command must not take over the sign-in banner.
+      await page.keyboard.type("echo https://oauth2.googleapis.com/ && echo PR'OBED'");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("PROBED"));
+      const banner = page.locator("#wb-url-slot a");
+      assert.equal(await banner.count(),0);
+      const login = "https://accounts.google.com/o/oauth2/auth?client_id=demo&response_type=code";
+      await page.keyboard.type("echo '" + login + "' && read -r");
+      await page.keyboard.press("Enter");
+      await banner.waitFor();
+      assert.equal(await banner.getAttribute("href"),login);
+      await page.keyboard.press("Enter");
+      await banner.waitFor({state:"detached"});
       await page.keyboard.type("echo 'p{}' >review.css && echo RE'ADY'");
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("READY"));
