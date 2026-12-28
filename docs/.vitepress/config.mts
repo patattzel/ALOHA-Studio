@@ -6,7 +6,7 @@ export default defineConfig({
   description: 'Build, test and publish a web app on your own server.',
   lang: 'en-US',
   base,
-  head: [['link', { rel:'icon', href:base+'logo.png' }]],
+  head: [['link', { rel:'icon', type:'image/png', sizes:'256x256', href:base+'logo.png' }]],
   srcExclude: ['ux-prototype.html', 'ux-study.md', 'stability-audit-0.7.md'],
   themeConfig: {
     logo:'/logo.png',

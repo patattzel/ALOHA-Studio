@@ -1,17 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
-  <defs>
-    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0f766e"/>
-      <stop offset="100%" stop-color="#115e59"/>
-    </linearGradient>
-    <linearGradient id="sun" x1="128" y1="54" x2="128" y2="154" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fef3c7"/>
-      <stop offset="100%" stop-color="#f59e0b"/>
-    </linearGradient>
-  </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <circle cx="128" cy="108" r="46" fill="url(#sun)"/>
-  <path d="M40 144 C78 124, 114 156, 152 138 C184 123, 206 132, 224 142 L224 210 C224 224, 212 236, 198 236 L58 236 C44 236, 32 224, 32 210 L32 148 Z" fill="#042f2e" opacity="0.52"/>
-  <path d="M36 168 C74 150, 118 182, 160 162 C190 148, 214 158, 228 168" stroke="#99f6e4" stroke-width="10" stroke-linecap="round"/>
-  <path d="M98 110 L118 86 L138 110 M105 103 L131 103" stroke="#0f766e" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 33" width="256" height="256">
+  <title>ALOHA Studio</title>
+  <path fill="#ff5429" d="M0 30 15 2H22L7 30Z M10 30 23 6 27 14 18 30Z M21 30 28 17 33 30Z"/>
 </svg>

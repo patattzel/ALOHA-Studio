@@ -1290,7 +1290,7 @@ function renderRoot(): void {
     app.innerHTML = `
       <div class="boot-screen">
         <div class="boot-card">
-          <div class="brand-mark" aria-hidden="true">A</div>
+          <div class="brand-mark" aria-hidden="true"></div>
           <div class="boot-title">ALOHA Studio</div>
           <div class="boot-subtitle">Connecting to your workspace…</div>
         </div>
@@ -1308,7 +1308,7 @@ function renderRoot(): void {
     app.innerHTML = `
       <div class="auth-screen">
         <div class="auth-card">
-          <div class="brand-mark" aria-hidden="true">A</div>
+          <div class="brand-mark" aria-hidden="true"></div>
           <div>
             <h1 class="page-title">Could not load ALOHA Studio</h1>
             <p class="page-subtitle">${escapeHtml(state.loadError || "Unexpected server error")}</p>
@@ -1380,7 +1380,7 @@ function renderAuthScreen(container: HTMLElement): void {
       <div class="auth-card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <div style="display:flex;align-items:center;gap:10px;">
-            <div class="brand-mark" aria-hidden="true">A</div>
+            <div class="brand-mark" aria-hidden="true"></div>
             <div>
               <h1 class="page-title" style="font-size:16px;">ALOHA Studio</h1>
               <p class="page-subtitle">Sign in to manage your live site</p>
@@ -1516,7 +1516,7 @@ function renderTopbar(): void {
 
   root.innerHTML = `
     <div class="topbar-left">
-      <div class="brand-mark" aria-hidden="true">A</div>
+      <div class="brand-mark" aria-hidden="true"></div>
       <div class="site-meta">
         <div class="site-title-row">
           <span class="site-name">${escapeHtml(config.siteName)}</span>
@@ -6187,7 +6187,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       <div class="modal-dialog is-lg" role="dialog" aria-label="ALOHA Studio Setup Wizard">
         <div class="modal-head">
           <div style="display:flex;align-items:center;gap:10px;">
-            <div class="brand-mark" aria-hidden="true">A</div>
+            <div class="brand-mark" aria-hidden="true"></div>
             <div>
               <h2 class="modal-title">Welcome to ALOHA Studio</h2>
               <div class="card-desc">Launch your live web app in 3 quick steps</div>

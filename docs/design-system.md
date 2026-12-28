@@ -2,6 +2,19 @@
 
 ALOHA Studio separates **what the Studio looks like** from **what generated apps look like** while sharing one disciplined CSS token language. Generated apps remain **100% zero-build, zero-CDN, and class-clean** (no Tailwind utility soup, no npm build pipelines).
 
+## Studio logo
+
+The orange geometric A (`#ff5429`) identifies ALOHA Studio. It appears on light and dark backgrounds with no tile behind it. Generated sites keep their own identity and favicon.
+
+Edit the root `logo.svg` to change the mark. Studio uses it for the interface and browser tab through `src/web/logo.svg`. Cloudron and the README use the transparent 256 × 256 PNG. To refresh both PNG files from the repository root, use librsvg and run
+
+```sh
+rsvg-convert logo.svg -o logo.png
+cp logo.png docs/public/logo.png
+```
+
+Use the same mark in the titles and posters of Studio walkthroughs.
+
 ---
 
 ## 1. Zero-Build Generated App Architecture ("ALOHA UI Kit")

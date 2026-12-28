@@ -1,6 +1,6 @@
 FROM ubuntu:24.04
 WORKDIR /opt/aloha-studio
-COPY package.json package-lock.json tsconfig*.json vite.config.ts CloudronManifest.json ./
+COPY package.json package-lock.json tsconfig*.json vite.config.ts CloudronManifest.json logo.svg ./
 COPY scripts scripts
 COPY src src
 COPY templates templates

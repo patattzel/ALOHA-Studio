@@ -1,4 +1,4 @@
-# ALOHA Studio
+# <img src="logo.png" width="36" height="36" alt="" align="absmiddle"> ALOHA Studio
 
 **Build, test and host web apps with AI on your own server.**
 

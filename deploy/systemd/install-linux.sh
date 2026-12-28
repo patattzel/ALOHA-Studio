@@ -27,7 +27,7 @@ trap 'rm -rf -- "$stage"' EXIT
 chmod 0755 "$stage"
 # Only package tracked application inputs. Never include the checkout's .env or data.
 git -c safe.directory="$PWD" archive HEAD package.json package-lock.json tsconfig*.json vite.config.ts \
-  CloudronManifest.json scripts src templates vendor lua deploy | tar -x -C "$stage"
+  CloudronManifest.json logo.svg scripts src templates vendor lua deploy | tar -x -C "$stage"
 bash "$stage/deploy/build-linux.sh"
 touch "$stage/.installed-by-aloha"
 install -d -m 0750 /etc/aloha-studio

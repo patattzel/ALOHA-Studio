@@ -14,6 +14,15 @@ import {
 const ROOT_DIR = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PKG_VERSION: string = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8")).version;
 
+test("Cloudron and the guide use the same Studio icon", () => {
+  const manifest = JSON.parse(readFileSync(join(ROOT_DIR, "CloudronManifest.json"), "utf8"));
+  const icon = readFileSync(join(ROOT_DIR, manifest.icon));
+  assert.deepEqual(icon, readFileSync(join(ROOT_DIR, "docs/public/logo.png")));
+  assert.equal(icon.readUInt32BE(16), 256);
+  assert.equal(icon.readUInt32BE(20), 256);
+  assert.deepEqual(readFileSync(join(ROOT_DIR, "src/web/logo.svg")), readFileSync(join(ROOT_DIR, "logo.svg")));
+});
+
 test("CloudronManifest.json passes community app verification", async () => {
   const result = await verifyProject({ rootDir: ROOT_DIR });
   assert.equal(result.version, PKG_VERSION);
