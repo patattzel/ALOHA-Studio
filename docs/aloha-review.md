@@ -53,7 +53,7 @@ Use **Test draft** in the workspace, then choose **Fix with AI** if a check fail
 
 Studio 0.12 runs the two fixture files locally in [offline Linux](offline.md) by default. You can skip the connection steps below for local tests. The remainder of this section describes the optional remote service. Once configured, it is required for every release.
 
-[AI account sign-in](../README.md#connect-an-ai-account-without-a-model-api-key) lets the agent work without a model API key. Studio uses the separate Kernbox token below to manage disposable VMs.
+[AI account sign-in](https://github.com/patattzel/ALOHA-Studio/blob/main/README.md#connect-an-ai-account-without-a-model-api-key) lets the agent work without a model API key. Studio uses the separate Kernbox token below to manage disposable VMs.
 
 Use a dedicated [Kernbox 0.16 account](https://github.com/patattzel/kernbox/tree/4bef477) with no secrets, private files, workspaces or shared mounts. Instance creation and deletion require a **full** personal access token. Grant it only to Studio. Rotate it regularly.
 

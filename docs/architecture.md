@@ -1,6 +1,8 @@
 # How ALOHA Studio runs a site
 
-Each Cloudron installation serves one application. The Cloudron manifest exposes one HTTP port, 3000. Visitors open `/`. Editors open `/_studio/` and sign in with Cloudron. The Node server handles Studio and forwards site requests to the application router. The default setup shares one origin. Treat people who can ship app JavaScript as trusted authors. A preview database separates data and does not give the browser a separate origin.
+Each installation serves one application. [Docker](docker.md) and [native Ubuntu](vps.md) share a Linux build and use separate OS accounts for Studio, the public app, the agent and browser checks. The local owner signs in at `/_studio/`. All persistent standalone data lives under `/var/lib/aloha-studio`. The visitor app and Studio share one configured origin.
+
+On Cloudron, each installation uses the platform identity service. The Cloudron manifest exposes one HTTP port, 3000. Visitors open `/`. Editors open `/_studio/` and sign in with Cloudron. The Node server handles Studio and forwards site requests to the application router. The default setup shares one origin. Treat people who can ship app JavaScript as trusted authors. A preview database separates data and does not give the browser a separate origin.
 
 ## From a request to a working edit
 
@@ -58,4 +60,4 @@ On Cloudron, Studio and the preview worker share the workspace group. Startup pr
 
 Use **History → Publish & hold** to leave the draft and database in place while switching the live code. Use a code-only restore to replace draft files. A full restore replaces the database and also uploads when the checkpoint includes them. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Checkpoints are scoped to the application and do not replace a whole-installation backup.
 
-Implementation references include [startup](../start.sh), [orchestration](../src/server/index.ts), [OpenResty management](../src/server/runtime/openresty-manager.ts), [routing](../src/server/app-router.ts), [history](../src/server/versioning/time-machine.ts) and [review and repair](../src/server/loops/self-heal.ts).
+Implementation references include [startup](https://github.com/patattzel/ALOHA-Studio/blob/main/start.sh), [orchestration](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/index.ts), [OpenResty management](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/runtime/openresty-manager.ts), [routing](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/app-router.ts), [history](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/versioning/time-machine.ts) and [review and repair](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/loops/self-heal.ts).

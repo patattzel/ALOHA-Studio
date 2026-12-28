@@ -9,3 +9,5 @@ data/
 /vendor/kernbox-runtime.tar.gz
 /vendor/alpine.erofs
 /vendor/debian.erofs
+
+/docs/.vitepress/cache/

@@ -1,12 +1,25 @@
 # ALOHA Studio
 
-**Build, test and host web apps with AI on your own Cloudron.**
+**Build, test and host web apps with AI on your own server.**
 
 Describe what people should be able to do in your app. ALOHA Studio turns that request into a working draft you can try, edit and publish. Visitors keep using the published version while you work.
 
-ALOHA Studio is an independent, [MIT-licensed](LICENSE) Community App for Cloudron 10+. It takes inspiration from André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html) — **A**gents, **L**apis (Lua), **O**penResty, **H**TMX and **A**lpine.js.
+ALOHA Studio is an independent, [MIT-licensed](LICENSE) project for Docker Compose, native Ubuntu and Cloudron 10+. It takes inspiration from André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html) — **A**gents, **L**apis (Lua), **O**penResty, **H**TMX and **A**lpine.js.
 
-> **Experimental.** Try Studio with sample data first. Keep a current Cloudron backup before making major changes to a live app.
+> **Experimental.** Try Studio with sample data first. Keep a current backup before making major changes to a live app.
+
+[Documentation](https://patattzel.github.io/ALOHA-Studio/) · [Three short video guides](https://patattzel.github.io/ALOHA-Studio/videos.html) · [Your first app](docs/getting-started.md)
+
+## Install without Cloudron
+
+Clone this repository and choose one path from its root. Both builds use the source on main. The Cloudron catalog tracks tagged releases separately.
+
+| Host | Command |
+| --- | --- |
+| [Docker Compose](docs/docker.md) | `docker compose up -d --build --wait` |
+| [Dedicated Ubuntu 24.04 VPS or bare metal](docs/vps.md) | `sudo bash deploy/systemd/install-linux.sh` |
+
+Open `http://127.0.0.1:3000/_studio/` and use **admin**. Follow the installation guide to read the generated owner password. For a remote host use [an SSH tunnel or an HTTPS reverse proxy](docs/operations.md). Keep a backup of the complete data directory. Standalone uses one local owner and has no Cloudron SSO or managed mail.
 
 ## Install on Cloudron
 
@@ -38,6 +51,8 @@ Choose **Fix with AI** on a failing draft to request a repair and a fresh check.
 **Preview unavailable** means the editor could not reach its own worker. Choose **Reload preview** to retry. Draft checks use a separate worker and can still pass. See [how to diagnose a preview outage](docs/architecture.md#when-the-preview-is-unavailable).
 
 ## Faster edits in the terminal
+
+In an [isolated Antigravity session](docs/isolated-agents.md), run `agy-auto` and describe the task. The agent can use a focused excerpt or request a full workspace run. Review proposed changes before applying them to the draft.
 
 The agy, Claude and Gemini quick launchers use your CLI permission settings. Review the requested access before approving changes. Start a fresh agy, Gemini, Claude Code, Codex or OpenCode session after updating. Studio installs the guide in the CLI profiles and keeps your app’s own rules in place. Run `aloha-context` to see owner notes, project observations, relevant files and tools. The CLI can send these notes to its provider, so leave private data and credentials out.
 

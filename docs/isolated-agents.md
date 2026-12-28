@@ -2,6 +2,8 @@
 
 Use **Isolate** in the Studio terminal when you want an agent to try an idea without writing to the working draft. You can compare its edits, bring them back or close the session. The regular CLI buttons still open connected tools with shared sign-in state and direct draft access. **Offline shell** is the small, network-free option for local experiments.
 
+<Film id="isolate" title="Choose a guest and review changes · 30 s" />
+
 ## Start a session
 
 1. Open **Isolate**, choose a CLI and check the download size and allowed destinations. Start the session. Only Studio administrators can use the terminal.
@@ -18,6 +20,18 @@ Use **Isolate** in the Studio terminal when you want an agent to try an idea wit
 | OpenCode | `opencode auth login` | `opencode` | 384 MiB |
 
 Each guest starts with a fresh home. Existing AI account connections, Studio tools, the host environment, the live database and uploads stay outside. Signing into the guest does not configure automatic reviews, repairs or the connected shell. The agent can use the credentials you provide inside this guest and may send source code to its provider. Use trusted CLI packages and remove secrets from source files. Provider policies, subscription eligibility and billing still apply. Some providers require an API key or device login. A redirect to a localhost callback in your browser cannot reach the guest.
+
+## Let Antigravity choose the scope
+
+In an isolated Antigravity guest, sign in and run `agy-auto`. At **Task**, describe the outcome. You can also pass one quoted instruction.
+
+```sh
+agy-auto 'Improve the contrast of .shift-card in static/css/components.css'
+```
+
+Use a path or selector from your app. If Studio can locate one small file or a bounded CSS excerpt, it asks the agent whether that context is enough. The agent can return replacement text or request a full run. The full run receives your original task in `/work`. Ambiguous tasks go straight to the regular CLI. An escalation may take two model runs and incur additional usage. A malformed reply stops the edit.
+
+This choice applies to isolated Antigravity on the main branch. It keeps your selected provider. Plain `agy` opens the regular interactive agent. Other CLIs use their own workflows. You still decide whether to bring the edits back to Studio.
 
 ## Quick edits with Antigravity
 

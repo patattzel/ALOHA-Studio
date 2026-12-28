@@ -1,0 +1,39 @@
+:root {
+  --vp-c-brand-1:#076961;
+  --vp-c-brand-2:#075d56;
+  --vp-c-brand-3:#08736a;
+  --vp-c-brand-soft:#08736a13;
+  --vp-c-bg:#fffdf8;
+  --vp-c-bg-alt:#f7f4ec;
+  --vp-c-bg-soft:#f5f3eb;
+  --vp-c-text-1:#163432;
+  --vp-c-text-2:#445e59;
+  --vp-button-brand-bg:#076961;
+  --vp-button-brand-text:#fff;
+}
+.dark {
+  --vp-c-brand-1:#7edcca;
+  --vp-c-brand-2:#45b3a0;
+  --vp-c-brand-3:#177b6f;
+  --vp-c-brand-soft:#95ecd21c;
+  --vp-c-bg:#10201f;
+  --vp-c-bg-alt:#0b1918;
+  --vp-c-bg-soft:#192e2c;
+  --vp-c-text-1:#fcf9ef;
+  --vp-c-text-2:#b9cec7;
+}
+.VPHome .VPHero .image-container{width:100%;height:auto;transform:none}
+.VPHome .VPHero .image{margin:0}
+.VPHome .VPHero .text{font-size:clamp(32px,3.3vw,51px);line-height:1.1;max-width:510px;letter-spacing:-.04em}
+.VPHome .VPHero .tagline{font-size:20px;line-height:1.48;max-width:475px}
+.VPHome .VPHero .name{font-size:21px;line-height:2.25;letter-spacing:-.01em}
+@media (min-width:960px) {
+ .VPHome .VPHero .main{width:44%;max-width:44%;padding-right:25px}
+ .VPHome .VPHero .image{width:56%;flex-grow:1;align-items:center}
+}
+@media (max-width:959px) {
+ .VPHome .VPHero .image{order:3;width:100%;max-width:620px;align-self:center}
+ .VPHome .VPHero .tagline{margin:auto;font-size:18px}
+ .VPHome .VPHero .text{margin:auto}
+ .VPHome .VPHero{padding-bottom:10px}
+}

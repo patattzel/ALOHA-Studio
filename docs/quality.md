@@ -1,6 +1,6 @@
 # ALOHA Studio · Test an existing app
 
-1. Make a Cloudron backup. In **History**, choose **Hold live version**. A hold keeps the current code online while the live database and uploads continue to change.
+1. Create a Cloudron backup or [back up your standalone installation](operations.md#back-up-and-restore). In **History**, choose **Hold live version**. A hold keeps the current code online while the live database and uploads continue to change.
 2. Open **Site & Access → Project memory & limits**. Write a decision such as “Keep registration usable without a mouse.” Enter a daily AI limit if needed.
 3. Choose **Test draft** in the workspace. On a phone, tap **Tests → Test draft**. For the first comparison, Studio replays the published code with a disposable database. The draft gets another fresh database and uploads directory. No production accounts, uploads or database rows are copied.
 4. Choose **View report** or tap **Tests**. On a phone, switch between **Live** and **Draft** to see each screenshot at full width. Choose a width to compare the last published code with the checked draft. Review the date, tree ID, tested paths, warnings and local timings. Download the JSON report if you need to keep it.
