@@ -90,8 +90,12 @@ test("History holds a live version across Turbo edits, manual selection, restart
       data: { mode: "code_and_data", sha: first }
     })).status(), 400);
     const db = new DatabaseSync(platform.timeMachine.options.appDbPath);
-    db.exec("CREATE TABLE intact(v TEXT); INSERT INTO intact VALUES ('kept')");
-    db.close();
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.exec("CREATE TABLE intact(v TEXT); INSERT INTO intact VALUES ('kept')");
+    } finally {
+      db.close();
+    }
     await page.tap('[data-live-sha="' + first + '"]');
     await page.waitForFunction(sha => document.querySelector(".live-control")?.textContent?.includes(sha), first.slice(0, 7));
     assert.equal(cfg().publishedCommitSha, first);
@@ -106,8 +110,13 @@ test("History holds a live version across Turbo edits, manual selection, restart
     assert.equal(cfg().publishedCommitSha, first);
     assert.doesNotMatch(await live(), /Still a draft/);
     const check = new DatabaseSync(platform.timeMachine.options.appDbPath);
-    assert.equal(check.prepare("SELECT v FROM intact").get()?.v, "kept");
-    check.close();
+    try {
+      // Match the application's wait for a transient lock during restart.
+      check.exec("PRAGMA busy_timeout = 5000");
+      assert.equal(check.prepare("SELECT v FROM intact").get()?.v, "kept");
+    } finally {
+      check.close();
+    }
     const api = await browser.newContext();
     await api.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
     const release = (expectedLiveSha: string) => api.request.post(platform.studioUrl + "/api/publish", {
