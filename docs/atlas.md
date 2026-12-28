@@ -27,4 +27,4 @@ Sign in with `agy login --no-browser` in the isolated guest. Ask for a visible c
 agy-auto 'In static/css/atlas.css give .urgent a pale amber background and a bold orange left border.'
 ```
 
-Open **Review changes**. Check the actual file and apply only the change you want. Private sites use Instant Live by default. Check the urgent card, test on a narrow viewport and close the guest. Run the included UI journey in Studio to check navigation without creating tickets. For other CLIs see [Isolated agents](./isolated-agents).
+Private sites start with Instant Live. In **History**, choose **Hold live version** before importing, or switch to Safe publishing. Return to the guest and open **Review changes**. Check the actual file, select **Close guest after applying** and choose **Apply to draft**. Check the urgent card in Preview, including a narrow viewport. Run **Test draft**, then publish the tested version in History. Run the included UI journey in Studio to check navigation without creating tickets. For other CLIs see [Isolated agents](./isolated-agents).
