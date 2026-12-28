@@ -5,11 +5,11 @@ import { chmodSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symli
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("preview setup preserves database contents and normalizes only SQLite files owned by the caller", t => {
+for (const file of ["test.db","app.db"]) test(file + " setup preserves contents and only normalizes SQLite files owned by the caller", t => {
   const dir = mkdtempSync(join(tmpdir(), "preview-db-"));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
-  const db = join(dir, "test.db");
-  const setup = () => execFileSync(process.execPath, ["scripts/prepare-preview-db.mjs", dir]);
+  const db = join(dir, file);
+  const setup = () => execFileSync(process.execPath, ["scripts/prepare-preview-db.mjs", dir, file === "app.db" ? "live" : "preview"]);
   setup();
   assert.equal(statSync(db).mode & 0o777, 0o660);
   for (const path of [db, db + "-wal", db + "-shm"]) {

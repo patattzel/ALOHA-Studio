@@ -4,10 +4,11 @@ import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync } from
 import { join } from "node:path";
 
 const dir = process.argv[2];
+const main = process.argv[3] === "live" ? "app.db" : "test.db";
 const parent = lstatSync(dir);
 if (!parent.isDirectory() || parent.gid !== process.getgid()) throw Error("Unexpected preview directory");
 for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-  const path = join(dir, "test.db" + suffix);
+  const path = join(dir, main + suffix);
   const st = lstatSync(path, { throwIfNoEntry: false });
   if (!st && (suffix || parent.uid !== process.getuid())) continue;
   if (st && (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid() || st.gid !== parent.gid)) continue;

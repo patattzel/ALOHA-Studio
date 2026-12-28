@@ -18,6 +18,7 @@ test("Unconfigured existing sites block mobile defects with no test plan, VM or 
     const sha = platform.eventsDb.getSiteConfig()!.publishedCommitSha;
     assert.equal(existsSync(join(tm.options.appRepoDir, "ui-checks.json")), false);
     for (const [html, reason] of [
+      ['<label class="aloha-sr-only" style="position:static;display:block;width:20px;height:20px;overflow:hidden;white-space:nowrap">An actually clipped label</label>', /text clipped/],
       ['<div style="width:360px">Too wide</div>', /320px .*Horizontal overflow/],
       ['<button style="width:12px;height:12px;padding:0">x</button>', /Touch target too small/],
       ['<div style="width:40px;overflow:hidden"><button style="width:130px">clip</button></div>', /clipped/],

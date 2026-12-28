@@ -3551,8 +3551,8 @@ function renderDataTab(main: HTMLElement): void {
       <div class="page-container">
         <div class="page-header">
           <div>
-            <h1 class="page-title">Data, Users &amp; Cloudron Mail</h1>
-            <p class="page-subtitle">Manage registered app users, inspect or edit tables, and monitor Cloudron email delivery.</p>
+            <h1 class="page-title">${state.bootstrap?.standalone ? "Data &amp; Users" : "Data, Users &amp; Cloudron Mail"}</h1>
+            <p class="page-subtitle">Manage registered app users and inspect or edit tables.</p>
           </div>
           <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
             <div class="subtabs" role="tablist" aria-label="Data subsections">
@@ -3566,7 +3566,7 @@ function renderDataTab(main: HTMLElement): void {
                 <span>Tables</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.tables.length)}</span>
               </button>
-              <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail">
+              <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
                 ${icon("mail", 14)}
                 <span><span class="btn-label-desktop">Cloudron </span>Mail</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.mailLogs.length)}</span>
@@ -4564,7 +4564,7 @@ function renderShareAiTab(main: HTMLElement): void {
                 <input id="settings-agent-review" type="checkbox" ${config.agentConfig.agentReviewEnabled ? "checked" : ""} />
                 <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Turbo publishes fixes automatically.</span>
               </label>
-              <label class="check-row">
+              <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
                 <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
                 <span>Enable Cloudron Mail</span>
               </label>
@@ -5322,7 +5322,7 @@ function renderModal(): void {
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
-            <label class="field" ${owner ? 'style="display:none"' : ""}>
+            <label class="field">
               <span class="field-label">Display Name</span>
               <input id="cu-name" class="input" type="text" required placeholder="Anna Schmidt" />
             </label>

@@ -8,9 +8,9 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     ports:
-      - "127.0.0.1:${{ALOHA_PORT:-3000}:3000"
+      - "127.0.0.1:${ALOHA_PORT:-3000}:3000"
     environment:
-      ALOHA_STUDIO_ORIGIN: "${{ALOHA_STUDIO_ORIGIN:-http://127.0.0.1:${{ALOHA_PORT:-3000}}"
+      ALOHA_STUDIO_ORIGIN: "${ALOHA_STUDIO_ORIGIN:-http://127.0.0.1:${ALOHA_PORT:-3000}}"
     volumes:
       - studio-data:/var/lib/aloha-studio
     tmpfs:

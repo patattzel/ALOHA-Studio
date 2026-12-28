@@ -1,0 +1,47 @@
+name: Standalone installs
+on:
+  push:
+    paths-ignore: ["docs/**", "*.md", ".github/workflows/docs.yml"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build, start, sign in and recreate with the same volume
+        run: |
+          set -euo pipefail
+          docker compose config -q
+          docker compose up --build --wait --wait-timeout 120
+          docker compose exec -T -u aloha-studio studio node/bin/node scripts/standalone-smoke.mjs
+          docker compose exec -T -u aloha-agent studio test ! -r /var/lib/aloha-studio/studio/admin-bootstrap-password.txt
+          docker compose exec -T -u aloha-app studio test ! -r /var/lib/aloha-studio/studio/events.db
+          docker compose exec -T studio sh -c 'echo keep > /var/lib/aloha-studio/probe'
+          docker compose up --force-recreate --wait --wait-timeout 120
+          docker compose exec -T studio grep -qx keep /var/lib/aloha-studio/probe
+          docker compose exec -T -u aloha-studio studio node/bin/node scripts/standalone-smoke.mjs
+      - if: failure()
+        run: docker compose logs --tail 50
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install from source and check the systemd service
+        run: |
+          set -euo pipefail
+          sudo bash deploy/systemd/install-linux.sh
+          cd /opt/aloha-studio
+          sudo -u aloha-studio node/bin/node scripts/standalone-smoke.mjs
+          sudo -u aloha-agent test ! -r /var/lib/aloha-studio/studio/admin-bootstrap-password.txt
+          sudo -u aloha-app test ! -r /var/lib/aloha-studio/studio/events.db
+          sudo -u aloha-studio env HOME=/var/lib/aloha-studio/studio ALOHA_DEMO=fresh-test-vm \
+            PLAYWRIGHT_BROWSERS_PATH=/opt/aloha-browsers node/bin/node scripts/capture-guide.mjs
+          sudo systemctl restart aloha-studio
+          curl --retry 25 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:3000/ | grep -q 'Volunteer Shift Planner'
+          sudo -u aloha-studio node/bin/node scripts/standalone-smoke.mjs
+      - if: failure()
+        run: sudo journalctl -u aloha-studio --no-pager -n 40

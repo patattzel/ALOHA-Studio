@@ -7,8 +7,8 @@ RUN_DIR=/run/aloha
 LAUNCHER_SOCK=$RUN_DIR/launcher.sock
 export PATH="$CODE_DIR/node/bin:$CODE_DIR/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export ALOHA_STANDALONE=1 NODE_ENV=production PLAYWRIGHT_BROWSERS_PATH=/opt/aloha-browsers
-export HOST="${{HOST:-127.0.0.1}" PORT="${{PORT:-3000}" LIVE_PORT=3001
-[[ $EUID == 0 && -z ${{ALOHA_DISABLE_SETPRIV:-} && -z ${{ALOHA_DEV_AUTH:-} && -z ${{ALOHA_DEV_PASSWORD:-} ]] ||
+export HOST="${HOST:-127.0.0.1}" PORT="${PORT:-3000}" LIVE_PORT=3001
+[[ $EUID == 0 && -z ${ALOHA_DISABLE_SETPRIV:-} && -z ${ALOHA_DEV_AUTH:-} && -z ${ALOHA_DEV_PASSWORD:-} ]] ||
   { echo "Start via Compose or systemd. Dev auth and disabling setpriv are forbidden." >&2; exit 1; }
 
 CLOUDRON_UID=$(id -u aloha-studio)
@@ -46,6 +46,12 @@ HOME="$DATA_DIR/agent-home" setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --
     fi
     if [ ! -e .bashrc ]; then echo "PS1=\"aloha:\\W $ \"" > .bashrc; fi
   '
+# sqlite3 creates 0644 files even with a group-friendly umask. Prepare the
+# database and any legacy sidecars as their actual owners before opening it.
+for owner in "$APP_UID" "$CLOUDRON_UID"; do
+  setpriv --reuid="$owner" --regid="$APP_GID" --clear-groups --no-new-privs \
+    node "$CODE_DIR/scripts/prepare-preview-db.mjs" "$DATA_DIR/app/data" live
+done
 setpriv --reuid="$APP_UID" --regid="$APP_GID" --clear-groups --no-new-privs \
   sqlite3 "$DATA_DIR/app/data/app.db" "PRAGMA journal_mode=WAL;" >/dev/null
 source "$CODE_DIR/scripts/run-services.sh"

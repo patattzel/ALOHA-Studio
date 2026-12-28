@@ -294,3 +294,47 @@ printf '\n<aloha-edit>\n  p{color:red}\n</aloha-edit>\n\n'
   term.close();
   await done.promise;
 });
+
+test("agy-auto leaves scope to the agent, escalates only on an explicit signal and never executes returned instructions",runtime,async t=>{
+  const dir = fixture(t), cache=join(dir,".cache"), bin=join(cache,"agy-"+guestAgents.agy.version);
+  mkdirSync(bin,{recursive:true});
+  writeFileSync(join(dir,"card.css"),".card{}\n");
+  writeFileSync(join(bin,"agy"),`#!/bin/bash
+set -eu
+if [[ $2 == -p ]]; then
+  [[ $PWD == /work && $# == 3 ]] || exit 7
+  echo "full $3" >>/tmp/model
+  exit
+fi
+[[ $2 == --effort && $8 == *"Decide whether"* && $8 == *".card"* ]]
+echo focused >>/tmp/model
+case "$8" in
+  *DELEGATE*) echo '<aloha-full/>';;
+  *BROKEN*) echo '<aloha-full/> bogus';;
+  *) printf '%s\\n' '<aloha-edit>' '.card{color:red}' '</aloha-edit>';;
+esac
+`,{mode:0o755});
+  const done=completion();
+  let output="";
+  const term=await openGuest({cwd:dir,command:"",args:[],env:{},cols:110,rows:35},{
+    onData:s=>output+=s,onExit:done.resolve},60000,{name:"agy",cache});
+  t.after(()=>term.close());
+  const checks=[
+    "set -e",
+    "agy-auto 'Style .card'",
+    "grep -q red card.css",
+    "agy-auto 'DELEGATE card.css'",
+    "grep -qx 'full DELEGATE card.css' /tmp/model",
+    "agy-auto 'BROKEN card.css' && exit 1",
+    "agy-auto 'Investigate all routes'",
+    "grep -qx 'full Investigate all routes' /tmp/model",
+    "test $(wc -l </tmp/model) = 5",
+    "echo ROUT'ED'"
+  ];
+  term.write("("+checks.join("; ")+")\r");
+  for(let i=0;i<160&&!output.includes("ROUTED");i++)await new Promise(r=>setTimeout(r,100));
+  assert.ok(output.includes("ROUTED"),output.slice(-650));
+  assert.equal(readFileSync(join(dir,"card.css"),"utf8"),".card{}\n");
+  term.close();
+  await done.promise;
+});

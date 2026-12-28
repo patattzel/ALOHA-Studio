@@ -49,7 +49,10 @@ const agentSetup = `
 cp /tmp/tools/lib/ld-musl-aarch64.so.1 /lib/
 echo /tmp/tools/usr/lib >/etc/ld-musl-aarch64.path
 chown -R user:user /work
-if test -f /seed/agy-quick; then install -m 755 /seed/agy-quick /usr/local/bin/agy-quick; fi
+if test -f /seed/agy-quick; then
+  install -m 755 /seed/agy-quick /usr/local/bin/agy-quick
+  ln -s agy-quick /usr/local/bin/agy-auto
+fi
 if test -x /opt/cli/node; then
   printf '%s\\n' '#!/bin/sh' 'exec /opt/cli/node /opt/cli/package/bundle/gemini.js "$@"' >/usr/local/bin/gemini
   chmod +x /usr/local/bin/gemini

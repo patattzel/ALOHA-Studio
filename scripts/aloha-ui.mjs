@@ -129,6 +129,11 @@ function measureLayout() {
     const style = getComputedStyle(el);
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
         el.closest("[inert],[aria-hidden=true]") || !el.clientWidth) continue;
+    // Screen-reader labels deliberately occupy a clipped pixel. A class name
+    // alone must never exempt a visible label from the overflow checks.
+    if (el.matches("label") && style.position === "absolute" && el.clientWidth <= 1 &&
+        el.clientHeight <= 1 && style.overflow === "hidden" &&
+        style.clip === "rect(0px, 0px, 0px, 0px)") continue;
     // Compare text runs, not entire cards that intentionally contain other elements.
     if (el.matches("h1,h2,h3,p") && textRects.length < 250 && el.textContent.trim()) {
       const range = document.createRange();
