@@ -60,7 +60,9 @@ for (const browserType of [firefox, webkit]) {
       await page.tap(".terminal-reader [data-all]");
       assert.match(await page.locator("body").getAttribute("data-copied") || "", /1199\s+1200/);
       await page.tap(".terminal-reader [data-done]");
-      assert.equal(await reader.count(), 0);
+      // dialog.close() queues a close event. WebKit can finish the tap before
+      // that handler removes the dialog and its selection listener.
+      await reader.waitFor({ state: "detached" });
     } finally {
       await browser.close();
       await platform.stop();
