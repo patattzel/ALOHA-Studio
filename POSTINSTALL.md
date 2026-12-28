@@ -12,4 +12,6 @@ Your live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.
 8. Start a new CLI session to use the [shared notebook and local agent tools](https://github.com/patattzel/ALOHA-Studio/blob/v0.13.0/docs/quality.md#local-tools-for-studio-agents) without an extra token. Optional [remote MCP setup and access controls](https://github.com/patattzel/ALOHA-Studio/blob/v0.13.0/docs/quality.md#connect-an-mcp-client) are available under **Connect an MCP client**.
 9. On a phone, swipe inside the terminal to scroll. Tap **Copy** to select text or copy the full buffer. Keep login codes private.
 
+Use [**Isolate**](https://github.com/patattzel/ALOHA-Studio/blob/v0.13.0/docs/isolated-agents.md) to choose a CLI in a temporary Debian session with separate sign-in and reviewed edits. The regular agent buttons still have direct draft access.
+
 Use **Offline shell** for temporary experiments. Agent CLIs can run `aloha-agent sandbox "luajit -v"`. Lua and SQL fixture tests run locally by default. [Remote Kernbox checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.13.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.

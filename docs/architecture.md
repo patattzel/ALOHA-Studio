@@ -27,7 +27,9 @@ Use synthetic data. The migration copy can contain real records. AI reviews can 
 
 ## Process boundaries and deployment
 
-The container starts a launcher on a Unix socket and drops privileges for Studio. The launcher starts the CLI, preview, test and live processes with scoped Linux user and group permissions. Preview and test use the same numeric user with different group contexts. The preview shares the workspace group with the CLI. Linux permissions and separate paths are the local boundaries. Studio does not boot a guest kernel for each agent.
+The container starts a launcher on a Unix socket and drops privileges for Studio. The launcher starts the CLI, preview, test and live processes with scoped Linux user and group permissions. Preview and test use the same numeric user with different group contexts. The preview shares the workspace group with the CLI. Linux permissions and separate paths are the local boundaries. Those boundaries apply to connected sessions.
+
+[Isolate](isolated-agents.md) boots one on-demand Debian kernel in a separate, permission-restricted Node process for the chosen CLI. A private, versioned tool cache supplies the read-only executable. The guest gets a temporary home, provider-specific TLS network policy and a filtered source copy. Only the owning administrator can attach or approve a frozen edit proposal. Approval is single-use and bound to the WebSocket attachment. Studio validates the proposal and checks the draft under the workspace lock. The existing preview and history pipeline handles accepted edits.
 
 [Offline Linux](offline.md) runs in a separate Node child process on demand. Each guest has a read-only in-memory seed and disposable writable storage. Project tests in `tests/kernbox.lua` or `tests/kernbox.sql` use this runtime by default. If [remote Kernbox](aloha-review.md#automated-kernbox-release-checks) is configured it remains required. Regular preview and Firefox checks run inside the Studio installation.
 

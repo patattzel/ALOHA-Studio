@@ -2,7 +2,7 @@
 
 ## Current milestone · 0.12
 
-[Offline Linux](docs/offline.md) provides bounded experiment and fixture execution in Studio. Before 1.0, the remaining work includes isolating whole account-backed CLI sessions, per-user session ownership, sustained memory and recovery testing, and additional review of the shared browser origin. Earlier milestones below are historical plans. See [architecture](docs/architecture.md) for the current topology.
+[Offline Linux](docs/offline.md) provides bounded experiment and fixture execution in Studio. Before 1.0, the remaining work includes testing [isolated CLI sessions](docs/isolated-agents.md) with every supported provider account, extending ownership controls to connected terminals, sustained memory and recovery testing, and additional review of the shared browser origin. Earlier milestones below are historical plans. See [architecture](docs/architecture.md) for the current topology.
 
 ## Phase 0 · Concept, Architecture & UX Study (Completed)
 

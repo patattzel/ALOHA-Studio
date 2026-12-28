@@ -1,5 +1,7 @@
 # Offline Linux in ALOHA Studio
 
+For a complete CLI session with limited provider access and reviewable edits, see [Isolated agents](isolated-agents.md). The rest of this guide covers the offline Alpine environment.
+
 Use **Offline shell** to try a script without changing the site. Studio copies the current draft to `/work` in a fresh Alpine Linux guest. You can create files, run LuaJIT and try SQL on a blank SQLite database. Select **Back to Shell** to resume your connected terminal. Select the × on the Offline tab to discard it. **Restart** takes a new copy. Switching tabs leaves the existing copy in place.
 
 ```sh
