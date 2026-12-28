@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { guestAgents } from "../src/shared/guest-agents.js";
+import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { firefox } from "playwright-core";
@@ -52,6 +53,12 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     }
     await page.tap("#mob-btn-chat");
     await page.setViewportSize({ width: 320, height: 568 });
+    await page.tap("#btn-wb-isolate");
+    await page.selectOption(".guest-dialog select","codex");
+    await inside(".guest-dialog, .guest-dialog select, .guest-dialog button");
+    assert.equal(await page.locator(".guest-dialog option").count(),6);
+    assert.match(await page.innerText(".guest-budget"),/codex login/);
+    await page.click(".guest-dialog footer button:first-child");
     for (const tab of ["data", "history", "settings"]) {
       await page.tap(`[data-nav-tab="${tab}"]`);
       if (tab === "data") {
@@ -86,6 +93,28 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.waitForSelector("#btn-wb-upload-img", {state:"visible"});
       await page.click('[data-wb-close="sandbox"]');
       await page.waitForSelector('[data-wb-session="sandbox"]', {state:"detached"});
+    }
+    if (existsSync("vendor/debian.erofs")) {
+      // Exercise the actual guest and approval protocol without downloading a vendor CLI.
+      mkdirSync(join(root,"studio/guest-tools","agy-"+guestAgents.agy.version), {recursive:true});
+      await page.click("#btn-wb-isolate");
+      await page.selectOption(".guest-dialog select","agy");
+      await page.click(".guest-dialog .btn-primary");
+      await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("isolated /work"));
+      await page.locator("#workbench-xterm").click();
+      await page.keyboard.type("echo 'p{}' >review.css && echo RE'ADY'");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#workbench-xterm")?.textContent?.includes("READY"));
+      await page.click("#btn-wb-isolate");
+      await page.waitForSelector(".guest-review pre");
+      assert.match(await page.innerText(".guest-review pre"),/p\{\}/);
+      const target = join(root,"app/repo/review.css");
+      assert.equal(existsSync(target),false);
+      await page.click(".guest-review .btn-primary");
+      await page.getByText(/file\(s\) applied/).first().waitFor();
+      assert.equal(readFileSync(target,"utf8"),"p{}\n");
+      await page.click('[data-wb-close="guest-agy"]');
+      await page.waitForSelector('[data-wb-session="guest-agy"]', {state:"detached"});
     }
     await page.click("#btn-wb-guide");
     await page.waitForSelector("#btn-close-side-drawer");

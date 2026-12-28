@@ -10,3 +10,4 @@ test/
 
 vendor/alpine.erofs
 vendor/kernbox-runtime.tar.gz
+vendor/debian.erofs

@@ -1,6 +1,7 @@
 // A separate process per kernel lets the OS reclaim Wasm memory immediately.
-// Only Studio supplies the seed. Never attach a native directory or a network.
-import { createKernel, MemoryFs } from "unkernel/node";
+// Offline jobs have no network. Agent shells mount only one read-only CLI package.
+import { createKernel, MemoryFs, nodeFs } from "unkernel/node";
+import { agentNetwork } from "./guest-network.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 const vendor = name => fileURLToPath(new URL("../vendor/" + name, import.meta.url));
@@ -22,10 +23,57 @@ const env = {
   TERM: "xterm-256color"
 };
 
+// Collect from a separate process, independent of the PTY. Treat all bytes as
+// untrusted, including filenames. The parent validates the snapshot again.
+async function review(vm) {
+  const script = `set -e
+cd /work
+find . -xdev -maxdepth 13 -name '.*' ! -name . -prune -o -type f -links 1 \\( -iname '*.lua' -o -iname '*.etlua' -o -iname '*.css' -o -iname '*.html' -o -iname '*.js' -o -iname '*.mjs' \\) -exec /bin/bash -ec '
+  for file do
+    printf "%s\\0" "$file"
+    base64 -w0 < "$file"
+    printf "\\n"
+  done
+' bash {} +`;
+  const task = await vm.spawn("/bin/bash", ["-c", script], {user:1000,pty:false,cwd:"/work"});
+  await task.stdin.close();
+  let remaining = 6 * 1024 * 1024;
+  async function read(stream) {
+    const chunks = [];
+    for await (const chunk of stream) {
+      if ((remaining -= chunk.length) < 0) throw Error("Review exceeds 4 MiB");
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  const [data, err, end] = await Promise.all([read(task.stdout), read(task.stderr), task.ended]);
+  if (err || end.type !== "exit" || end.code) throw Error("Could not read the guest copy.");
+  return data;
+}
+
+const agentSetup = `
+cp /tmp/tools/lib/ld-musl-aarch64.so.1 /lib/
+echo /tmp/tools/usr/lib >/etc/ld-musl-aarch64.path
+chown -R user:user /work
+if test -x /opt/cli/node; then
+  printf '%s\\n' '#!/bin/sh' 'exec /opt/cli/node /opt/cli/package/bundle/gemini.js "$@"' >/usr/local/bin/gemini
+  chmod +x /usr/local/bin/gemini
+fi`;
+const agentEnv = {
+  ...env, LD_LIBRARY_PATH:"", PATH: "/opt/cli:" + env.PATH, PS1: "isolated \\w $ ", HISTFILE: "/dev/null",
+  GODEBUG:"asyncpreemptoff=1", GOMAXPROCS:"1", GOMEMLIMIT:"125MiB",
+  JSC_useJIT:"false", JSC_useConcurrentGC:"false", UV_THREADPOOL_SIZE:"1",
+  NODE_OPTIONS:"--max-old-space-size=200", NO_BROWSER:"true", BROWSER:"false",
+  DISABLE_AUTOUPDATER:"1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1",
+  OPENCODE_DISABLE_AUTOUPDATE:"true", OPENCODE_DISABLE_MODELS_FETCH:"true"
+};
+
 async function run(job) {
+  const agent = job.kind === "terminal" && job.agent;
   const vm = await createKernel({
-    distro: vendor("alpine.erofs"), worker: false,
-    memoryMiB: job.kind === "release" ? 128 : 64, memoryFallbackMiB: []
+    distro: vendor(agent ? "debian.erofs" : "alpine.erofs"), worker: false,
+    ...(agent ? {net:agentNetwork(agent.hosts)} : {}),
+    memoryMiB: agent ? agent.memory : job.kind === "release" ? 128 : 64, memoryFallbackMiB: []
   });
   try {
     const seed = new MemoryFs();
@@ -40,15 +88,19 @@ async function run(job) {
       }
       seed.writeFile("/runtime.tgz", readFileSync(vendor("kernbox-runtime.tar.gz")));
       await vm.mount("/seed", seed, { readOnly: true });
-      const init = await vm.exec("/bin/sh", ["-c", setup], { user: 0, timeout: 10000 });
+      if (agent) await vm.mount("/opt/cli", nodeFs(agent.dir), {readOnly:true});
+      const init = await vm.exec("/bin/sh", ["-c", setup + (agent ? agentSetup : "")], { user: 0, timeout: 10000 });
       if (init.exitCode !== 0) throw Error("Guest initialization failed: " + init.stderr.slice(-200));
     }
 
     if (job.kind === "terminal") {
-      const tty = await vm.spawn("/bin/sh", ["-i"], {
-        user: 0, cwd: "/work", env, cols: job.cols, rows: job.rows
+      const tty = await vm.spawn(agent ? "/bin/bash" : "/bin/sh", agent ? ["--norc","-i"] : ["-i"], {
+        user: agent ? 1000 : 0, cwd: "/work", env: agent ? agentEnv : env, cols: job.cols, rows: job.rows
       });
       process.on("message", msg => {
+        if (msg.type === "review" && agent) {
+          void review(vm).then(data => send({type:"review",data}), err => send({type:"review",message:err.message}));
+        }
         if (msg.type === "write") void tty.write(msg.data).catch(() => {});
         if (msg.type === "resize") tty.resize(msg.cols, msg.rows);
       });

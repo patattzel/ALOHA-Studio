@@ -40,24 +40,7 @@ export async function preparePackage(tool: CliToolDefinition, release: Release, 
   if (tool.installMethod === "agy-script") {
     if (process.platform !== "linux" || process.arch !== "x64" || !release.url || !release.sha512)
       throw Error("Use the latest Linux x64 build or a saved Antigravity version.");
-    const resp = await fetch(release.url, { redirect: "error", signal: AbortSignal.timeout(180000) });
-    if (!resp.ok || !resp.body) throw Error("Antigravity download failed.");
-    const archive = join(dir, "download.tgz");
-    const hash = createHash("sha512");
-    let bytes = 0;
-    async function* verify() {
-      const reader = resp.body!.getReader();
-      for (;;) {
-        const { done, value: chunk } = await reader.read();
-        if (done) break;
-        bytes += chunk.length;
-        if (bytes > 512 * 1024 * 1024) throw Error("CLI download too large.");
-        hash.update(chunk);
-        yield chunk;
-      }
-    }
-    await pipeline(verify(), createWriteStream(archive, { flags: "wx", mode: 0o600 }));
-    if (hash.digest("hex") !== release.sha512) throw Error("Antigravity checksum mismatch.");
+    const archive = await verifiedArchive(release.url, release.sha512, dir);
     await exec("tar", ["-xzf", archive, "--no-same-owner", "antigravity"], { cwd: dir, env, timeout: 60000 });
     unlinkSync(archive);
     const binary = join(dir, "antigravity");
@@ -76,4 +59,26 @@ export async function preparePackage(tool: CliToolDefinition, release: Release, 
     ? native : join(dir, "node_modules", ".bin", tool.binaryName));
   if (!path.startsWith(realpathSync(dir) + sep) || !lstatSync(path).isFile()) throw Error("Invalid CLI executable.");
   return path;
+}
+
+export async function verifiedArchive(url: string, sha512: string, dir: string) {
+  const resp = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(180000) });
+  if (!resp.ok || !resp.body) throw Error("CLI download failed.");
+  const archive = join(dir, "download.tgz");
+  const hash = createHash("sha512");
+  let bytes = 0;
+  async function* verify() {
+    const reader = resp.body!.getReader();
+    for (;;) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
+      bytes += chunk.length;
+      if (bytes > 512 * 1024 * 1024) throw Error("CLI download too large.");
+      hash.update(chunk);
+      yield chunk;
+    }
+  }
+  await pipeline(verify(), createWriteStream(archive, { flags: "wx", mode: 0o600 }));
+  if (hash.digest("hex") !== sha512) throw Error("CLI checksum mismatch.");
+  return archive;
 }

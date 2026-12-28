@@ -1,7 +1,7 @@
 name: Studio test image
 on:
   push:
-    branches: [codex/isolated-agent-runtime]
+    branches: [codex/isolated-agent-runtime, codex/isolated-account-agent]
     paths-ignore: ["docs/**", "*.md", "test/**"]
 permissions:
   contents: read

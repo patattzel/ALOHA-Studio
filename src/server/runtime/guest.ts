@@ -1,3 +1,5 @@
+import { guestAgents, type GuestAgent } from "../../shared/guest-agents.js";
+import { prepareGuestTool } from "./guest-tools.js";
 import { fork } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -53,13 +55,15 @@ export function sourceFiles(directory: string): Files {
   return files;
 }
 
-function launch() {
+function launch(dir?: string) {
   if (!guestAvailable()) throw Error("Guest files missing. Build the Studio runtime first.");
   return fork(script, [], {
     cwd: root, serialization: "advanced", silent: true,
     env: {PATH:"/usr/bin:/bin", HOME:"/tmp"},
     execArgv: ["--max-old-space-size=128", "--permission",
-      "--allow-fs-read=" + script, "--allow-fs-read=" + join(root,"node_modules") + "/",
+      "--allow-fs-read=" + script,
+      "--allow-fs-read=" + join(root,"scripts/guest-network.mjs"),
+      ...(dir ? ["--allow-fs-read=" + dir + "/"] : []), "--allow-fs-read=" + join(root,"node_modules") + "/",
       "--allow-fs-read=" + vendor + "/"]
   });
 }
@@ -99,22 +103,35 @@ export function checkInGuest(directory: string, command: string) {
 }
 
 export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers,
-    idleMs = 300_000): Promise<TerminalHandle> {
-  if (terminalActive) throw Error("The offline shell is already running.");
-  const files = sourceFiles(spec.cwd);
-  const child = launch();
+    idleMs = 300_000, tool?: {name:GuestAgent; cache:string}): Promise<TerminalHandle> {
+  if (terminalActive) throw Error("A guest is already running. Close the other guest tab first.");
   terminalActive = true;
+  let agent: (typeof guestAgents)[GuestAgent] & {name:GuestAgent;dir:string} | undefined;
+  let child, files;
+  try {
+    if (tool) {
+      const dir = await prepareGuestTool(tool.cache,tool.name);
+      agent = {...guestAgents[tool.name], name:tool.name, dir};
+    }
+    files = sourceFiles(spec.cwd);
+    child = launch(agent?.dir);
+  } catch (error) {
+    terminalActive = false;
+    throw error;
+  }
   return new Promise((resolve, reject) => {
-    let ready = false, closing = false, failure = "Could not start offline shell";
+    let pending: ((data:string, error?:string) => void) | undefined;
+    let ready = false, closing = false, failure = "Could not start Linux guest";
     let quota = 0;
     const interval = setInterval(() => { quota = 0; }, 1000);
     const stop = (reason?: string) => {
       if (closing) return;
       closing = true;
+      if (reason) failure = reason;
       if (reason) handlers.onData("\r\n[" + reason + "]\r\n");
       child.kill("SIGKILL");
     };
-    const boot = setTimeout(() => stop("Startup timed out"), 15000);
+    const boot = setTimeout(() => stop("Startup timed out"), 30000);
     let idle: NodeJS.Timeout | undefined;
     const send = (message: object) => {
       if (!closing && child.connected) child.send(message, err => { if (err) stop(); });
@@ -122,6 +139,7 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
     child.on("error", err => { failure = err.message; stop(); });
     child.on("close", code => {
       terminalActive = false;
+      pending?.("", "Session closed");
       clearInterval(interval);
       clearTimeout(boot);
       clearTimeout(idle);
@@ -130,12 +148,27 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
     });
     child.on("message", (msg: {type:string; message:string; data:string}) => {
       if (msg.type === "failure") failure = msg.message;
+      if (msg.type === "review" && !closing) pending?.(msg.data,msg.message);
       if (msg.type === "ready") {
         ready = true;
         clearTimeout(boot);
-        idle = setTimeout(() => stop("Idle for 5 minutes. Temporary files discarded."), idleMs);
-        handlers.onData("Offline · Alpine Linux · 64 MiB · LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
+        idle = setTimeout(() => stop("Session expired. Temporary files discarded."), idleMs);
+        if (agent) handlers.onData(agent.label + " · Debian · " + agent.memory + " MiB · temporary home and draft copy\r\n" +
+          "Sign in here: " + agent.login + "\r\nRun: " + agent.name + "   ·   Review changes before leaving. 15 min input timeout.\r\n");
+        else handlers.onData("Offline · Alpine Linux · 64 MiB · LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
         resolve({
+          baseline: agent ? new Map(files) : undefined,
+          review: !agent ? undefined : () => new Promise<string>((accept,fail) => {
+            if (closing || pending) return fail(Error("Guest is busy or closing"));
+            idle?.refresh();
+            const timer = setTimeout(() => stop("Review timed out"), 20000);
+            pending = (data,error) => {
+              pending = undefined;
+              clearTimeout(timer);
+              if (error) fail(Error(error)); else accept(data);
+            };
+            send({type:"review"});
+          }),
           write(data) {
             if (data.length > 65536) return;
             idle?.refresh();
@@ -150,6 +183,6 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
         else handlers.onData(msg.data);
       }
     });
-    send({ kind:"terminal", files, cols:spec.cols, rows:spec.rows });
+    send({ kind:"terminal", agent, files, cols:spec.cols, rows:spec.rows });
   });
 }

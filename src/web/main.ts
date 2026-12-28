@@ -1,3 +1,5 @@
+import { chooseGuest, showGuestReview } from "./guest.js";
+import { guestAgent, guestAgents, type GuestAgent } from "../shared/guest-agents.js";
 import { WorkspaceChecks, testsPane } from "./workspace-checks.js";
 import { mountQuality, panels } from "./quality.js";
 import { mountCliManager } from "./cli-manager.js";
@@ -856,6 +858,19 @@ function handleWsEvent(event: StudioWsEvent): void {
         renderMainBody();
       }
       break;
+    case "terminal:review":
+      if (event.sessionId !== state.wbActiveSessionId) break;
+      if (!event.proposal.files.length) addToast("No source changes to apply.", "info");
+      else showGuestReview(event.proposal,event.blocked,() => {
+        wsClient?.send({type:"terminal:apply",sessionId:event.sessionId,id:event.proposal.id});
+      });
+      break;
+    case "terminal:review-error":
+      addToast(event.error,"danger");
+      break;
+    case "terminal:applied":
+      addToast(event.count + " file(s) applied to the draft. Check the preview.", "success");
+      break;
     case "terminal:attached": {
       if (event.sessionId !== state.wbActiveSessionId) break;
       wbAttaching = false;
@@ -918,7 +933,12 @@ function handleWsEvent(event: StudioWsEvent): void {
           s.id === event.sessionId ? { ...s, running: false } : s
         );
         if (event.sessionId === state.wbActiveSessionId && wbXterm) {
-          wbXterm.writeln(`\r\n\x1b[90m[Shell exited with code ${event.exitCode}. Click Restart or press Enter.]\x1b[0m`);
+          if (guestAgent(event.sessionId)) {
+            state.wbAttachedUrl = null;
+            renderWorkbenchUrlBanner();
+            wbXterm.reset();
+            wbXterm.writeln("Guest closed. Sign-in and temporary files discarded. Return to Shell to start again.");
+          } else wbXterm.writeln(`\r\n\x1b[90m[Shell exited with code ${event.exitCode}. Click Restart or press Enter.]\x1b[0m`);
         }
         renderWorkbenchTabs();
       } else {
@@ -932,6 +952,12 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     case "terminal:error":
       if (event.sessionId) {
+        if (guestAgent(event.sessionId) && event.sessionId === state.wbActiveSessionId) {
+          addToast(event.error,"danger");
+          wbXterm?.reset();
+          wbXterm?.writeln("Guest unavailable. Return to Shell to try again.");
+          break;
+        }
         if (event.sessionId === "sandbox" && state.wbActiveSessionId === "sandbox") {
           wbAttaching = true;
           wbXterm?.reset();
@@ -972,19 +998,22 @@ function disposeWorkbenchXterm(): void {
   wbFitAddon = null;
 }
 
-function attachWorkbenchSession(sessionId: string, label?: string): void {
+function attachWorkbenchSession(sessionId: string, label?: string, startAgent?:GuestAgent): void {
   if (!isStudioAdmin()) return;
-  if (sessionId === "sandbox" || state.wbActiveSessionId === "sandbox") {
+  const agent = guestAgent(sessionId);
+  state.wbAttachedUrl = null;
+  renderWorkbenchUrlBanner();
+  if (agent || guestAgent(state.wbActiveSessionId) || sessionId === "sandbox" || state.wbActiveSessionId === "sandbox") {
     wbAttaching = true;
     wbXterm?.reset();
-    wbXterm?.writeln(sessionId === "sandbox" ? "Opening offline copy…" : "Connecting to shell…");
+    wbXterm?.writeln(agent ? "Preparing " + guestAgents[agent].label + " in Debian… First download can take a few minutes." : sessionId === "sandbox" ? "Opening offline copy…" : "Connecting to shell…");
   }
   state.wbActiveSessionId = sessionId;
   renderWorkbenchTabs();
   const cols = wbXterm?.cols || 84;
   const rows = wbXterm?.rows || 28;
   wsClient?.send({
-    type: "terminal:attach",
+    type: "terminal:attach", startAgent,
     sessionId,
     ...(label ? { title: label } : {}),
     cols,
@@ -1107,6 +1136,8 @@ function mountWorkbenchTerminal(): void {
 }
 
 async function uploadAndInjectImage(file: File): Promise<void> {
+  if (guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox")
+    return addToast("Image upload is available in connected shells only.", "info");
   if (!file.type.startsWith("image/")) {
     addToast("Only image files (PNG, JPEG, WebP, GIF) can be dropped here.", "warning");
     return;
@@ -1795,7 +1826,7 @@ const WORKBENCH_CLI_LAUNCHERS: { id: string; tool: CliId; label: string; title: 
 
 async function launchWorkbenchCli(cli: typeof WORKBENCH_CLI_LAUNCHERS[number]) {
   const session = state.wbActiveSessionId;
-  if (session === "sandbox") return addToast("Switch to a connected shell to use account CLIs.", "info");
+  if (session === "sandbox" || guestAgent(session)) return addToast("Switch to a connected shell to use account CLIs.", "info");
   const b = state.bootstrap;
   if (!b) return;
   try {
@@ -1818,13 +1849,24 @@ function renderWorkbenchTabs(): void {
   if (!slot) return;
 
   const offline = state.wbActiveSessionId === "sandbox";
+  const isolated = guestAgent(state.wbActiveSessionId);
+  const guest = offline || !!isolated;
+  const isolate = document.getElementById("btn-wb-isolate") as HTMLButtonElement | null;
+  if (isolate) {
+    isolate.style.display = offline ? "none" : "";
+    isolate.textContent = isolated ? "Review changes" : "Isolate";
+    isolate.disabled = !!isolated && (wbAttaching || !state.wbSessions.some(s=>s.id === state.wbActiveSessionId && s.running));
+  }
   const sandbox = document.getElementById("btn-wb-sandbox");
-  if (sandbox) sandbox.textContent = offline ? "Back to Shell" : "Offline shell";
+  if (sandbox) sandbox.textContent = guest ? "Back to Shell" : "Offline shell";
   document.querySelectorAll<HTMLElement>("[data-wb-launch], #btn-wb-upload-img").forEach(el => {
-    el.style.display = offline ? "none" : "";
+    el.style.display = guest ? "none" : "";
   });
   const hint = document.getElementById("wb-offline-hint");
-  if (hint) hint.hidden = !offline;
+  if (hint) {
+    hint.hidden = !guest;
+    hint.textContent = isolated ? "Temporary · " + guestAgents[isolated].memory + " MiB · 15 min idle" : "64 MiB · Temporary copy · Resets after 5 min idle";
+  }
   const sessions =
     state.wbSessions.length > 0
       ? state.wbSessions
@@ -1930,10 +1972,11 @@ function renderDesignTab(main: HTMLElement): void {
           <div id="wb-tabs-slot" class="workbench-tabs"></div>
           <div class="workbench-actions">
             <button type="button" class="wb-chip" id="btn-wb-sandbox" title="Open a temporary Linux copy of the draft with LuaJIT and SQLite. No network or saved edits.">Offline shell</button>
+            <button type="button" class="wb-chip" id="btn-wb-isolate" title="Choose an agent in a separate Linux guest or review its changes">Isolate</button>
             <small id="wb-offline-hint" hidden>64 MiB · Temporary copy · Resets after 5 min idle</small>
             ${WORKBENCH_CLI_LAUNCHERS.map(
               (cli) => `
-              <button type="button" class="wb-chip" data-wb-launch="${escapeHtml(cli.id)}" title="${escapeHtml(cli.title)}">
+              <button type="button" class="wb-chip" data-wb-launch="${escapeHtml(cli.id)}" title="${escapeHtml(cli.title)} in the connected shell with direct draft access">
                 ${icon("terminal", 11)}
                 <span>${escapeHtml(cli.label)}</span>
               </button>
@@ -1989,8 +2032,22 @@ function renderDesignTab(main: HTMLElement): void {
       renderMobilePaneSwitch();
     };
     void checks.refresh();
+    document.getElementById("btn-wb-isolate")?.addEventListener("click", () => {
+      const id = state.wbActiveSessionId;
+      if (guestAgent(id)) {
+        wsClient?.send({type:"terminal:review",sessionId:id});
+        return;
+      }
+      const running = state.wbSessions.find(s=>s.running && (guestAgent(s.id) || s.id === "sandbox"));
+      if (running) {
+        addToast("Close the current guest tab before starting another.", "info");
+        attachWorkbenchSession(running.id);
+        return;
+      }
+      chooseGuest(agent => attachWorkbenchSession("guest-"+agent,undefined,agent));
+    });
     document.getElementById("btn-wb-sandbox")?.addEventListener("click", () => {
-      const destination = state.wbActiveSessionId === "sandbox" ? "main" : "sandbox";
+      const destination = state.wbActiveSessionId === "sandbox" || guestAgent(state.wbActiveSessionId) ? "main" : "sandbox";
       attachWorkbenchSession(destination);
     });
     main.querySelectorAll<HTMLButtonElement>("[data-wb-launch]").forEach((btn) => {
@@ -2082,7 +2139,7 @@ function renderDesignTab(main: HTMLElement): void {
       const current = state.wbSessions.find((s) => s.id === sid);
       wsClient?.send({ type: "terminal:kill", sessionId: sid });
       window.setTimeout(() => {
-        attachWorkbenchSession(sid, current?.title || "Shell 1");
+        attachWorkbenchSession(sid, current?.title || "Shell 1", guestAgent(sid));
       }, 150);
     });
 

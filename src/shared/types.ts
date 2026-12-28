@@ -19,6 +19,7 @@ export type AgentAdapterId =
   | "custom";
 
 export type TerminalPresetId =
+  | "isolated"
   | "sandbox"
   | "codex-login"
   | "claude-login"

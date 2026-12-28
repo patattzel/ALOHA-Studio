@@ -136,3 +136,61 @@ test("API agent gets one metered offline probe, bounded edits and conflict prote
   await assert.rejects(run(),/Draft changed/);
   assert.equal(read(),"newer");
 });
+
+import { prepareReview, applyReview } from "../src/server/runtime/guest-review.js";
+import { guestAgent, guestAgents, guestLoginUrl } from "../src/shared/guest-agents.js";
+import { existsSync } from "node:fs";
+
+test("provider selection is explicit and sign-in links are checked per session", () => {
+  assert.deepEqual(Object.keys(guestAgents).sort(),["agy","claude","codex","gemini","opencode"]);
+  for (const key of Object.keys(guestAgents)) assert.equal(guestAgent("guest-"+key),key);
+  for (const key of ["agy","guest-shell","guest-__proto__","guest-constructor"]) assert.equal(guestAgent(key),undefined);
+  assert.equal(guestLoginUrl("codex","https://auth.openai.com/device"),"https://auth.openai.com/device");
+  for (const url of ["http://accounts.google.com/login","https://accounts.google.com.example.com/oauth",
+    "https://evil@accounts.google.com/login","https://auth.openai.com/device"]) assert.equal(guestLoginUrl("agy",url),null);
+});
+
+const record = (file:string, content:string) => "./"+file+"\0"+Buffer.from(content).toString("base64")+"\n";
+test("review applies only the frozen approved changes, preserves concurrent edits and blocks Turbo", async t => {
+  const dir = fixture(t), base = new Map(sourceFiles(dir));
+  const input = record("static/test.css","body{}")+record("app.lua","return 123");
+  const proposal = await prepareReview(base,input);
+  assert.equal(proposal.files[1].before,"return 42");
+  assert.throws(()=>applyReview(dir,base,proposal,{publishMode:"turbo"}),/Hold/);
+  assert.equal(existsSync(join(dir,"static/test.css")),false);
+  assert.equal(applyReview(dir,base,proposal,{publishMode:"safe"}),2);
+  assert.equal((await prepareReview(base,input)).files.length,0);
+  const second = await prepareReview(base,record("b.css","b{}")+record("app.lua","return 1"));
+  writeFileSync(join(dir,"app.lua"),"return 999");
+  assert.throws(()=>applyReview(dir,base,second,{publishMode:"safe"}),/changed/);
+  assert.equal(existsSync(join(dir,"b.css")),false);
+  assert.equal(readFileSync(join(dir,"app.lua"),"utf8"),"return 999");
+  for (const file of ["../a.js","data/a.js","AGENTS.md",".git/a.lua","secrets.js","foo//a.css","bad\na.css"]) {
+    await assert.rejects(prepareReview(base,record(file,"test")));
+  }
+  await assert.rejects(prepareReview(base,record("a.css","a").repeat(2)));
+  await assert.rejects(prepareReview(base,record("a.lua",'os.execute("date")')));
+  await assert.rejects(prepareReview(base,record("a.js","\0")));
+  const unsafe = await prepareReview(base,record("linked/x.js","test"));
+  assert.throws(()=>applyReview(dir,base,unsafe,{publishMode:"safe"}),/Unsafe/);
+});
+
+test("Debian session keeps a separate home, limits egress and returns only regular source files", runtime, async t => {
+  const dir = fixture(t), cache = join(dir,".cache");
+  const bin = join(cache,"agy-"+guestAgents.agy.version);
+  mkdirSync(bin,{recursive:true});
+  writeFileSync(join(bin,"agy"),"#!/bin/sh\necho sample-cli\n",{mode:0o755});
+  const spec = {cwd:dir,command:"ignored",args:[],env:{HOST_SECRET:"ignored"},cols:90,rows:25};
+  let output = "";
+  const done = completion();
+  const term = await openGuest(spec,{onData:s=>output+=s,onExit:done.resolve},60000,{name:"agy",cache});
+  t.after(()=>term.close());
+  term.write("id -u; agy; luajit -v; sqlite3 --version; test -z \"$HOST_SECRET\" && test ! -e /app/data && ! touch /opt/cli/a && ! getent hosts example.org && ! curl --max-time 3 -s https://127.0.0.1 && echo 'p{}' >new.css && ln -s /etc/passwd link.js && echo IN'DEPENDENT'\r");
+  for (let n=0;n<200&&!output.includes("INDEPENDENT");n++) await new Promise(resolve=>setTimeout(resolve,100));
+  assert.match(output,/1000[\s\S]*sample-cli[\s\S]*LuaJIT[\s\S]*INDEPENDENT/);
+  const proposal = await prepareReview(term.baseline!,await term.review!());
+  assert.deepEqual(proposal.files,[{path:"new.css",content:"p{}\n",before:null}]);
+  assert(!existsSync(join(dir,"new.css")));
+  term.close();
+  await done.promise;
+});

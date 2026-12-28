@@ -1,3 +1,4 @@
+import type { GuestReview } from "../shared/guest-agents.js";
 import type {
   AccessMode,
   ActivityCard,
@@ -298,6 +299,9 @@ export type StudioWsEvent =
   | { type: "run_start"; runId: string; label?: string }
   | { type: "run_end"; runId: string; status?: string; costUsd?: number; summary?: string }
   | { type: "bootstrap"; bootstrap: StudioBootstrapPayload }
+  | { type: "terminal:review"; sessionId:string; proposal:GuestReview; blocked:boolean }
+  | { type: "terminal:review-error"; sessionId:string; error:string }
+  | { type: "terminal:applied"; sessionId:string; count:number }
   | { type: "terminal:started"; preset: string; label: string }
   | {
       type: "terminal:attached";
@@ -1006,6 +1010,12 @@ function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
       };
     case "bootstrap":
       return { type: "bootstrap", bootstrap: (raw.bootstrap ?? payload.bootstrap ?? payload) as StudioBootstrapPayload };
+    case "terminal:review":
+      return {type:"terminal:review",sessionId:String(raw.sessionId),proposal:raw.proposal as GuestReview,blocked:Boolean(raw.blocked)};
+    case "terminal:review-error":
+      return {type:"terminal:review-error",sessionId:String(raw.sessionId),error:String(raw.error)};
+    case "terminal:applied":
+      return {type:"terminal:applied",sessionId:String(raw.sessionId),count:Number(raw.count)};
     case "terminal:started":
       return {
         type: "terminal:started",

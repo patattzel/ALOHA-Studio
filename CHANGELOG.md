@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.0] - 2026-12-28
+
+- Choose Antigravity, Claude Code, Codex, Gemini CLI or OpenCode in **Isolate** for a disposable Debian session. Each CLI uses a fresh login, its own network allowlist and a copy of the draft.
+- Review additions and edits before applying them. Studio checks the approved contents, rejects conflicting changes and requires Safe publishing or a held live version.
+- Download and verify only the selected ARM64 CLI, keep a single interactive guest and discard the session after 15 minutes without input. Connected shells and offline experiments remain available.
+
 ## [0.12.0] - 2026-12-27
 
 - Open a temporary Alpine shell from Studio or use `aloha-agent sandbox` for offline LuaJIT and SQLite experiments. Each guest gets a source copy, no account home, no network and no live database.

@@ -192,7 +192,7 @@ export async function runDirectLlmAgent(opts: {
 
 // The guest has no write channel. Only structured source edits pass through this
 // preflight. A concurrent editor wins, including when a file was just created.
-function applyPlan(root: string, base: Map<string,Buffer>, changes: DirectLlmEditPlan["files"]) {
+export function applyPlan(root: string, base: Map<string,Buffer>, changes: DirectLlmEditPlan["files"]) {
   if (!changes.length) return [];
   const current = new Map(sourceFiles(root));
   const paths = new Set<string>();
@@ -203,6 +203,7 @@ function applyPlan(root: string, base: Map<string,Buffer>, changes: DirectLlmEdi
       || paths.has(path) || paths.size >= 64 || (bytes += Buffer.byteLength(content)) > 2 * 1024 * 1024) {
       throw Error("Invalid or oversized source edit: " + path);
     }
+    if ([...paths].some(other => path.startsWith(other + "/") || other.startsWith(path + "/"))) throw Error("Conflicting edit paths");
     paths.add(path);
     let parent = root;
     for (const part of parts) {

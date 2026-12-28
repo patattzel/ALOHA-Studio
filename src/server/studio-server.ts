@@ -41,6 +41,8 @@ import {
 import type { BridgeServer } from "./bridges/bridge-server.js";
 import type { MailService } from "./bridges/mail-service.js";
 import { hashScryptPassword, type DataInspector } from "./data-inspector.js";
+import { guestAgent, guestLoginUrl, type GuestReview } from "../shared/guest-agents.js";
+import { applyReview, prepareReview } from "./runtime/guest-review.js";
 import { openGuest } from "./runtime/guest.js";
 import type { EventsDb } from "./db/events-db.js";
 import type { CronScheduler } from "./loops/cron-scheduler.js";
@@ -2558,8 +2560,11 @@ export class StudioServer {
             this.wsClients.add(ws);
             let attachedSessionId: string | null = null;
             let attachRevision = 0;
+            let review: GuestReview | undefined;
+            let reviewing = false;
             const owner = user.authMode + ":" + user.id;
             const detachPersistent = () => {
+              review = undefined;
               if (!attachedSessionId) return;
               const sess = this.persistentTerminals.get(attachedSessionId);
               if (sess) sess.subscribers.delete(ws);
@@ -2596,6 +2601,40 @@ export class StudioServer {
                 return;
               }
 
+              if (msg.type === "terminal:review" || msg.type === "terminal:apply") {
+                const id = attachedSessionId;
+                const sess = id && this.persistentTerminals.get(id);
+                if (!sess || id !== msg.sessionId || sess.guestOwner !== owner || !sess.subscribers.has(ws) ||
+                    !sess.running || !sess.handle.review || !sess.handle.baseline || reviewing) return;
+                const base = sess.handle.baseline;
+                const revision = attachRevision;
+                const current = () => revision === attachRevision && sess.running && sess.subscribers.has(ws) &&
+                  this.persistentTerminals.get(sess.id) === sess && ws.readyState === WebSocket.OPEN;
+                const proposal = review;
+                review = undefined;
+                reviewing = true;
+                void (async () => {
+                  if (msg.type === "terminal:review") {
+                    const next = await prepareReview(base,await sess.handle.review!());
+                    if (!current()) return;
+                    review = next;
+                    const cfg = this.options.getSiteConfig();
+                    sendWs({type:"terminal:review",sessionId:id,proposal:next,
+                      blocked:cfg.publishMode !== "safe" && !(cfg.liveHeld && cfg.publishedCommitSha)});
+                  } else {
+                    if (!proposal || msg.id !== proposal.id) throw Error("Review expired. Review changes again.");
+                    const count = await this.options.orchestrator.withWorkspaceLock(async () => {
+                      if (!current()) throw Error("Guest closed");
+                      return applyReview(this.options.timeMachine.options.appRepoDir,base,proposal,this.options.getSiteConfig());
+                    });
+                    sendWs({type:"terminal:applied",sessionId:id,count});
+                  }
+                })().catch(err => {
+                  if (current()) sendWs({type:"terminal:review-error",sessionId:id,error:err.message});
+                }).finally(() => { reviewing = false; });
+                return;
+              }
+
               if (msg.type === "terminal:attach") {
                 const revision = ++attachRevision;
                 detachPersistent();
@@ -2603,15 +2642,20 @@ export class StudioServer {
                   typeof msg.sessionId === "string" && /^[a-zA-Z0-9_-]{1,36}$/.test(msg.sessionId)
                     ? msg.sessionId
                     : "main";
-                const preset = requestedId === "sandbox" ? "sandbox" :
-                  (typeof msg.preset === "string" && msg.preset !== "sandbox" ? msg.preset : "shell") as TerminalPresetId;
+                const agent = guestAgent(requestedId);
+                if (requestedId.startsWith("guest-") && !agent) {
+                  sendWs({type:"terminal:error",sessionId:requestedId,error:"Unknown guest CLI."});
+                  return;
+                }
+                const preset = agent ? "isolated" : requestedId === "sandbox" ? "sandbox" :
+                  (typeof msg.preset === "string" && msg.preset !== "sandbox" && msg.preset !== "isolated" ? msg.preset : "shell") as TerminalPresetId;
                 const title = typeof msg.title === "string" && msg.title.trim() ? msg.title.trim().slice(0, 32) : "";
                 const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
                 const rows = Math.min(80, Math.max(12, Number(msg.rows) || 28));
 
                 const existing = this.persistentTerminals.get(requestedId);
                 if (existing?.guestOwner && existing.guestOwner !== owner && existing.running) {
-                  sendWs({type:"terminal:error",sessionId:requestedId,error:"Another administrator is using the offline shell."});
+                  sendWs({type:"terminal:error",sessionId:requestedId,error:"Another administrator is using this guest."});
                   return;
                 }
                 if (existing && existing.running) {
@@ -2637,7 +2681,11 @@ export class StudioServer {
                   this.persistentTerminals.delete(requestedId);
                 }
 
-                const resolved = preset === "sandbox"
+                if (agent && msg.startAgent !== agent) {
+                  sendWs({type:"terminal:error",sessionId:requestedId,error:"Session ended. Choose Isolate to start a new guest."});
+                  return;
+                }
+                const resolved = agent || preset === "sandbox"
                   ? {ok:true as const,command:"/bin/sh",args:["-i"],label:"Offline"}
                   : this.resolveTerminalPreset(preset);
                 if (!resolved.ok) {
@@ -2647,8 +2695,8 @@ export class StudioServer {
 
                 const session: PersistentTerminalSession = {
                   id: requestedId,
-                  guestOwner: preset === "sandbox" ? owner : undefined,
-                  title: preset === "sandbox" ? "Offline" : title || (requestedId === "main" ? "Shell" : resolved.label),
+                  guestOwner: agent || preset === "sandbox" ? owner : undefined,
+                  title: agent ? "Isolated · " + agent : preset === "sandbox" ? "Offline" : title || (requestedId === "main" ? "Shell" : resolved.label),
                   preset,
                   handle: { write() {}, resize() {}, close() {} },
                   scrollback: "",
@@ -2659,7 +2707,10 @@ export class StudioServer {
                   subscribers: new Set([ws])
                 };
 
-                const open = preset === "sandbox" ? openGuest :
+                const open: typeof this.options.runtimeBackend.openTerminal = agent
+                  ? (spec, handlers) => openGuest(spec,handlers,900_000,
+                    {name:agent,cache:resolve(this.options.toolsDir,"../studio/guest-tools")})
+                  : preset === "sandbox" ? openGuest :
                   this.options.runtimeBackend.openTerminal.bind(this.options.runtimeBackend);
                 void open(
                     {
@@ -2676,9 +2727,10 @@ export class StudioServer {
                     },
                     {
                       onData: (chunk) => {
-                        if (preset !== "sandbox") this.lastTerminalOutput = Date.now();
+                        if (!session.guestOwner) this.lastTerminalOutput = Date.now();
                         session.scrollback = (session.scrollback + chunk).slice(-65_536);
-                        const foundUrl = preset === "sandbox" ? null : extractOAuthUrl(session.scrollback.slice(-4096));
+                        const candidate = preset === "sandbox" ? null : extractOAuthUrl(session.scrollback.slice(-4096));
+                        const foundUrl = agent ? guestLoginUrl(agent,candidate) : candidate;
                         if (foundUrl && foundUrl !== session.lastUrl) {
                           session.lastUrl = foundUrl;
                           for (const sub of session.subscribers) {
@@ -2695,6 +2747,12 @@ export class StudioServer {
                       },
                       onExit: (exitCode) => {
                         session.running = false;
+                        if (agent) {
+                          session.scrollback = "";
+                          session.lastUrl = null;
+                          session.handle = {write(){},resize(){},close(){}};
+                          if (this.persistentTerminals.get(session.id) === session) this.persistentTerminals.delete(session.id);
+                        }
                         session.exitCode = exitCode;
                         for (const sub of session.subscribers) {
                           if (sub.readyState === WebSocket.OPEN) {
@@ -2752,7 +2810,7 @@ export class StudioServer {
                     sess.running = false;
                     sess.handle.close();
                     this.persistentTerminals.delete(targetId);
-                    if (attachedSessionId === targetId) attachedSessionId = null;
+                    if (attachedSessionId === targetId) detachPersistent();
                     this.broadcast({ type: "terminal:list", sessions: this.listPersistentTerminals() });
                   }
                 }
@@ -2823,7 +2881,8 @@ export class StudioServer {
                 const targetId = typeof msg.sessionId === "string" ? msg.sessionId : null;
                 if (targetId) {
                   if (attachedSessionId !== targetId) return;
-                  this.persistentTerminals.get(targetId)?.handle.write(msg.data);
+                  const target = this.persistentTerminals.get(targetId);
+                  if (target?.subscribers.has(ws) && (!target.guestOwner || target.guestOwner === owner)) target.handle.write(msg.data);
                 } else {
                   this.wsTerminals.get(ws)?.write(msg.data);
                 }
@@ -2834,7 +2893,8 @@ export class StudioServer {
                 const targetId = typeof msg.sessionId === "string" ? msg.sessionId : null;
                 if (targetId) {
                   if (attachedSessionId !== targetId) return;
-                  this.persistentTerminals.get(targetId)?.handle.resize(cols, rows);
+                  const target = this.persistentTerminals.get(targetId);
+                  if (target?.subscribers.has(ws) && (!target.guestOwner || target.guestOwner === owner)) target.handle.resize(cols, rows);
                 } else {
                   this.wsTerminals.get(ws)?.resize(cols, rows);
                 }
