@@ -15,7 +15,7 @@ The ZIP limit is 16 MiB and 3,000 entries. Studio considers up to 32 supported f
 
 ## Try the English demo
 
-Download the [Riverfest example ZIP](/riverfest-example.zip) and choose **Import ZIP**. The sample contains a portable HTML version of the [festival control room](videos.md#build-riverfest-from-scratch) with fictional data. Its script stays inactive during inspection. Ask for five interactive map locations and persistent crew calls in SQLite. In the draft, dispatch Team Nova to River Stage and reload to verify that the assignment survives.
+Download the [Riverfest example ZIP](/riverfest-example.zip) and choose **Import ZIP**. This portable HTML example uses fictional data and a different layout from the [five-prompt Riverfest film](videos.md#build-riverfest-from-scratch). Its script stays inactive during inspection. Ask for five interactive map locations and persistent crew calls in SQLite. In the draft, dispatch Team Nova to River Stage and reload to verify that the assignment survives.
 
 ## Decide what to rebuild
 
