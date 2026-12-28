@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CliManager } from "../src/server/agents/cli-manager.js";
 import { LocalDirectRuntimeBackend } from "../src/server/runtime/launcher.js";
-import { preparePackage } from "../src/server/agents/cli-packages.js";
+import { preparePackage, verifiedArchive } from "../src/server/agents/cli-packages.js";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "aloha-update-"));
@@ -100,6 +100,13 @@ test("Failed startup, invalid versions, running jobs and mid-download activity l
 test("Checksum mismatch rejects the downloaded agy archive before extraction", async () => {
   const {root} = fixture();
   try {
+    // The installer rejects unsupported hosts before fetching. Exercise the
+    // same download verification directly there, and the whole path on x64.
+    if (process.platform !== "linux" || process.arch !== "x64") {
+      await assert.rejects(verifiedArchive("data:text/plain,invalid", "0".repeat(128), root), /checksum mismatch/);
+      assert.equal(existsSync(join(root, "antigravity")), false);
+      return;
+    }
     await assert.rejects(preparePackage({ id: "antigravity", name: "agy", binaryName: "agy",
       installMethod: "agy-script", supportsSubscriptionLogin: true },
       {version: "1.0.0", sha512: "0".repeat(128), url: "data:text/plain,invalid"}, root), /checksum mismatch/);
