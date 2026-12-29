@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.7] - 2026-12-29
+
+- Forward the server-generated migration plan to the Firefox checker through the isolated launcher.
+- Require confirmation of the compared route count and put it first in the report. An earlier green report could miss empty JSON-LD elements. Check older imports before publishing.
+- Guide agents to emit valid structured data in Lapis templates. Show more specific repair reasons for structured data and visual layout failures.
+
 ## [0.17.6] - 2026-12-29
 
 - Scope SQL fixtures to the row under test after browser form submissions.
