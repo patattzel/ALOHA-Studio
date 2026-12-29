@@ -2,6 +2,7 @@
 
 ## [0.17.2] - 2026-12-29
 
+- Match the original site by default on ZIP import. Pass responsive styles, spacing, borders and shadows to the agent and check for added boxes and accent bars on the first draft.
 - Let Antigravity continue writing a research report or article while it makes progress. The writing step now stops after ten minutes without activity and explains when no draft was saved.
 - Keep the preview address in sync when opening a journal article or receiving a new article draft.
 - Stabilise the Firefox chat recovery test by waiting for the simulated lost response before reloading.

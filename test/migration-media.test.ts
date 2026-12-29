@@ -256,7 +256,8 @@ test(
       await page.click("#mi-destinations");
       await page.uncheck('[data-outbound="1"]');
       await page.fill("#mi-recipient", "team@example.invalid");
-      await page.check("#mi-match");
+      assert.ok(await page.isChecked("#mi-match"));
+      assert.equal(await page.innerText("#mi-next"), "Review brief");
       await page.click("#mi-next");
       const brief = await page.inputValue("#mi-brief");
       assert.match(brief, /Faithful migration/);
@@ -308,6 +309,24 @@ test(
     }
   },
 );
+
+test("A first ZIP keeps late responsive styles without inventing accent bars or copying unsafe classes", async () => {
+  const cards = Array.from({length:16}, (_, i)=>'<div class="p-'+i+'">Service</div>').join("");
+  const fixtureZip = fixture(logo, cards + '<div class="relative bg-white rounded-lg shadow-md p-6 md:grid-cols-[1.1fr_0.9fr]">' +
+    '<img class="h-32 md:mr-8" src="/logo.svg"><h3 class="text-2xl font-semibold leading-tight">Service</h3>' +
+    '<p class="italic text-teal-dark text-xl md:text-2xl bg-[url(hidden)] text-secret-value">Hello</p>' +
+    '<a class="hidden sm:inline">Home</a><span class="border-l-4 border-teal-light">Real border</span></div>');
+  const result = await inspectArchive(fixtureZip);
+  assert.match(result.reference, /\d+:div relative bg-white rounded-lg shadow-md p-6 md:grid-cols-\[1\.1fr_0\.9fr\]/);
+  assert.match(result.reference, /img h-32 md:mr-8/);
+  assert.match(result.reference, /h3 text-2xl font-semibold leading-tight/);
+  assert.match(result.reference, /p italic text-teal-dark text-xl md:text-2xl/);
+  assert.match(result.reference, /a hidden sm:inline/);
+  assert.match(result.reference, /span border-l-4 border-teal-light/);
+  assert.doesNotMatch(result.reference, /url\(hidden\)|text-secret-value/);
+  assert.match(migrationPrompt(result.reference, [], [], true), /coloured top or side bars/);
+  assert.doesNotMatch(migrationPrompt(result.reference, [], [], false), /coloured top or side bars/);
+});
 
 test("Faithful imports identify local share images and article metadata without source scripts", async () => {
   const archive = fixture(logo,

@@ -149,6 +149,8 @@ test(
       await page.waitForSelector("#mi-reference");
       assert.equal(prompts.length, 0);
       await page.fill("#mi-reference", "Public schedule and map");
+      assert.ok(await page.isChecked("#mi-match"));
+      await page.uncheck("#mi-match");
       await page.check("#mi-ai");
       await page.click("#mi-next");
       for (let n = 1; n <= 5; n++) {

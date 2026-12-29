@@ -116,7 +116,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
             : { body: JSON.stringify({ url }) }),
         });
         reference = report.reference;
-        faithful = false;
+        faithful = archive;
         chosen.clear();
         recipient = "";
         approved.clear();
@@ -160,7 +160,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       ${report.files.map(escape).join("<br>")}</details>
       ${report.notes.map((n) => `<small>${escape(n)}</small>`).join("")}
       <label class="mi-match"><input id="mi-match" type="checkbox" ${faithful ? "checked" : ""}> Match the original site closely</label>
-      <small>Keep layout, wording, colours, routes and original media. Skip the interview and review the brief directly. Dynamic features still need verification.</small>
+      <small>Preserve the source layout, copy, colours, routes and chosen media. Clear this option for a design interview. Check interactive features in Preview.</small>
       ${
         media.length
           ? `<details class="mi-media"><summary id="mi-summary"></summary>

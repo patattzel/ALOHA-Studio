@@ -108,6 +108,16 @@ function anchorLink(href: string, node: DefaultTreeAdapterMap["element"]): Exter
   }
 }
 
+// Collect declarative presentation hints, never expressions, class lists from
+// arbitrary components, URLs or arbitrary CSS values. Keep their source order.
+const layoutTags = /^(?:header|nav|main|section|footer|article|aside|h[1-6]|p|a|span|img|button|body|div|ul|li|ol|form|input|select|label|figure|details|summary|blockquote|picture|video|hr|svg)$/;
+const utility = /^(?:(?:sm|md|lg|xl|2xl|hover|focus|dark):){0,2}(?:container|hidden|block|inline(?:-flex|-block)?|flex|grid|relative|absolute|sticky|fixed|italic|uppercase|lowercase|underline|sr-only|(?:min-|max-)?[wh]-(?:\d+(?:\.\d+)?(?:\/\d+)?|auto|screen|full|fit|prose|[2-9]?xl|xs|sm|md|lg)|grid-cols-\[\d+(?:\.\d+)?fr_\d+(?:\.\d+)?fr\]|(?:flex|grid|col|space|bg|from|via|to|text|font|items|justify|self|gap|[pm][trblxy]?|rounded|shadow|opacity|object|leading|tracking|border|divide|ring|inset|top|bottom|left|right|z|overflow|aspect|backdrop|transition|duration|scale)(?:-[a-z0-9./-]+)?)$/;
+function visualClasses(raw: string): string {
+  return raw.slice(0, 1024).split(/\s+/)
+    .filter((token) => token.length <= 56 && utility.test(token) && !/secret|password|token|credential|api-key/i.test(token))
+    .slice(0, 24).join(" ").slice(0, 260);
+}
+
 function extract(source: Source) {
   const externalLinks: ExternalLink[] = [];
   const { name, text } = source;
@@ -148,7 +158,7 @@ function extract(source: Source) {
           .map((s) => s.trim())
           .filter(
             (s) =>
-              /^(?:display|gap|font-size|font-weight|padding|border-radius|max-width|grid-template-columns|flex-direction)\s*:\s*[\w.%# ()-]{1,64}$/i.test(
+              /^(?:display|gap|font-size|font-weight|font-style|line-height|text-align|padding|margin|color|background-color|border(?:-(?:left|right|top|bottom|radius))?|box-shadow|opacity|object-fit|min-height|max-width|grid-template-columns|flex-direction)\s*:\s*[\w.%# ()-]{1,64}$/i.test(
                 s,
               ) && !/url\s*\(/i.test(s),
           );
@@ -203,9 +213,9 @@ function extract(source: Source) {
     }
     const root = parse(html);
     type Node = DefaultTreeAdapterMap["node"];
-    const stack: [Node, string][] = [[root, ""]];
+    const stack: [Node, string, number][] = [[root, "", 0]];
     while (stack.length) {
-      const [node, parent] = stack.pop()!;
+      const [node, parent, depth] = stack.pop()!;
       if ("value" in node) {
         if (parent === "style") {
           style(node.value);
@@ -258,18 +268,9 @@ function extract(source: Source) {
           mediaRef(attr("poster"));
           for (const part of attr("srcset").split(",", 12)) mediaRef(part.trim().split(/\s+/)[0]);
         }
-        if (
-          layout.size < 12 &&
-          /^(header|nav|main|section|footer|article|h[1-3]|img|button|body|div)$/.test(tag)
-        ) {
-          const classes = attr("class")
-            .split(/\s+/)
-            .filter((c) =>
-              /^(?:(?:sm|md|lg|xl|2xl):)?(?:container|(?:min-|max-)?[wh]-|flex|grid|bg-|text-|font-|items-|justify-|gap-|[pm][trblxy]?-|rounded|shadow|opacity-|object-)[a-z\d:/-]*$/i.test(
-                c,
-              ),
-            );
-          if (classes.length) layout.add(tag + " " + classes.join(" ").slice(0, 130));
+        if (layout.size < 96 && layoutTags.test(tag) && attr("type") !== "hidden") {
+          const classes = visualClasses(attr("class"));
+          if (classes) layout.add(depth + ":" + tag + " " + classes);
         }
         if (tag === "form") {
           forms++;
@@ -308,7 +309,7 @@ function extract(source: Source) {
           sheets.add(attr("href"));
         if (attr("style")) style(attr("style"));
       }
-      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push([node.childNodes[i], tag]);
+      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push([node.childNodes[i], tag, depth + 1]);
     }
   }
   return {
@@ -318,12 +319,12 @@ function extract(source: Source) {
     externalLinks,
     sheets,
     forms,
+    layout: [...layout],
     body: [
       ...lines,
       colors.size ? "Palette " + [...colors].join(" ") : "",
       ...styles,
       refs.size ? "Media " + [...refs].join(", ") : "",
-      layout.size ? "Layout " + [...layout].join(" | ") : "",
     ]
       .map(clean)
       .filter(Boolean)
@@ -333,7 +334,7 @@ function extract(source: Source) {
 
 type Page = ReturnType<typeof extract>;
 function report(pages: Page[], fallback: string, notes: string[]): SourceReport {
-  const useful = pages.filter((p) => p.body);
+  const useful = pages.filter((p) => p.body || p.layout.length);
   if (!useful.length)
     throw Error("No readable page content. Try a ZIP with rendered HTML, templates or Markdown.");
   const links = new Set<string>();
@@ -352,7 +353,26 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
     sizes.set(page, size);
     remaining -= size;
   });
-  const ref = intro + useful.map((p) => p.name + "\n" + p.body.slice(0, sizes.get(p))).join("\n\n");
+  // Copy has priority. Distribute the residual space across components so
+  // a long page cannot push the navigation or footer out of the reference.
+  const hints = new Map<Page, string>();
+  let clipped = false;
+  const styled = useful.filter(p => p.layout.length).sort((a,b) =>
+    a.layout.join("").length - b.layout.join("").length);
+  styled.forEach((page, i) => {
+    const budget = Math.min(6400, Math.floor(remaining / (styled.length - i)));
+    let hint = "";
+    for (const row of page.layout) {
+      const part = (hint ? " | " : "\nLayout ") + row;
+      if (hint.length + part.length > budget) { clipped = true; break; }
+      hint += part;
+    }
+    remaining -= hint.length;
+    hints.set(page, hint);
+  });
+  if (clipped || styled.some(p => p.layout.length >= 96))
+    notes.push("Some layout details were shortened. Review shared components and narrow screens.");
+  const ref = intro + useful.map((p) => p.name + "\n" + p.body.slice(0, sizes.get(p)) + (hints.get(p) ?? "")).join("\n\n");
   if (useful.some((p) => p.body.length > sizes.get(p)!))
     notes.push("Long pages were shortened. Add missing details before sending.");
   return {
