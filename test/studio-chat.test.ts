@@ -77,17 +77,21 @@ test("Chat opens without a shell, attaches an element, resumes and never resends
       parent.postMessage({type:"aloha:element-selected",element:{label:"Title",selector:"h1",route:"/"}}, "*");
     });
     await page.waitForSelector("#btn-clear-selected-el");
-    // Navigate after acceptance but before the browser can read the reply.
+    // Lose the accepted response, then reload while the job is still held by the gate.
+    // Firefox can fail a concurrent navigation if route.abort() is still in flight.
+    const lost = page.waitForEvent("requestfailed", request =>
+      request.method() === "POST" && request.url() === platform.studioUrl + "/api/chat");
     let accepted!: (status:number)=>void;
     const ack = new Promise<number>(resolve=>{accepted=resolve;});
     await page.route("**/api/chat",async route=>{
       const response = await route.fetch();
-      accepted(response.status());
       await route.abort();
+      accepted(response.status());
     },{times:1});
     await page.click("#chat-send-btn");
     assert.equal(await ack, 202);
-    await page.reload();
+    assert.ok((await lost).failure());
+    await page.reload({waitUntil:"domcontentloaded"});
     await page.waitForSelector("#chat-progress:visible");
     assert.match(await page.innerText("#preview-chrome-root"),/in progress/);
     finish();

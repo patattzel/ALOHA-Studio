@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.2] - 2026-12-29
+
+- Let Antigravity continue writing a research report or article while it makes progress. The writing step now stops after ten minutes without activity and explains when no draft was saved.
+- Keep the preview address in sync when opening a journal article or receiving a new article draft.
+- Stabilise the Firefox chat recovery test by waiting for the simulated lost response before reloading.
+
 ## [0.17.1] - 2026-12-29
 
 - Accept an unambiguous JSON code block from the research writer and explain invalid responses without suggesting an account problem.
