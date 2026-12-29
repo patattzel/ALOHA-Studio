@@ -1,5 +1,5 @@
 import { editorial } from "./editorial.js";
-import { insightBrief } from "../insights.js";
+import { insightBrief, insightNotice } from "../insights.js";
 import { accountReply } from "./visual-review.js";
 import { requestModelText } from "./direct-llm-adapter.js";
 import type { Research } from "../../shared/research.js";
@@ -50,6 +50,7 @@ export interface AgentRunInput {
   scheduled?: boolean;
   research?: Research;
   insights?: "suggest"|"edit";
+  insightRange?: import("../../shared/insights.js").InsightRange;
   prompt: string;
   attachments?: ChatFile[];
   migration?: boolean;
@@ -238,7 +239,7 @@ export class AgentOrchestrator {
         input.prompt
       ].join("\n");
     }
-    const parts = [input.prompt, workflow];
+    const parts = [input.prompt, workflow, insightNotice(this.deps.eventsDb, config.accessMode==="public")];
     if (input.trigger==="user-prompt" && !input.prompt.includes("Faithful migration.")) {
       parts.push(creativeDirection(config.liveOriginUrl || config.siteName || "local",input.prompt));
     }
@@ -512,6 +513,7 @@ export class AgentOrchestrator {
         proposing=true;
         const notify=(title:string)=>{stage(title);this.emitCard(run.id,"status",title,"");};
         const reply=async (prompt:string)=>{
+          if(input.research)prompt+="\n"+insightNotice(this.deps.eventsDb,config.accessMode==="public");
           this.deps.quality.reserveCall();
           if(account || agentConfig.adapter==="antigravity"){
             if(!this.deps.reviews)throw Error("An isolated writing directory is required.");
@@ -527,7 +529,7 @@ export class AgentOrchestrator {
           return answer.responseText;
         };
         const result=input.research?await editorial(this.deps.timeMachine,config,input.research,input.prompt,notify,reply,input.scheduled,()=>{proposing=false;}):
-          {summary:await reply(insightBrief(this.deps.eventsDb,false)+"\nRespond in the language of the site. "+input.prompt.slice(0,800))};
+          {summary:await reply(insightBrief(this.deps.eventsDb,false,input.insightRange)+"\nRespond in the language of the site. "+input.prompt.slice(0,800))};
         let checkpoint:CheckpointSummary|undefined;
         if(result.route){
           notify("Checking the article draft");
@@ -548,7 +550,7 @@ export class AgentOrchestrator {
       }
       if(input.insights==="edit"){
         if(!initiallyClean)throw new WorkspaceChanged();
-        input={...input,prompt:insightBrief(this.deps.eventsDb,true)+"\n"+input.prompt,draftOnly:true};
+        input={...input,prompt:insightBrief(this.deps.eventsDb,true,input.insightRange)+"\n"+input.prompt,draftOnly:true};
       }
       const generate = async (feedback: string, first:boolean) => {
         const focus = first && !input.migrationMedia?.length && initiallyClean && agentConfig.adapter === "antigravity" && this.deps.reviews
@@ -607,7 +609,7 @@ export class AgentOrchestrator {
             this.emitCard(run.id,"status","Focused edit, "+focus.path,"Ready after "+timing(began));
             const result = await proposeEdit(this.deps.runtimeBackend,this.deps.reviews!,{
               ...agent, images:files!.images,
-              prompt:focusedPrompt(focus,input,this.deps.quality.preferences().notes,files!.prompt),
+              prompt:focusedPrompt(focus,input,this.deps.quality.preferences().notes,files!.prompt)+"\n"+insightNotice(this.deps.eventsDb,config.accessMode==="public"),
               onActivity:event => {
                 if (event.steps && this.progress) this.progress.steps = event.steps;
                 stage(event.kind === "message" ? "Receiving focused edit" : "Preparing a focused edit");

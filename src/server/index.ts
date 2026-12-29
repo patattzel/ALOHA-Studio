@@ -1,3 +1,4 @@
+import { insightNotice } from "./insights.js";
 import { standaloneOrigin } from "./standalone.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -342,7 +343,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   let active: typeof slots[number] | undefined;
   const quality = new Quality(eventsDb);
   const refreshContext = () => {
-    try { writeContext(join(runDir, "guidance"), projectContext(quality, appRepoDir, kernbox.enabled)); }
+    try { writeContext(join(runDir, "guidance"), projectContext(quality, appRepoDir, kernbox.enabled, insightNotice(eventsDb, getSiteConfig().accessMode==="public"))); }
     catch { console.warn("Could not refresh CLI project memory"); }
   };
   let dataReview: DataReview;
@@ -807,6 +808,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       previewSocketPath,
       ensurePreview: () => openresty.ensurePreview(),
       getLiveSocketPath: () => active!.socketPath,
+      liveRoot: () => active?.appRoot,
       studioAuth,
       vault,
       selfHeal,

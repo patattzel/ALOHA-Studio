@@ -55,6 +55,11 @@ export class EventsDb {
 
   private migrate(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS insight_daily (
+        day TEXT NOT NULL, path TEXT NOT NULL, bucket TEXT NOT NULL, views INTEGER NOT NULL,
+        PRIMARY KEY (day, path, bucket)
+      ) WITHOUT ROWID;
+
       CREATE TABLE IF NOT EXISTS kv_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -211,6 +216,42 @@ export class EventsDb {
 
   close(): void {
     this.db.close();
+  }
+
+  // One aggregate per path, UTC day and category. No event-level log.
+  addViews(day: string, path: string, buckets: string[], amount = 1) {
+    const sql = buckets.map(() => "(?,?,?,?)").join(",");
+    this.db.prepare(`INSERT INTO insight_daily(day,path,bucket,views) VALUES ${sql}
+      ON CONFLICT(day,path,bucket) DO UPDATE SET views=views+excluded.views`)
+      .run(...buckets.flatMap(bucket => [day, path, bucket, amount]));
+  }
+
+  trimViews(before: string) {
+    this.db.prepare("DELETE FROM insight_daily WHERE day < ?").run(before);
+  }
+
+  saveCounting(settings: {paths: string[]; breakdowns: boolean; funnels: {id:string}[]}, before: string,
+      legacy: Record<string, Record<string, number>> = {}) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [day, counts] of Object.entries(legacy))
+        for (const [path, n] of Object.entries(counts))
+          if (n > 0 && settings.paths.includes(path)) this.addViews(day, path, ["views"], n);
+      this.trimViews(before);
+      this.db.prepare(`DELETE FROM insight_daily WHERE path NOT IN (SELECT value FROM json_each(?)) OR (?=0 AND (bucket LIKE 'device:%' OR bucket LIKE 'source:%'))
+        OR (bucket LIKE 'step:%' AND substr(bucket,6) NOT IN (SELECT value FROM json_each(?)))`)
+        .run(JSON.stringify(settings.paths), Number(settings.breakdowns), JSON.stringify(settings.funnels.map(f => f.id)));
+      this.setSetting("page_counts_v1", {...settings, counts: {}});
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  viewRows(from: string, to: string, path: string) {
+    return this.db.prepare("SELECT day,path,bucket,views FROM insight_daily WHERE day BETWEEN ? AND ? AND (?='' OR path=?) ORDER BY day")
+      .iterate(from,to,path,path) as Iterable<{day:string; path:string; bucket:string; views:number}>;
   }
 
   getSetting<T>(key: string): T | null {

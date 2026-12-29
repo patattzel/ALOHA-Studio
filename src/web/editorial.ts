@@ -1,10 +1,8 @@
 import { requestJson } from "./api.js";
 import { inferResearch, type Research, type Schedule } from "../shared/research.js";
-export type Task = { research?: Research; insights?: "suggest" | "edit" };
-type Counts = {
-  paths: string[];
-  rows: { path: string; total: number | null; week: number | null; previous: number | null }[];
-};
+import { showInsights } from "./insights.js";
+import type { InsightRange } from "../shared/insights.js";
+export type Task = { research?: Research; insights?: "suggest" | "edit"; insightRange?: InsightRange };
 type Start = (text: string, task: Task) => string | undefined;
 export function showEditorial(initial: string, start: Start, tab: "research" | "insights" = "research") {
   const d = document.createElement("dialog");
@@ -21,19 +19,25 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
     if(problem){error.textContent=problem;return;}
     d.close();
   };
+  let sequence = 0;
   const render = (which: typeof tab) => {
     tab = which;
+    const id = ++sequence;
+    d.classList.toggle("insights-open", tab === "insights");
+    section.scrollTop = 0;
+    section.removeAttribute("aria-busy");
     error.textContent = "";
     section.textContent = "Loading…";
     research.setAttribute("aria-pressed", String(tab === "research"));
     insights.setAttribute("aria-pressed", String(tab === "insights"));
-    void (tab === "research" ? showSearch() : showCounts()).catch(fail);
+    void (tab === "research" ? showSearch() : showInsights(section, submit, () => id === sequence && d.open)).catch(e => { if(id === sequence) fail(e); });
   };
   close.onclick = () => d.close();
   research.onclick = () => render("research");
   insights.onclick = () => render("insights");
   d.onclose = () => d.remove();
   document.body.append(d);
+  (tab==="insights"?insights:research).autofocus=true;
   d.showModal();
   const input = (name: string) => section.querySelector<HTMLInputElement>('[name="' + name + '"]')!;
   async function showSearch() {
@@ -182,54 +186,6 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
       row.append(button);
       section.querySelector("#tasks")!.append(row);
     }
-  }
-  async function showCounts() {
-    const stats = await requestJson<Counts>("/api/insights");
-    if (tab !== "insights") return;
-    section.innerHTML =
-      '<h2>Page views</h2><p id="count-state"></p><small>Only successful public page requests count. No visitor IDs, cookies, referrers or query strings are stored by Insights. Privacy opt-outs are respected. Counts expire after 30 days.</small>' +
-      "<table><thead><tr><th>Path</th><th>30 days</th><th>7 days</th><th>Prior 7</th></tr></thead><tbody></tbody></table>" +
-      '<div id="analysis"><small>Fewer than five views are hidden. Only visible totals and eligible paths go to the selected model when you ask. Page views cannot measure unique visitors.</small><div class="pair"><button class="btn" id="suggest">Suggest changes</button><button class="btn" id="improve">Improve draft</button></div></div>' +
-      '<form><label>Public paths to count<textarea rows="3" name="paths" placeholder="/&#10;/contact"></textarea></label><small>One exact public path per line. Avoid personal or sensitive pages. Removing a path erases its counts.</small><button type="submit" class="btn btn-primary"></button></form>';
-    section.querySelector("#count-state")!.textContent = stats.paths.length
-      ? "Counting selected paths."
-      : "Off. Add public paths to start counting.";
-    input("paths").value = stats.paths.join("\n");
-    section.querySelector("button[type=submit]")!.textContent = stats.paths.length
-      ? "Save paths"
-      : "Start counting";
-    for (const row of stats.rows) {
-      const tr = document.createElement("tr");
-      for (const val of [row.path, row.total, row.week, row.previous]) {
-        const cell = document.createElement("td");
-        cell.textContent = String(val ?? "—");
-        tr.append(cell);
-      }
-      section.querySelector("tbody")!.append(tr);
-    }
-    section.querySelector("table")!.hidden = !stats.rows.length;
-    section.querySelector<HTMLElement>("#analysis")!.hidden = !stats.rows.some((r) => r.total !== null);
-    section.querySelector<HTMLButtonElement>("#suggest")!.onclick = () => {
-      submit("Suggest improvements from the available page counts.", { insights: "suggest" });
-    };
-    section.querySelector<HTMLButtonElement>("#improve")!.onclick = () => {
-      submit("Prepare one improvement for review based on the page counts.", { insights: "edit" });
-    };
-    section.querySelector("form")!.onsubmit = async (e) => {
-      e.preventDefault();
-      const paths = input("paths")
-        .value.split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (!paths.length && !stats.paths.length) return fail(Error("Enter at least one path."));
-      if (stats.paths.some((p) => !paths.includes(p)) && !confirm("Erase counts for removed paths?")) return;
-      try {
-        await requestJson("/api/insights", { method: "PUT", body: JSON.stringify({ paths }) });
-        render("insights");
-      } catch (e) {
-        fail(e);
-      }
-    };
   }
   render(tab);
 }

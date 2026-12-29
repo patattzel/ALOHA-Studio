@@ -46,7 +46,7 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 
 ## Research and Insights
 
-Use **Research** in Chat to compare sources, draft a blog post or check journal citations. Choose a one-off task or a weekly or monthly schedule. **Insights** optionally counts requests for selected public paths. Ask for suggestions or request a checked draft. [Read about sources, data sharing and privacy](docs/research.md).
+Use **Research** in Chat to compare sources, draft a blog post or check journal citations. Choose a one-off task or a weekly or monthly schedule. **Insights** compares page views across time periods. Enable site-wide counts with exclusions, or keep an explicit list. Optionally add a goal, ordered funnels and coarse source and device groups. Ask for a suggestion or a checked draft based on the selected period. [Read about sources, data sharing and privacy](docs/research.md).
 
 ## Design and editing
 
