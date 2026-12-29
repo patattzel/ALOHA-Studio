@@ -465,6 +465,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean, revision: number | undefined) => {
     const account = baseline ? null : getSiteConfig().agentConfig.accountAdapter;
     const uiEnv: Record<string, string> = { PATH: process.env.PATH!, HOME: process.env.HOME || "/tmp" };
+    const checks = !baseline && activeAgent?.currentMigrationChecks();
+    if (checks && checks.length) uiEnv.ALOHA_IMPORT_CHECKS = JSON.stringify(checks);
     if (process.env.PLAYWRIGHT_BROWSERS_PATH) uiEnv.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
     const result = await runtimeBackend.runShortTask({
       command: join(REPO_ROOT, "scripts", "aloha-ui.mjs"),
@@ -490,6 +492,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     if (!baseline) await verifyRevision(revision, record);
     if (account) {
       quality.reserveCall();
+      checkProgress?.("Reviewing screenshots");
       await reviewScreenshots(account, record.images, runtimeBackend, toolsDir, reviews, record.before);
       if (account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
     }
@@ -562,6 +565,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       try {
         await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, test);
         if (!await probeUnixHealth(socketPath, "/")) throw new CheckFailure("Candidate homepage failed. Live version unchanged.");
+        checkProgress?.(baseline ? "Checking the previous version" : "Testing pages in Firefox at six widths");
         results.push(await checkUi(root, socketPath, record, baseline, revision));
       } finally {
         try { await runtimeBackend.stopService("openresty-test"); }
@@ -573,6 +577,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         if (migResult) results.push(migResult);
       }
       if (!baseline) await verifyRevision(revision, record);
+      if (!baseline) checkProgress?.("Checking database and offline tests");
       if (!baseline && kernbox.enabled) results.push(await kernbox.run(tree, test.config.dbPath));
       else if (!baseline && ["kernbox.sql", "kernbox.lua"].some(name => existsSync(join(tree, "tests", name)))) {
         results.push(await kernbox.runLocal(tree, test.config.dbPath));
@@ -583,6 +588,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
   };
 
+  let activeAgent: AgentOrchestrator | undefined;
+  const checkProgress = (stage: string) => activeAgent?.checkStage(stage);
   const checkRelease = async (root: string, tree: string, draft = false) => {
     const report = (title: string, detail: string, kind: "gate" | "error" = "gate") => {
       const card = eventsDb.addActivityCard({ runId: "preflight", kind, title, detail });
@@ -824,6 +831,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       .filter(Boolean);
 
     reviewData();
+    activeAgent = orchestrator;
     let repoWatcher: FSWatcher | null = null;
     let reloadDebounce: NodeJS.Timeout | null = null;
     let saveDebounce: NodeJS.Timeout | null = null;

@@ -1,3 +1,4 @@
+import { schemaHints } from "./migration-schema.js";
 import { migrationStyles } from "./migration-styles.js";
 import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
@@ -189,6 +190,8 @@ function extract(source: Source) {
     colors = new Set<string>();
   const lines: string[] = [];
   const layout = new Set<string>();
+  let contactComponent = false, usesLayout = false, usesCrumbs = false, usesSeo = false;
+  let schemas: string[] = [];
   const order: number[] = [];
   const refs = new Set<string>();
   const mediaRef = (raw: string) => {
@@ -247,6 +250,7 @@ function extract(source: Source) {
   else if (/\.(?:mdx?|rst|txt)$/i.test(name)) lines.push(clean(text.replace(/```[\s\S]*?```/g, " ")));
   else {
     let html = markup(name, text);
+    let frontmatter: string | undefined;
     let destinations: Map<string, string> | undefined;
     const destination = (raw: string) => {
       const key = raw.match(/^\{([A-Za-z_$][\w$]{0,79})\}$/)?.[1];
@@ -272,6 +276,12 @@ function extract(source: Source) {
           links.add(item[2]);
           lines.push("Navigation: " + clean(item[1]) + " → " + item[2]);
         }
+        frontmatter = header[1];
+        if (/<Breadcrumbs?\b/i.test(html.slice(header[0].length))) {
+          const crumbs = header[1].match(/\bconst\s+breadcrumbs\s*=\s*\[([^\]]{1,4000})\]/i)?.[1] ?? "";
+          for (const item of crumbs.matchAll(/label:\s*["']([^"'\n]{1,100})["'],\s*href:\s*["'](\/(?!\/)[\w/-]{0,120})["']/g))
+            lines.push("Breadcrumb: " + clean(item[1]) + " → " + item[2]);
+        }
         const faq = header[1].match(/\bconst\s+faqs\s*=\s*\[([^\]]{1,10000})\]/)?.[1] || "";
         for (const item of faq.matchAll(/question:\s*"([^"\n]{1,320})",\s*answer:\s*"([^"\n]{1,1600})"/g))
           lines.push("FAQ: " + clean(item[1]) + " " + clean(item[2]));
@@ -282,6 +292,12 @@ function extract(source: Source) {
       const route = name.match(/(?:^|\/)pages\/([\w/-]+)\.astro$/i);
       if (route) lines.unshift("Route /" + route[1].replace(/(^|\/)index$/, ""));
     }
+    contactComponent = /<ContactForm\b/i.test(html);
+    usesLayout = /<Layout\b/i.test(html);
+    usesCrumbs = /<Breadcrumbs?\b/i.test(html);
+    usesSeo = /<Seo\b/i.test(html);
+    schemas = schemaHints(html,frontmatter);
+    lines.push(...schemas);
     const root = parse(html);
     type Node = DefaultTreeAdapterMap["node"];
     const stack: [Node, string, number][] = [[root, "", 0]];
@@ -307,6 +323,16 @@ function extract(source: Source) {
       const tag = "tagName" in node ? node.tagName : "";
       if ("attrs" in node) {
         const attr = (key: string) => node.attrs.find((a) => a.name === key)?.value ?? "";
+        // Describe only offscreen anti-spam controls, never arbitrary hidden content or values.
+        if (tag === "div" && attr("aria-hidden") === "true" && node.childNodes.some(c =>
+          "tagName" in c && c.tagName === "input" &&
+          c.attrs.some(a => a.name === "tabindex" && a.value === "-1") &&
+          c.attrs.some(a => a.name === "name" && /^(website|honeypot|botcheck|company_url)$/.test(a.value))))
+          lines.push("Spam trap: offscreen empty website field, tabindex -1, aria-hidden, autocomplete off");
+        if (tag === "span" && attr("aria-hidden") === "true" && node.childNodes.some(c =>
+          "tagName" in c && c.tagName === "svg" && c.childNodes.some(v =>
+            "tagName" in v && v.tagName === "path" && v.attrs.some(a => a.name === "d" && /^M9 5l7 7-7 7$/i.test(a.value)))))
+          lines.push("Separator: right chevron SVG, " + visualClasses(attr("class")));
         if (
           /^(script|object|noscript|template|canvas|code|pre)$/.test(tag) ||
           node.attrs.some((a) => a.name === "hidden") ||
@@ -333,7 +359,7 @@ function extract(source: Source) {
           const value = attr("content").trim();
           if (value && !/[{}]/.test(value)) {
             if (field === "og:image" || field === "twitter:image") shareImage(value);
-            if (/^(?:description|og:title|og:description|twitter:card)$/.test(field))
+            if (/^(?:description|og:title|og:description|twitter:card|robots)$/.test(field))
               lines.push(field + ": " + clean(value).slice(0, 320));
             if (field === "og:type" && /^(article|website)$/.test(value)) lines.push("og:type: " + value);
           }
@@ -363,7 +389,8 @@ function extract(source: Source) {
         if (["header", "nav", "section", "article", "main", "footer"].includes(tag) && lines.length < 300)
           lines.push("[" + tag + "]");
         if (tag === "input" && !["hidden", "password"].includes(attr("type")))
-          lines.push("Field: " + clean(attr("type") || "text").slice(0, 25));
+          lines.push("Field: " + clean(attr("type") || "text").slice(0, 25) +
+            (node.attrs.some(a => a.name === "required") ? " required" : ""));
         if (tag === "select")
           lines.push("Select" + (node.attrs.some((a) => a.name === "required") ? " required" : ""));
         if (tag === "option")
@@ -403,7 +430,7 @@ function extract(source: Source) {
     externalLinks,
     sheets,
     forms,
-    layout: [...layout],
+    layout: [...layout], contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
     order,
     body: [
       ...lines,
@@ -428,7 +455,36 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       if (/^(?!\/\/)[/.\w-][\w./-]{0,120}(?:[?#].*)?$/.test(href)) links.add(href.split(/[?#]/)[0]);
     }
   const paths = [...links].slice(0, 24);
-  const intro = paths.length ? "Local paths " + paths.join(", ") + "\n" : "";
+  const shared = useful.find(p => /(?:^|\/)seo\.astro$/i.test(p.name));
+  const layoutSeo = useful.some(p => /(?:^|\/)layout\.astro$/i.test(p.name) && p.usesSeo);
+  const crumbs = useful.find(p => /(?:^|\/)breadcrumbs?\.astro$/i.test(p.name));
+  const plan: string[] = [];
+  const checks: NonNullable<SourceReport["checks"]> = [];
+  const menu = useful.some(p => p.layout.some(l => /:button .*?\bmd:hidden\b/.test(l)) &&
+    p.layout.some(l => /:nav .*?\bmd:(block|flex)\b/.test(l)));
+  const hasTrap = useful.some(p => p.body.includes("Spam trap: offscreen empty"));
+  const rendersForm = (p: Page) => p.forms || p.contactComponent;
+  for (const p of useful) {
+    const route = p.body.match(/^Route (\/[\w/-]*)$/m)?.[1];
+    if (!route) continue;
+    const blocks = [
+      ...(p.usesSeo || (p.usesLayout && layoutSeo) ? shared?.schemas ?? [] : []),
+      ...(p.usesCrumbs ? crumbs?.schemas ?? [] : []), ...p.schemas
+    ];
+    if (route !== "/404" && checks.length < 16 && route.length < 140 && !route.includes("//")) {
+      const schemas = blocks.map(b => b.replace(/^JSON-LD block (?:@graph )?/, "")
+        .replace(/^Article if og:type article, otherwise WebSite\..*/, p.body.includes("og:type: article") ? "Article" : "WebSite")
+        .split(/[ ,|]/)[0]).filter(k => /^[A-Z][a-zA-Z0-9]{1,59}$/.test(k));
+      const robots = Boolean((p.usesSeo || (p.usesLayout && layoutSeo)) && shared?.body.match(/^robots: /m));
+      const trap = Boolean(hasTrap && rendersForm(p));
+      if (schemas.length || robots || trap || (menu && route === "/"))
+        checks.push({path: route, schemas, robots, trap, menu: menu && route === "/"});
+    }
+    if (blocks.length) plan.push(route + " = " + blocks.map(b => b.split(" | ")[0].slice(14)
+      .replace("Article if og:type article, otherwise WebSite. Nested ", p.body.includes("og:type: article") ? "Article with " : "WebSite with ")).join(" + "));
+  }
+  const intro = (paths.length ? "Local paths " + paths.join(", ") + "\n" : "") +
+    (plan.length ? "JSON-LD per route (+ separates blocks)\n" + plan.join("\n").slice(0, 4000) + "\n" : "");
   // Let longer pages use space left by short components, without starving later pages.
   let remaining = maxReference - intro.length - useful.reduce((n, p) => n + p.name.length + 3, 0);
   const sizes = new Map<Page, number>();
@@ -452,10 +508,10 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       if (hint.length + part.length > budget) { clipped = true; break; }
       hint += part;
     }
-    remaining -= hint.length;
     const sequence = "\nLayout order " + page.order.join(",");
     if (page.order.length > page.layout.length && hint.split(" | ").length === page.layout.length && hint.length + sequence.length <= budget)
       hint += sequence;
+    remaining -= hint.length;
     hints.set(page, hint);
   });
   if (clipped || styled.some(p => p.layout.length >= 96))
@@ -466,6 +522,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   return {
     title: useful.find((p) => p.title)?.title || fallback,
     files: useful.map((p) => p.name),
+    ...(checks.length ? { checks } : {}),
     notes,
     reference: ref.slice(0, maxReference),
     forms: useful.reduce((v, p) => v + p.forms, 0),
@@ -718,9 +775,13 @@ export async function readMigrationBuild(bytes: Buffer, contentType: string) {
     throw Error("Select media from the reviewed ZIP.");
   const ids = new Set(selected);
   const files: MediaFile[] = [];
-  await inspectArchive(Buffer.from(await archive.arrayBuffer()), (items) => {
+  const report = await inspectArchive(Buffer.from(await archive.arrayBuffer()), (items) => {
     for (const item of items) if (ids.delete(item.url)) files.push(item);
   });
   if (ids.size || !files.length) throw Error("The ZIP changed. Inspect the source again.");
-  return { body: { message, requestId, ...(nameProject === true ? { nameProject } : {}) }, files };
+  // Apply only to an unedited faithful reference. Never trust client-supplied paths.
+  const checks = typeof message === "string" && message.includes("Faithful migration.") &&
+    message.includes(JSON.stringify({reference:report.reference.trim().split("\n")},null,2))
+    ? report.checks : undefined;
+  return { ...(checks?.length ? { checks } : {}), body: { message, requestId, ...(nameProject === true ? { nameProject } : {}) }, files };
 }

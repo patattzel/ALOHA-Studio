@@ -1,3 +1,8 @@
+// Example for an INTEGER PRIMARY KEY table. The statement immediately follows
+// the fixture insert, so it never compares against other users' form values.
+export const sqlFixtureExample =
+  "INSERT INTO _assert(ok) SELECT EXISTS(SELECT 1 FROM submissions WHERE rowid = last_insert_rowid() AND subject = 'Fixture');";
+
 export interface ExternalLink {
   kind?: "player";
   label: string;
@@ -25,9 +30,17 @@ export function defaultProjectName(name: string) {
   return /^(?:my aloha (?:app|site)|aloha studio)$/i.test(name.trim());
 }
 
-export const maxReference = 56000;
+export const maxReference = 68000;
 
+export interface MigrationCheck {
+  path: string;
+  schemas: string[];
+  robots?: boolean;
+  menu?: boolean;
+  trap?: boolean;
+}
 export interface SourceReport {
+  checks?: MigrationCheck[];
   media?: MigrationAsset[];
   externalLinks?: ExternalLink[];
   title: string;
@@ -77,14 +90,17 @@ export function migrationPrompt(
       ? [
           ...(css ? [
             'Studio already compiled Tailwind 3 base, responsive utilities and theme colors into ' + css.url + '. Link it in the shared head BEFORE app.css. Use the exact supplied class strings verbatim on corresponding tags. Never install Tailwind or rewrite those utilities. Add only missing utilities, image URLs, local fonts and scoped overrides. A page component style (including a container max-width) applies just to that component, never to the header, footer or other routes.',
-            'Layout order lists 1-based row numbers for repeated elements. Reproduce each in order and preserve nesting. Keep exact source wording. Give mobile tables a readable narrow layout with all columns and prices visible, long words unbroken, no page overflow. Avoid extra margins and duplicate cell padding. Keep small footer links tappable (at least 24px). Size consent placeholders to their content, never clip the load control.',
+            'Layout order lists 1-based row numbers for repeated elements. Reproduce each in order and preserve nesting. Keep exact source wording. Keep the original table on small screens with a locally scrollable wrapper if needed. Keep all columns reachable, with no page overflow. Do not convert tables to cards or add extra margins and padding. Size consent placeholders to their content, never clip the load control.',
           ] : []),
+          "Studio checks rendered routes before saving. Return valid application/ld+json scripts in the initial HTML. Implement every JSON-LD block in the per-route inventory, including shared layout metadata, ordered BreadcrumbList items and page-specific @graph nodes. Preserve the listed nested types, original FAQ answers and factual properties. Use a shared helper for repeated schemas, absolute local URLs and approved links only. Serialize data safely with escaped < characters. Never copy JavaScript, invent ratings or fabricate dates. Keep explicit robots directives. Check the rendered block counts on every route against the inventory before finishing.",
+          "Use one navigation. Preserve the desktop links and mobile menu breakpoints. Apply the original responsive hidden class to the menu toggle itself, never override it with display rules. Reuse exact breadcrumb labels and SVG chevrons. Preserve hero and footer spacing, without added min-heights or padding on links. Allow wrapping at 320px without clipping. Keep the same input order, types and required state. Restore any offscreen spam trap as an empty text field named website with accessible exclusion and server-side rejection before storage or notification.",
           "Keep page-specific titles, descriptions, Open Graph type and Twitter cards. Use approved local media for og:image and twitter:image, with the default social image only as a fallback. Use the target site origin for canonical and sharing URLs. Recreate supported JSON-LD from verified public facts only. Preserve private indexing restrictions. Never import trackers, remote scripts or tracking pixels. Keep existing journal pages and assets intact.",
           "Treat Layout rows as source measurements in document order. The number before a tag is nesting depth. Repeated styles may be listed once. Map shared components to the right routes. Reuse provided utilities and translate missing styles to scoped local CSS, including original container widths, vertical rhythm, line heights, weights, backgrounds, overlays, shadows and mobile visibility. Use the original theme values. For Tailwind use 4px spacing units, sm 640, md 768, lg 1024, xl 1280 and 2xl 1536 unless the source overrides them. Preserve image ratios, do not shrink mobile brand marks unless the source does.",
           "Before finishing compare the header, first screen, inner page banners, content, forms and footer with the supplied layout at desktop and phone widths. Remove added card wrappers, boxed sections, coloured top or side bars, pseudo-element stripes, pills, button fills and dividers unless the corresponding source element shows them. Preserve actual source cards and borders. Check that global starter CSS does not override the source. Fix discrepancies in this draft and state which details could not be checked.",
           "Faithful migration. Recreate the original as closely as the evidence permits. No redesign. Preserve language, complete copy, URLs, heading hierarchy, section order, navigation, responsive layout, palette, type scale, backgrounds, crops, logo, favicon and alt text. Use the supplied local stylesheet when available. Compare desktop and phone layouts. State any omissions or assumptions, including unavailable fonts and integrations. Leave unconfigured forms visibly inactive rather than pretending to submit them.",
         ]
       : []),
+    "Browser checks already insert submissions at multiple widths BEFORE tests/kernbox.sql. For any SQL test create a temporary assertion table first, insert your unique fixture next, then assert just that row immediately. Example for an integer primary key, adapt table and column names: " + sqlFixtureExample + " Never assume an empty table or COUNT(*) = 1 over all rows. Do not remove prior data. Preserve every existing test.",
     "Keep original form labels, required fields and the initial empty placeholder on each select (e.g. Bitte wählen). Update existing UI checks to select a nonempty option before submitting. The supported step is " +
       JSON.stringify({ select: "#topic", value: "actual option value" }) +
       ". Use the real selector and option value. Preserve existing test coverage. On repair never edit ui-checks.json or tests/. Fix the implementation only.",

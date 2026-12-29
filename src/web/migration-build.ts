@@ -4,7 +4,7 @@ import { ApiError, requestJson } from "./api.js";
 const endpoint = "/api/migration/build";
 type Progress = Pick<AgentJobSummary, "status"> & {
   startedAt?: string;
-  progress?: { stage: string; quiet?: number; written?: boolean; steps?: { done: number; total: number } };
+  progress?: { stage: string; repair?: {attempt:number;limit:number;reason:string}; quiet?: number; written?: boolean; steps?: { done: number; total: number } };
   error?: string | null;
 };
 

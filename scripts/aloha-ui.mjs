@@ -437,6 +437,50 @@ try {
     }
   }
 
+  if (process.env.ALOHA_IMPORT_CHECKS) {
+    // This plan comes from the reviewed archive, never from generated browser tests.
+    // Only read server-rendered pages over the existing local socket.
+    const expected = JSON.parse(process.env.ALOHA_IMPORT_CHECKS);
+    const ctx = await browser.newContext({ javaScriptEnabled:false, serviceWorkers:"block", viewport:{width:1366,height:844} });
+    try {
+      await ctx.route("**/*", route => {
+        const req = route.request();
+        return req.method() === "GET" && ["document","stylesheet"].includes(req.resourceType()) &&
+          req.frame() === req.frame().page().mainFrame() ? serve(route).catch(() => route.abort()) : route.abort();
+      });
+      const page = await ctx.newPage();
+      const errors = [];
+      for (const check of expected.slice(0,16)) {
+        if (!/^\/(?!\/)[a-zA-Z0-9_/-]{0,139}$/.test(check.path)) throw Error("Invalid migration path");
+        const response = await page.goto(origin + check.path,{timeout:5500});
+        if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
+        const missing = await page.evaluate(({schemas, robots, trap, menu}) => {
+          const failures = [];
+          const blocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
+          const types = new Set();
+          for (const block of blocks) {
+            try {
+              const root = JSON.parse(block.textContent);
+              for (const item of [root, ...[root].flat(), ...[root?.["@graph"] ?? []].flat()])
+                for (const type of [item?.["@type"]].flat()) types.add(type);
+            } catch { failures.push("invalid JSON-LD"); }
+          }
+          if (blocks.length < schemas.length) failures.push("expected " + schemas.length + " JSON-LD blocks");
+          for (const schema of schemas) if (!types.has(schema)) failures.push("missing JSON-LD " + schema);
+          if (robots && !document.querySelector('meta[name="robots" i]')?.content.trim()) failures.push("missing robots metadata");
+          if (trap && !document.querySelector('form input:is([name=website],[name=honeypot],[name=botcheck],[name=company_url])[tabindex="-1"]'))
+            failures.push("missing offscreen spam trap");
+          if (menu && [...document.querySelectorAll("header button,nav button")].some(e =>
+              e.getClientRects().length && /menu|menü|navigation/i.test([e.id,e.getAttribute("aria-label"),e.getAttribute("aria-controls")].join(" "))))
+            failures.push("mobile menu button also visible at desktop width");
+          return failures;
+        },check);
+        if (missing.length) errors.push(check.path + " " + missing.join(", "));
+      }
+      if (errors.length) throw Error("Migration comparison failed. " + errors.join(". ").slice(0,850));
+      console.log("PASS Migration comparison on " + expected.length + " routes");
+    } finally { await ctx.close(); }
+  }
   // Check only the disposable database. Never open a user-selected preview DB.
   if (visual && socketPath.endsWith("/checks/test.sock") && existsSync("../scratch/test.db")) {
     const { DatabaseSync } = await import("node:sqlite");

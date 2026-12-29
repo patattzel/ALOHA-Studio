@@ -54,6 +54,20 @@ Text and visibility checks wait for a visible match even if an earlier copy is h
 
 Use `{{member}}` or `{{admin}}` with `{{password}}` only for standard ALOHA authentication. Manual registration tests without those placeholders keep an empty users table. Use `{{name}}`, `{{email}}` and `{{width}}` for unique synthetic input per viewport. All six widths share a single test database for the run. The stand-alone preview command does not seed accounts.
 
+## SQL fixtures after form journeys
+
+Studio runs browser journeys against a fresh temporary SQLite database. The offline runner then gets a copy of **that same database** including any submissions. A test that counts the entire table can fail after a successful form submission. Check just the row you inserted. For a table with an integer primary key, create the assertion table first and read the last inserted row immediately.
+
+```sql
+CREATE TEMP TABLE _assert (ok INTEGER CHECK (ok = 1));
+INSERT INTO submissions(subject) VALUES ('Fixture');
+INSERT INTO _assert(ok)
+SELECT EXISTS(SELECT 1 FROM submissions
+              WHERE rowid = last_insert_rowid() AND subject = 'Fixture');
+```
+
+Adapt the columns and required fields to the app. For other key types use a unique fixture key or a baseline count. Keep previous submissions intact. A repair cannot weaken the test definitions. If a generated test is wrong, inspect it in the retained migration draft before requesting a separate edit.
+
 ## Project memory and limits
 
 Studio keeps six Markdown sections in its private events database. PROJECT covers purpose, DESIGN records visual choices, ARCHITECTURE includes routes, DECISIONS keeps owner constraints and recent checkpoints, TESTS describes journeys and ROADMAP records next steps. Owner notes have a 2,000 character limit per section and use revision checks to avoid stale saves. Studio adds observations after successful checkpoints. The agent can propose brief observations in a versioned `project-notes.json` object using the same uppercase keys. Suggestions cannot replace owner notes. A code restore does not erase private notes.

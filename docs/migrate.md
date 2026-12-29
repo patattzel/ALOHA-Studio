@@ -60,9 +60,21 @@ Download the [Riverfest example ZIP](/riverfest-example.zip) and choose **Import
 
 ![Riverfest page text and the opt-in AI interview in the source review](/migrate-review.png)
 
+## Check the original structure
+
+With **Match the original site closely**, review the JSON-LD inventory, breadcrumb labels, indexing directives, form inputs and offscreen spam traps in the source reference. Studio extracts selected public facts from literal JSON-LD and common Astro `JSON.stringify` bindings. It never executes source scripts. Review any contact details before approving. Shared SEO components and breadcrumb lists can contribute separate blocks to one page.
+
+When a ZIP includes approved media and you keep the faithful reference unchanged, Studio can compare up to 16 recognised Astro routes with the rendered HTML. It checks the number and primary types of recognised JSON-LD blocks, the presence of requested robots metadata, a recognised spam field and duplicate desktop menu controls. The comparison uses the disposable test app with scripts disabled. Edited references and interview builds skip this extra comparison. Check unsupported templates, individual property values, alternate languages, image rights and visual details yourself. A passing check does not certify pixel equality.
+
 ## Follow a long build
 
 The dialog shows the current phase and elapsed time for as long as the job runs. **Run in background** closes the dialog. Reopen **Import site** in the same tab to resume tracking when session storage is available. Studio retries brief outages automatically. **Check status** queries the same job without starting another model run. **Forget this request** clears the local tracking ID only. Check **History** before starting another import.
+
+During an automatic repair, the dialog keeps the reason and attempt number visible as the agent works. The status identifies browser checks, screenshot review and database checks when applicable.
+
+## When an import fails
+
+If a migration starts from a clean workspace in Safe Preview and fails a repairable release check, Studio keeps the matching checked files as an unpublished working draft. Choose **Open preview**, inspect **View report**, then use chat or the editor and **Test draft**. The live version and project name stay unchanged. Save or resolve this draft before importing another archive. There is no new entry in History until checks pass. A rejected safety check, an interrupted generation or changed test definitions cannot be used to keep an unverified build. A concurrent edit is left alone.
 
 ## Check the result
 

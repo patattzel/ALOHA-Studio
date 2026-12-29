@@ -957,7 +957,7 @@ export class StudioServer {
           draftOnly,research,insights:insightsAction,
           prompt: messageText,
           attachments,
-          migrationMedia: upload?.files,
+          migration, migrationMedia: upload?.files, migrationChecks: upload?.checks,
           conversation: context,
           trigger: "user-prompt",
           requestId: jobId,

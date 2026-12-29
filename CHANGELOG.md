@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.6] - 2026-12-29
+
+- Scope SQL fixtures to the row under test after browser form submissions.
+- Keep a matching failed migration available as an unpublished Safe Preview draft after repairable release checks.
+- Inventory JSON-LD across shared Astro layouts, page graphs and breadcrumb components. Compare supported routes in Firefox.
+- Preserve responsive navigation, breadcrumb separators, table structure and offscreen spam controls in faithful imports.
+- Show automatic repair attempts, reasons and the current validation phase in migration progress.
+
 ## [0.17.5] - 2026-12-29
 
 - Let the agent name a new Studio project from the imported brand after draft checks pass. Keep custom project names and offer an opt-out.

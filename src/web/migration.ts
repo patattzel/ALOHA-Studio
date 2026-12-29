@@ -370,7 +370,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   async function follow(id: string) {
     show(
       "Migration in progress",
-      '<p id="mi-stage" role="status">Waiting for the agent…</p><p id="mi-time"></p><small>Keep working while your draft builds. Reopen Import site in this tab to see progress. Visitors still see the published version.</small>',
+      '<p id="mi-repair" hidden></p><p id="mi-stage" role="status">Waiting for the agent…</p><p id="mi-time"></p><small>Keep working while your draft builds. Reopen Import site in this tab to see progress. Visitors still see the published version.</small>',
       "Run in background",
       async () => dialog.close(),
     );
@@ -378,6 +378,9 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       id,
       (state) => {
         const p = state?.progress;
+        const repair = p?.repair;
+        $("repair").hidden = !repair;
+        $("repair").textContent = repair ? "Automatic repair " + repair.attempt + " of " + repair.limit + ". " + repair.reason : "";
         $("stage").textContent = !state
           ? "Reconnecting…"
           : state.status === "queued"
@@ -399,6 +402,12 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     if (job?.status === "completed") return complete();
     if (job?.status === "failed" || job?.status === "interrupted") {
       forget();
+      if (job.error?.startsWith("Draft kept in preview.")) {
+        show("Review your draft", "<p>" + escape(job.error.split("\n")[0]) +
+          "</p><p>Continue in chat or the editor and run Test draft again. Visitors still see the previous version.</p>",
+          "Open preview", async () => dialog.close());
+        return;
+      }
       if (report) review(Boolean(file && chosen.size));
       else source();
       $("error").textContent = job.error || "Build stopped. Check History before trying again.";

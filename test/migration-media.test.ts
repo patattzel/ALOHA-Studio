@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { defaultProjectName, migrationPrompt } from "../src/shared/migration.js";
+import { DatabaseSync } from "node:sqlite";
+import { defaultProjectName, migrationPrompt, sqlFixtureExample } from "../src/shared/migration.js";
 import { execFileSync, spawnSync, execFile } from "node:child_process";
 import {
   mkdirSync,
@@ -18,6 +19,9 @@ import { createServer } from "node:http";
 import { firefox } from "playwright-core";
 import { build } from "vite";
 import { sourceFiles, sourceType } from "../src/server/runtime/guest.js";
+import { CheckFailure } from "../src/server/runtime/kernbox.js";
+import { checkReason } from "../src/server/agents/agent-orchestrator.js";
+import { schemaHints } from "../src/server/agents/migration-schema.js";
 import { AgentOrchestrator } from "../src/server/agents/agent-orchestrator.js";
 import { TimeMachine } from "../src/server/versioning/time-machine.js";
 import { EventsDb } from "../src/server/db/events-db.js";
@@ -65,9 +69,9 @@ sys.stdout.buffer.write(data.getvalue())`,
     },
   );
 }
-async function upload(zip: Buffer, selected: string[]) {
+async function upload(zip: Buffer, selected: string[], message = "approved") {
   const body = new FormData();
-  body.set("manifest", JSON.stringify({ selected, message: "approved" }));
+  body.set("manifest", JSON.stringify({ selected, message }));
   body.set("archive", new Blob([new Uint8Array(zip)]), "site.zip");
   const request = new Response(body);
   return readMigrationBuild(Buffer.from(await request.arrayBuffer()), request.headers.get("content-type")!);
@@ -209,6 +213,7 @@ test(
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
     });
     let origin = "";
+    let lastTree = "";
     const preferences = { notes: {}, repairLimit: 0 };
     const orchestrator = new AgentOrchestrator({
       timeMachine,
@@ -217,6 +222,7 @@ test(
       dataInspector: { listTables: () => [] },
       quality: {
         preferences: () => preferences,
+        latest: () => ({tree:lastTree,passed:false,repairable:true}),
         state: () => ({ preferences, facts: {} }),
         reserveCall() {},
       },
@@ -355,6 +361,30 @@ test(
       assert.ok(checked);
       assert.ok(!existsSync(join(repo, extra.url)));
       assert.deepEqual(readFileSync(join(repo, second.url)), png);
+      assert.match(prompts[0], /AFTER browser journeys/);
+      assert.match(prompts[0], /last_insert_rowid/);
+      const id = "migration:test-repair";
+      const head = () => execFileSync("git",["--git-dir",gitDir,"rev-parse","HEAD"],{encoding:"utf8"});
+      const before = head();
+      const repairs: unknown[] = [];
+      preferences.repairLimit = 1;
+      timeMachine.options.checkRelease = async (_dir, tree) => {
+        lastTree = tree;
+        orchestrator.checkStage("Checking database and offline tests");
+        repairs.push(orchestrator.getProgress(id)?.repair);
+        throw new CheckFailure("Offline checks failed. CHECK constraint failed: ok = 1");
+      };
+      const kept = await orchestrator.enqueueRun({trigger:"user-prompt",migration:true,requestId:id,
+        prompt:"Migrate a project",draftOnly:true,migrationMedia:[extra]});
+      assert.equal(kept.ok,false);
+      assert.match(kept.errorMessage!,/^Draft kept in preview. Database check failed/);
+      assert.deepEqual(repairs,[undefined,{attempt:1,limit:1,reason:"Database check failed."}]);
+      assert.equal(orchestrator.getProgress(id),undefined);
+      assert.equal(head(),before);
+      assert.equal(await timeMachine.matchesReport(lastTree),true);
+      assert.ok(existsSync(join(repo,extra.url)) && !existsSync(join(published,extra.url)));
+      assert.ok(await timeMachine.hasWorkspaceChanges());
+      assert.equal(project,"Petals");
     } finally {
       await browser.close();
       if (origin) await server.stop();
@@ -546,6 +576,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     res.setHeader("Content-Type", "text/html");
     res.end(`<!doctype html><html lang="en"><title>Programme</title><meta name="viewport" content="width=device-width,initial-scale=1">
       <style>a,button{display:inline-block;padding:16px;min-height:44px}</style>
+      <meta name="robots" content="index, follow"><script type="application/ld+json">{"@type":"WebSite"}</script>
       <header hidden><span class="brand">Festival</span><a href="/shows">Shows</a></header>
       <main><h1 class="brand">Festival</h1>
       <a href="/shows">All shows</a>
@@ -554,11 +585,11 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
       <button>Book</button><button>Cancel</button><span hidden>Hidden only</span></main>
       <footer><a href="/shows">Shows</a></footer></html>`);
   });
-  const run = (plan: object) => {
+  const run = (plan: object, checks: unknown[] = []) => {
     writeFileSync(join(root, "ui-checks.json"), JSON.stringify([{ path: "/", ...plan }]));
     return new Promise<void>((done, fail) => execFile(
       process.execPath, [resolve("scripts/aloha-ui.mjs"), socket, "--flow", "1"],
-      { cwd: root, timeout: 20000 },
+      { cwd: root, timeout: 20000, env:{...process.env, ALOHA_IMPORT_CHECKS: JSON.stringify(checks)} },
       (err, stdout, stderr) => err ? fail(Error(stdout + stderr)) : done(),
     ));
   };
@@ -567,11 +598,53 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     await run({ steps: [
       { visible: ".brand" }, { text: "Festival" }, { click: "a[href='/shows']" },
       { visible: ".detail" }, { text: "Evening programme" },
-    ], visible: ".detail", text: "Evening programme" });
+    ], visible: ".detail", text: "Evening programme" },[{path:"/",schemas:["WebSite"],robots:true,menu:true}]);
+    await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite","BreadcrumbList"],trap:true}]),
+      /missing JSON-LD BreadcrumbList.*missing offscreen spam trap/);
     await assert.rejects(run({ steps: [{ click: "button" }] }), /strict mode violation/);
     await assert.rejects(run({ steps: [{ text: "Hidden only" }] }), /Timeout.*exceeded/);
   } finally {
     server.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("SQL advice checks only the new row after six synthetic form submissions", () => {
+  assert.ok(migrationPrompt("Form", [], [], true).includes(sqlFixtureExample));
+  for (const previous of [0,1,6]) {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE submissions(id INTEGER PRIMARY KEY,subject TEXT); CREATE TEMP TABLE _assert(ok INTEGER CHECK(ok = 1));");
+      for (let i=0;i<previous;i++) db.exec("INSERT INTO submissions(subject) VALUES('Earlier');");
+      db.exec("INSERT INTO submissions(subject) VALUES('Fixture');");
+      db.exec(sqlFixtureExample);
+      db.exec("INSERT INTO submissions(subject) VALUES('Wrong');");
+      assert.throws(() => db.exec(sqlFixtureExample), /CHECK constraint failed/);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM submissions").get()?.n,previous+2);
+    } finally { db.close(); }
+  }
+});
+
+test("Schema inventory keeps safe literal and bound facts without unrelated script data", async () => {
+  const header = 'const structured = { "@context":"https://schema.org","@graph":[{"@type":"VideoObject","duration":"PT4M","url":"https://private.invalid/","token":"discard"}] }; const other={"name":"unrelated"};';
+  const inline = '<script type="application/ld+json" set:html={JSON.stringify(structured)}></script>';
+  const result = schemaHints(inline, header).join(" ");
+  assert.match(result, /@graph VideoObject.*duration=PT4M/);
+  assert.doesNotMatch(result, /unrelated|discard|private.invalid/);
+  assert.deepEqual(schemaHints('<script type="application/ld+json">steal()</script>'), []);
+  const page = '<nav class="hidden md:block">Home</nav><button class="md:hidden">Menu</button>' +
+    '<form><div aria-hidden="true"><input name="website" tabindex="-1" value="do-not-share"></div></form>' +
+    '<script type="application/ld+json">{"@type":"Article","headline":"Flowers","unrelated":"do-not-share"}</script>';
+  const zip = fixture(logo, page);
+  const r = await inspectArchive(zip);
+  assert.match(r.reference,/JSON-LD block Article.*headline=Flowers/);
+  assert.doesNotMatch(r.reference,/do-not-share/);
+  assert.match(r.reference,/Spam trap/);
+  const selected = [r.media![0].url];
+  const plan = await upload(zip,selected,migrationPrompt(r.reference,[],[],true));
+  assert.deepEqual(plan.checks?.find(c=>c.path==="/about"),{path:"/about",schemas:["Article"],robots:false,menu:false,trap:true});
+  assert.equal((await upload(zip,selected,migrationPrompt("Edited",[],[],true))).checks,undefined);
+  assert.equal((await upload(zip,selected,migrationPrompt(r.reference,[],[],false))).checks,undefined);
+  assert.equal(checkReason("UI checks failed 320px / Horizontal overflow 345px"),"Content extends past the screen at 320px.");
+  assert.equal(checkReason("Migration comparison failed. / missing JSON-LD Article"),"Imported page does not match the source.");
 });
