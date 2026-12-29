@@ -1,6 +1,7 @@
 import { editLiteral } from "./inline-text.js";
 import { parseFiles } from "./agents/chat-files.js";
 import { defaultProjectName } from "../shared/migration.js";
+import {transferPreview} from "./table-transfer.js";
 import { inspectArchive, inspectSite, migrationBrand, readMigrationBuild } from "./agents/site-source.js";
 import { interviewQuestion } from "./agents/interview.js";
 import { mountMcp } from "./mcp.js";
@@ -1240,6 +1241,21 @@ export class StudioServer {
         this.broadcast({type:"card",card});
         res.json(result);
       } catch (err) { res.status(409).json({error:err instanceof Error ? err.message : "Review the data again."}); }
+    });
+    this.app.post("/api/migration/tables", async (req,res)=>{
+      res.set("Cache-Control","no-store");
+      const file=this.options.previewDbPath;
+      if(!file || this.options.orchestrator.isBusy() || this.options.getSiteConfig().accessMode!=="only_me") {
+        res.status(409).json({error:"Use Only me access, open the preview and wait for edits to finish."});
+        return;
+      }
+      try {
+        const report=await this.options.orchestrator.withWorkspaceLock(async()=>{
+          if(this.options.getSiteConfig().accessMode!=="only_me") throw Error("Private preview required.");
+          return transferPreview(file,req.body?.data,req.body?.apply===true);
+        });
+        res.json({report});
+      } catch(err) {res.status(400).json({error:err instanceof Error ? err.message:"Check table export."});}
     });
     this.app.get("/api/data/tables", (_req, res) => {
       try {

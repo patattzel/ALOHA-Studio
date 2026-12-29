@@ -93,3 +93,21 @@ This is an assisted rebuild. A URL cannot recover server code, databases or pass
 ## Name a new project
 
 When the Studio name is still a placeholder such as My ALOHA Site, the approval screen offers to use the public brand selected by the agent. Clear the checkbox to keep the placeholder. Studio reads one literal `og:site_name` from the checked layout after a successful admin import. A custom name, failed build, ambiguous brand or dynamic template leaves the name alone. Review Site & Access after import. The name can affect default social previews and exports. No settings access is given to the agent.
+
+## Transfer application tables into a private preview
+
+The agent can build against table definitions without seeing stored records. In a local Studio checkout, use Python 3 and a **trusted local SQLite file**. Supply only the application tables you need. Keep the second command and its output outside the website ZIP.
+
+```sh
+python3 scripts/export-tables.py sample.db events tips > aloha-schema.json
+python3 scripts/export-tables.py sample.db events tips --with-sample-rows > sample-rows.json
+```
+
+1. Inspect the schema file and add only `aloha-schema.json` to your cleaned website ZIP. Studio includes column names, types, keys and required fields in the migration brief. The agent and chat can see this information. Remove the original database, dumps, unrelated projects and any personal information before uploading.
+2. Use **Only me** access. After the build finishes, open the draft. Go to **Data → Tables → Import tables into preview**. Use only synthetic rows from a test fixture. The preview and tools that can access it may read these rows.
+3. Choose **Check tables** to rehearse the entire import in a transaction that rolls back. Review the number of columns, new rows and identical rows for each table. Choose **Import into preview** to repeat validation and commit. The importer reads back every value. Check again to verify that no new rows would be added.
+4. Inspect the draft features that use the data. The regular table list still describes the live database. Publishing a draft does not copy preview records. Replacing preview data from the live database can remove your test rows.
+
+The version 1 JSON format supports up to 16 simple tables, 64 columns each, 5,000 rows total and a 4 MiB file. It preserves TEXT, safe INTEGER, finite REAL, null, empty strings, one primary key per table and simple references to another included primary key. The exporter clears session ID columns. It does **not** anonymise names, emails or other values. Never run the second command on customer data. Unsupported structures such as triggers, composite keys and custom indexes require a separate migration plan. This flow does not import SQL scripts, credentials, accounts, attachments or production data.
+
+Missing tables are created in preview. Existing schemas must match. Repeated identical keys are skipped across imports. Conflicting values, duplicate input keys, wrong types and missing references abort the whole transaction. The row importer does not invoke a model.

@@ -92,6 +92,7 @@ export function migrationPrompt(
   const inter = media.find((item) => item.bundled);
   return [
     "Migrate the approved parts of this site into this ALOHA draft. Implement working Lapis routes, responsive views and local styles. Follow the owner's decisions, preserve unrelated work and add UI checks for the main journey.",
+    ...(reference.startsWith("Data table ") ? ["Implement the listed Data table schemas exactly, including original column names, types, primary keys and nullability. Create them idempotently using CREATE TABLE IF NOT EXISTS. Keep storage tables private. Never seed personal records, use visitor or session IDs to log in, drop data or replace existing rows. Studio imports synthetic rows separately. Do not enable visitor tracking."] : []),
     ...(nameProject ? ['Write the public brand from the source as one static og:site_name meta tag in the head of views/layout.etlua. If unclear, omit it. Test navigation by destination or a stable visible element so renaming the site keeps working.'] : []),
     "Use synthetic fixtures. Never run source code, install source dependencies, connect to external systems, access credentials, publish or change production data. Flag missing assets and integrations for review.",
     ...(faithful

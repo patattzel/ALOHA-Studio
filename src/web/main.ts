@@ -1,3 +1,4 @@
+import {bindTransfer,previewTransfer} from "./table-transfer.js";
 import {showRunConsole} from "./run-console.js";
 import { showEditorial,type Task } from "./editorial.js";
 import { inferResearch } from "../shared/research.js";
@@ -4115,6 +4116,7 @@ function renderTablesSubtabHtml(): string {
 
   return `
     <div style="display:flex;flex-direction:column;gap:14px;">
+      ${isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
       ${!flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
         <section class="card card-pad data-review">
           <strong>Review live data</strong>
@@ -4243,6 +4245,7 @@ function renderTablesSubtabHtml(): string {
 }
 
 function bindTablesEvents(main: HTMLElement): void {
+  bindTransfer(main);
   main.querySelector<HTMLButtonElement>("#review-cleanup")?.addEventListener("click",async () => {
     const name = state.selectedTable;
     if (!name) return;

@@ -1,3 +1,4 @@
+import {schemaReference} from "../table-transfer.js";
 import { schemaHints } from "./migration-schema.js";
 import { presentationStyles, migrationStyles } from "./migration-styles.js";
 import { crc32 } from "node:zlib";
@@ -650,6 +651,9 @@ export async function inspectArchive(
       return data;
     }
     const pages: Page[] = [];
+    const schemas=entries.filter(e=>/(?:^|\/)aloha-schema\.json$/i.test(e.fileName));
+    if(schemas.length>1) throw Error("Use one schema manifest.");
+    const description=schemas.length ? schemaReference(JSON.parse((await read(schemas[0])).toString("utf8"))) : "";
     const sheets = new Map<string,string>();
     const astroComponents = new Set<string>();
     const hasAstroPages = entries.some((entry) => /(?:^|\/)pages\/.*\.astro$/i.test(entry.fileName));
@@ -692,6 +696,11 @@ export async function inspectArchive(
       "Imported site",
       skipped ? [`${skipped} files omitted (unused, unsupported, empty, private or over the limit).`] : [],
     );
+    if(description) {
+      if (result.reference.length+description.length+2>maxReference) throw Error("Reduce source text to leave room for the table schema.");
+      result.reference=description+"\n\n"+result.reference;
+      result.notes.push("Includes a table schema. Review column names. Import synthetic rows separately under Data → Tables.");
+    }
     if (mediaCandidates > media.length) {
       result.notes.push(
         `${mediaCandidates - media.length} media files skipped. Check file formats, SVG features and size limits. Include file contents for Git LFS assets.`,
