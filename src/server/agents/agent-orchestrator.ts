@@ -1,3 +1,4 @@
+import { installMedia, type MediaFile } from "./migration-media.js";
 import type { ChatFile } from "../../shared/chat-files.js";
 import type { AcpActivity } from "./acp-adapter.js";
 import { prepareFiles } from "./chat-files.js";
@@ -29,6 +30,7 @@ const MAX_AGENT_LOG_BYTES = 500 * 1024;
 export interface AgentRunInput {
   prompt: string;
   attachments?: ChatFile[];
+  migrationMedia?: MediaFile[];
   trigger: "user-prompt" | "self-heal" | "auto-review";
   requestId?: string;
   conversation?: Array<{ role: string; text: string; element?: string }>;
@@ -438,6 +440,8 @@ export class AgentOrchestrator {
     try {
       initiallyClean = !await this.deps.timeMachine.hasWorkspaceChanges();
       const repoDir = this.deps.timeMachine.options.appRepoDir;
+      if (input.migrationMedia?.length && (!initiallyClean || !input.draftOnly))
+        throw Error("Save the current draft before importing media in Safe Preview.");
 
       const interactive = input.trigger === "user-prompt";
       const acp = agentConfig.adapter === "antigravity" || agentConfig.adapter === "acp";
@@ -694,6 +698,8 @@ export class AgentOrchestrator {
         }
         this.deps.quality.reserveCall();
         await generate(feedback,attempt===0 && frozenTests===undefined);
+        // Include selected originals in the same checked Git tree as the views.
+        if (input.migrationMedia?.length) installMedia(repoDir, input.migrationMedia);
         if (frozenTests !== undefined && frozenTests !== await this.deps.timeMachine.testDefinitions()) {
           throw Error("Repair changed the tests. Release blocked.");
         }

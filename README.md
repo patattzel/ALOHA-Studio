@@ -36,7 +36,7 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 ## Build your first app
 
 1. Choose **Safe Preview** and [connect your AI account](#connect-an-ai-account-without-a-model-api-key). You can also use a provider API or Ollama.
-2. Open **Chat** and type your first request. On a new site you can also choose **Browse templates**. Use **Import site** for a public URL or ZIP.
+2. Open **Chat** and type your first request. On a new site you can also choose **Browse templates**. Use **Import site** for a public URL or ZIP. For a close match, [import the project ZIP](docs/migrate.md#keep-the-original-design-and-media), review the media selection and choose **Match the original site closely**.
 
    > Build a volunteer sign-up page for our school fair. Show the shifts that still need help. Let volunteers reserve a place from their phone and prevent double bookings.
 

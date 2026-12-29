@@ -1,11 +1,12 @@
 import { crc32 } from "node:zlib";
-import { fromBufferPromise } from "yauzl";
+import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
-import type { SourceReport } from "../../shared/migration.js";
+import { mediaExtension, mediaLimit, readMedia, type MediaFile } from "./migration-media.js";
+import { maxReference, type SourceReport } from "../../shared/migration.js";
 import { ssrfSafeFetch } from "../security/ssrf.js";
 
 const MiB = 1024 * 1024;
-const maxText = 24_000;
+
 const clean = (s: string) =>
   s
     .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\s]+/gu, " ")
@@ -14,9 +15,10 @@ const clean = (s: string) =>
     .replace(/\b(?:bearer|password|secret|token|api[_-]?key)\b["'\s:=]+[^\s,;]{3,}/gi, "[redacted]")
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[\w-]{12,}/g, "[redacted]");
 const allowed =
-  /\.(?:html?|xhtml|etlua|shtml|ejs|erb|pug|hbs|mustache|njk|twig|php|aspx?|jsp|liquid|vue|svelte|astro|[jt]sx|mdx?|rst|txt|css|scss|less|xml|json|svg)$/i;
+  /\.(?:html?|xhtml|etlua|shtml|ejs|erb|pug|hbs|mustache|njk|twig|php|aspx?|jsp|liquid|vue|svelte|astro|[jt]sx|mdx?|rst|txt|css|scss|less|xml|json)$/i;
 const excluded =
-  /(^|\/)(?:\.|__MACOSX\/|node_modules\/|vendor\/|storage\/|cache\/|logs?\/|backups?\/|wp-config|(?:package(?:-lock)?|composer|tsconfig|settings|users?)\.json$|config[./]|credential|secret|id_rsa|password|AGENTS\.|CLAUDE\.|GEMINI\.)/i;
+  /(^|\/)(?:\.|__MACOSX\/|node_modules\/|vendor\/|storage\/|cache\/|logs?\/|backups?\/|wp-config|(?:package(?:-lock)?|composer|tsconfig|settings|users?)\.json$|config[./]|credential|secret|id_rsa|password|robots\.txt$|(?:README|CONTRIBUTING|CHANGELOG|SECURITY|LICENSE)\.(?:md|txt)$|AGENTS\.|CLAUDE\.|GEMINI\.)/i;
+const themeFile = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
 const styleFile = /\.(?:[sl]?css|less)$/i;
 type Source = { name: string; text: string };
 
@@ -85,11 +87,18 @@ function extract(source: Source) {
     sheets = new Set<string>(),
     colors = new Set<string>();
   const lines: string[] = [];
+  const layout = new Set<string>();
+  const refs = new Set<string>();
+  const mediaRef = (raw: string) => {
+    const path = raw.split(/[?#]/, 1)[0].trim();
+    if (refs.size < 24 && mediaExtension.test(path) && /^(?!\/\/)[\w./% -]{1,180}$/.test(path)) refs.add(path);
+  };
   const styles: string[] = [];
   let forms = 0,
     title = "",
     heading = "";
   function style(css: string) {
+    for (const m of css.matchAll(/url\(\s*["']?([^"'()\s]{1,220})/gi)) mediaRef(m[1]);
     for (const match of css.matchAll(/#(?:[\da-f]{6}|[\da-f]{3})\b/gi)) {
       if (colors.size >= 20) break;
       colors.add(match[0].toLowerCase());
@@ -114,10 +123,44 @@ function extract(source: Source) {
     const font = css.match(/font-family\s*:\s*([^;{}]{1,100})/i);
     if (font && styles.length < 24) styles.push("Font " + clean(font[1]));
   }
-  if (styleFile.test(name)) style(text);
+  if (themeFile.test(name)) {
+    // Literal theme tokens only. Never import or evaluate the configuration module.
+    for (const item of text.matchAll(/['"]?([\w-]{1,48})['"]?\s*:\s*['"](#[a-f\d]{3,8})['"]/gi))
+      if (styles.length < 32) styles.push(item[1] + " " + item[2]);
+    for (const item of text.matchAll(/['"]?([\w-]{1,48})['"]?\s*:\s*['"]url\(['"]?([\/\w.-]{1,160})/gi)) {
+      mediaRef(item[2]);
+      if (refs.has(item[2]) && styles.length < 40) styles.push("bg-" + item[1] + " " + item[2]);
+    }
+    const font = text.match(/\bsans\s*:\s*\[\s*['"]([\w -]{1,48})['"]/);
+    if (font) styles.push("Font " + font[1]);
+  } else if (styleFile.test(name)) style(text);
   else if (/\.(?:mdx?|rst|txt)$/i.test(name)) lines.push(clean(text.replace(/```[\s\S]*?```/g, " ")));
   else {
-    const html = markup(name, text);
+    let html = markup(name, text);
+    if (/\.astro$/i.test(name)) {
+      const header = html.match(/^\s*---\s*\n([\s\S]*?)\n---[ \t]*\r?\n/);
+      if (header) {
+        title = clean(header[1].match(/\bconst\s+title\s*=\s*["']([^"'\n]{1,160})["']/)?.[1] || "");
+        if (title) lines.push("Title · " + title);
+        // Read only literal, public presentation fields. Do not execute modules or
+        // expose arbitrary variables and server-side settings to the builder.
+        const description = header[1].match(/\bconst\s+description\s*=\s*(["'])([^\n]{1,320}?)\1/)?.[2];
+        if (description) lines.push("Description · " + clean(description));
+        const nav = header[1].match(/\bconst\s+navItems\s*=\s*\[([^\]]{1,5000})\]/)?.[1] || "";
+        for (const item of nav.matchAll(
+          /label:\s*["']([^"'\n]{1,100})["'],\s*href:\s*["'](\/(?!\/)[\w/-]{0,120})["']/g,
+        )) {
+          links.add(item[2]);
+          lines.push("Navigation · " + clean(item[1]) + " → " + item[2]);
+        }
+        const faq = header[1].match(/\bconst\s+faqs\s*=\s*\[([^\]]{1,10000})\]/)?.[1] || "";
+        for (const item of faq.matchAll(/question:\s*"([^"\n]{1,320})",\s*answer:\s*"([^"\n]{1,1600})"/g))
+          lines.push("FAQ · " + clean(item[1]) + " " + clean(item[2]));
+        html = html.slice(header[0].length);
+      }
+      const route = name.match(/(?:^|\/)pages\/([\w/-]+)\.astro$/i);
+      if (route) lines.unshift("Route /" + route[1].replace(/(^|\/)index$/, ""));
+    }
     const root = parse(html);
     type Node = DefaultTreeAdapterMap["node"];
     const stack: [Node, string][] = [[root, ""]];
@@ -147,6 +190,31 @@ function extract(source: Source) {
           attr("aria-hidden") === "true"
         )
           continue;
+        if (/\.astro$/i.test(name) && ["banner", "hero", "calltoaction", "cta"].includes(tag)) {
+          for (const key of ["title", "subtitle", "text", "buttontext", "url"]) {
+            const value = attr(key);
+            if (value && !/[{}]/.test(value)) lines.push(tag + " " + key + " · " + clean(value).slice(0, 250));
+          }
+        }
+        if (tag === "link" && /\bicon\b/i.test(attr("rel"))) mediaRef(attr("href"));
+        if (/^(img|picture|source|video|audio)$/.test(tag)) {
+          mediaRef(attr("src"));
+          mediaRef(attr("poster"));
+          for (const part of attr("srcset").split(",", 12)) mediaRef(part.trim().split(/\s+/)[0]);
+        }
+        if (
+          layout.size < 12 &&
+          /^(header|nav|main|section|footer|article|h[1-3]|img|button|body|div)$/.test(tag)
+        ) {
+          const classes = attr("class")
+            .split(/\s+/)
+            .filter((c) =>
+              /^(?:(?:sm|md|lg|xl|2xl):)?(?:container|(?:min-|max-)?[wh]-|flex|grid|bg-|text-|font-|items-|justify-|gap-|[pm][trblxy]?-|rounded|shadow|opacity-|object-)[a-z\d:/-]*$/i.test(
+                c,
+              ),
+            );
+          if (classes.length) layout.add(tag + " " + classes.join(" ").slice(0, 130));
+        }
         if (tag === "form") {
           forms++;
           lines.push("Form");
@@ -178,8 +246,16 @@ function extract(source: Source) {
     links,
     sheets,
     forms,
-    body: [...lines, colors.size ? "Palette " + [...colors].join(" ") : "", ...styles]
-      .map(clean).filter(Boolean).join("\n"),
+    body: [
+      ...lines,
+      colors.size ? "Palette " + [...colors].join(" ") : "",
+      ...styles,
+      refs.size ? "Media " + [...refs].join(", ") : "",
+      layout.size ? "Layout " + [...layout].join(" | ") : "",
+    ]
+      .map(clean)
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 
@@ -193,31 +269,40 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
     for (const href of page.links) {
       if (/^(?!\/\/)[/.\w-][\w./-]{0,120}(?:[?#].*)?$/.test(href)) links.add(href.split(/[?#]/)[0]);
     }
-  const cap = Math.max(600, Math.floor(maxText / useful.length));
   const paths = [...links].slice(0, 24);
-  const ref =
-    (paths.length ? "Local paths " + paths.join(", ") + "\n" : "") +
-    useful.map((p) => p.name + "\n" + p.body.slice(0, cap)).join("\n\n");
-  if (ref.length > maxText || useful.some((p) => p.body.length > cap))
+  const intro = paths.length ? "Local paths " + paths.join(", ") + "\n" : "";
+  // Let longer pages use space left by short components, without starving later pages.
+  let remaining = maxReference - intro.length - useful.reduce((n, p) => n + p.name.length + 3, 0);
+  const sizes = new Map<Page, number>();
+  const bySize = [...useful].sort((a, b) => a.body.length - b.body.length);
+  bySize.forEach((page, i) => {
+    const size = Math.min(page.body.length, Math.floor(remaining / (useful.length - i)));
+    sizes.set(page, size);
+    remaining -= size;
+  });
+  const ref = intro + useful.map((p) => p.name + "\n" + p.body.slice(0, sizes.get(p))).join("\n\n");
+  if (useful.some((p) => p.body.length > sizes.get(p)!))
     notes.push("Long pages were shortened. Add missing details before sending.");
   return {
     title: useful.find((p) => p.title)?.title || fallback,
     files: useful.map((p) => p.name),
     notes,
-    reference: ref.slice(0, maxText),
+    reference: ref.slice(0, maxReference),
     forms: useful.reduce((v, p) => v + p.forms, 0),
     links: paths,
   };
 }
 
-export async function inspectArchive(data: Buffer): Promise<SourceReport> {
+export async function inspectArchive(data: Buffer, collect?: (media: MediaFile[]) => void): Promise<SourceReport> {
   if (!data.length || data.length > 16 * MiB) throw Error("Choose a ZIP of up to 16 MiB.");
   const zip = await fromBufferPromise(data, { strictFileNames: true, validateEntrySizes: true });
   try {
     if (zip.entryCount > 3000) throw Error("Too many ZIP entries (maximum 3,000).");
     let count = 0,
       total = 0;
-    const entries = [];
+    let mediaCandidates = 0;
+    const entries: Entry[] = [],
+      mediaEntries: Entry[] = [];
     const seen = new Set<string>();
     for await (const e of zip.eachEntry()) {
       const name = e.fileName;
@@ -235,14 +320,29 @@ export async function inspectArchive(data: Buffer): Promise<SourceReport> {
       count++;
       if (seen.has(name)) throw Error("Duplicate ZIP entry.");
       seen.add(name);
-      if (excluded.test(name) || !allowed.test(name) || e.uncompressedSize > 512 * 1024) continue;
+      if (
+        excluded.test(name) ||
+        /(?:^|\/)(?:private|secrets?|credentials?|\.git|__tests__|sessions?)(?:\/|$)/i.test(name)
+      )
+        continue;
+      if (mediaExtension.test(name)) {
+        mediaCandidates++;
+        if (e.uncompressedSize && e.uncompressedSize <= 8 * MiB) mediaEntries.push(e);
+        continue;
+      }
+      if (!(allowed.test(name) || themeFile.test(name)) || e.uncompressedSize > 512 * 1024) continue;
       entries.push(e);
     }
-    const rank = (n: string) => (/(^|\/)index\./i.test(n) ? 0 : styleFile.test(n) ? 2 : 1);
+    const rank = (n: string) =>
+      /(^|\/)index\./i.test(n)
+        ? 0
+        : themeFile.test(n) || styleFile.test(n)
+          ? 1
+          : /(?:^|\/)pages\//i.test(n)
+            ? 2
+            : 3;
     entries.sort((a, b) => rank(a.fileName) - rank(b.fileName) || a.fileName.length - b.fileName.length);
-    const pages: Page[] = [];
-    for (const entry of entries.slice(0, 32)) {
-      if ((total += entry.uncompressedSize) > 4 * MiB) break;
+    async function read(entry: Entry) {
       const stream = await zip.openReadStreamPromise(entry);
       const chunks: Buffer[] = [];
       let bytes = 0;
@@ -252,14 +352,57 @@ export async function inspectArchive(data: Buffer): Promise<SourceReport> {
       }
       const data = Buffer.concat(chunks);
       if (bytes !== entry.uncompressedSize || crc32(data) !== entry.crc32) throw Error("Corrupt ZIP entry.");
-      if (!data.includes(0)) pages.push(extract({ name: entry.fileName, text: data.toString("utf8") }));
+      return data;
     }
-    const skipped = count - pages.filter((p) => p.body).length;
-    return report(
+    const pages: Page[] = [];
+    const astroComponents = new Set<string>();
+    const hasAstroPages = entries.some((entry) => /(?:^|\/)pages\/.*\.astro$/i.test(entry.fileName));
+    for (const entry of entries.slice(0, 32)) {
+      if ((total += entry.uncompressedSize) > 4 * MiB) break;
+      const bytes = await read(entry);
+      if (bytes.includes(0)) continue;
+      const text = bytes.toString("utf8");
+      if (hasAstroPages && /\.astro$/i.test(entry.fileName)) {
+        for (const match of text.matchAll(/\bfrom\s*["'][^"'\n]{0,240}\/([\w-]+\.astro)["']/g))
+          astroComponents.add(match[1]);
+      }
+      pages.push(extract({ name: entry.fileName, text }));
+    }
+    // Keep unused starter components out of Astro page copy when imports are visible.
+    if (astroComponents.size) {
+      for (const page of pages) {
+        const component = page.name.match(/(?:^|\/)components\/([\w-]+\.astro)$/);
+        if (component && !astroComponents.has(component[1])) page.body = "";
+      }
+    }
+    const media: MediaFile[] = [];
+    let inspected = 0;
+    const priority = (name: string) => (/(^|\/)(?:public|static)\//i.test(name) ? 0 : 1);
+    mediaEntries.sort((a, b) => priority(a.fileName) - priority(b.fileName));
+    for (const entry of mediaEntries.slice(0, 256)) {
+      if (media.length >= 96) break;
+      if (inspected + entry.uncompressedSize > mediaLimit) continue;
+      inspected += entry.uncompressedSize;
+      const item = readMedia(entry.fileName, await read(entry));
+      if (item && inspected + item.size - entry.uncompressedSize <= mediaLimit) {
+        inspected += Math.max(0, item.size - entry.uncompressedSize);
+        media.push(item);
+      }
+    }
+    const skipped = count - pages.filter((p) => p.body).length - media.length;
+    const result = report(
       pages,
       "Imported site",
-      skipped ? [`${skipped} files omitted (unsupported, empty, private or over the limit).`] : [],
+      skipped ? [`${skipped} files omitted (unused, unsupported, empty, private or over the limit).`] : [],
     );
+    if (mediaCandidates > media.length) {
+      result.notes.push(
+        `${mediaCandidates - media.length} media files skipped. Check file formats, SVG features and size limits. Include file contents for Git LFS assets.`,
+      );
+    }
+    if (media.length) result.media = media.map(({ source, url, size }) => ({ source, url, size }));
+    collect?.(media);
+    return result;
   } finally {
     zip.close();
   }
@@ -342,4 +485,29 @@ export async function inspectSite(input: string, fetchPage = ssrfSafeFetch): Pro
   }
   notes.push("Public HTML only. Client-rendered content, original media and backend logic may be missing.");
   return report(pages, url.hostname, notes);
+}
+
+// Only the approved build sends the archive again. No server-side source store,
+// cross-user cache or writable path supplied by the browser.
+export async function readMigrationBuild(bytes: Buffer, contentType: string) {
+  const form = await new Response(new Uint8Array(bytes), { headers: { "content-type": contentType } }).formData();
+  const archive = form.get("archive");
+  const manifest = form.get("manifest");
+  if (!archive || typeof archive === "string" || typeof manifest !== "string" || manifest.length > 300_000)
+    throw Error("Invalid migration upload.");
+  const { message, requestId, selected } = JSON.parse(manifest);
+  if (
+    !Array.isArray(selected) ||
+    !selected.length ||
+    selected.length > 96 ||
+    selected.some((id) => typeof id !== "string")
+  )
+    throw Error("Select media from the reviewed ZIP.");
+  const ids = new Set(selected);
+  const files: MediaFile[] = [];
+  await inspectArchive(Buffer.from(await archive.arrayBuffer()), (items) => {
+    for (const item of items) if (ids.delete(item.url)) files.push(item);
+  });
+  if (ids.size || !files.length) throw Error("The ZIP changed. Inspect the source again.");
+  return { body: { message, requestId }, files };
 }

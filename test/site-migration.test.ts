@@ -30,6 +30,7 @@ sys.stdout.buffer.write(data.getvalue())`,
 const source = zip({
   "project/index.html":
     '<title>Festival &amp; Co</title><h1>Summer</h1><form><label>Entry time</label><input value="personal"></form><script>runSomething()</script><a href="/map?token=canary-value">Map</a>',
+  "project/public/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"><circle r="3"/></svg>',
   "project/styles.css": ".accent{color:#abcdef}",
   "project/.env": "secret",
   "project/node_modules/example.html": "dependency",
@@ -173,6 +174,10 @@ test(
       await page.waitForSelector("dialog.migration", { state: "detached", timeout: 60000 });
       assert.equal((await (await page.request.get(statusUrl)).json()).status, "completed");
       assert.equal(prompts.length, 6);
+      const media = (await inspectArchive(source)).media![0];
+      assert.ok(prompts.at(-1)!.includes(media.url));
+      assert.ok(existsSync(join(platform.timeMachine.options.appRepoDir,media.url)));
+      assert.ok(!existsSync(join(platform.timeMachine.options.publishedDir,media.url)));
       assert.match(prompts.at(-1)!, /Public schedule and map/);
       assert.match(platform.timeMachine.readRepoFile("views/index.etlua"), /Festival schedule/);
       assert.equal(platform.eventsDb.getSiteConfig()!.publishMode, "safe");

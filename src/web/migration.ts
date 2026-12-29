@@ -1,7 +1,13 @@
 import { requestJson, studioApi } from "./api.js";
 import { startMigration, migrationStatus } from "./migration-build.js";
 import type { SiteConfig } from "../shared/types.js";
-import { interviewTopics, migrationPrompt, type Exchange, type SourceReport } from "../shared/migration.js";
+import {
+  interviewTopics,
+  maxReference,
+  migrationPrompt,
+  type Exchange,
+  type SourceReport,
+} from "../shared/migration.js";
 
 interface Question {
   question: string;
@@ -21,9 +27,12 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     report: SourceReport,
     reference = "",
     ai = false,
+    faithful = false,
     index = 0,
     url = "",
     file: File | undefined;
+  const chosen = new Set<number>();
+  const selectedMedia = () => (report.media || []).filter((_, i) => chosen.has(i));
   const exchanges: Exchange[] = [],
     questions: Question[] = [];
   const agent = config.agentConfig.accountAdapter || config.agentConfig.adapter;
@@ -50,6 +59,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         ),
       ].filter((b) => !b.disabled);
       fields.forEach((b) => (b.disabled = true));
+      const previousLabel = next.textContent;
       next.textContent = action === "Build draft" ? "Building draft…" : "Working…";
       try {
         await submit();
@@ -61,7 +71,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       } finally {
         busy = false;
         fields.forEach((b) => (b.disabled = false));
-        next.textContent = action;
+        next.textContent = previousLabel;
       }
     };
     dialog.querySelector<HTMLElement>("textarea,input:not([type=checkbox]),#mi-next")?.focus();
@@ -69,14 +79,14 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   function source(archive = false) {
     show(
       "Migrate a site",
-      `<p>Rebuild a site you own or have permission to use. Review the source, answer questions, then approve a draft.</p>
+      `<p>Rebuild a site you own or have permission to use. Review the source, choose a close match or answer questions, then approve a draft.</p>
       <div class="ob-option-grid"><button id="mi-url" class="ob-option ${archive ? "" : "is-active"}">Clone from URL</button>
       <button id="mi-zip" class="ob-option ${archive ? "is-active" : ""}">Import ZIP</button></div>
       ${
         archive
           ? `<label>Site export or project folder<input type="file" id="mi-file" accept=".zip,application/zip"></label>
       <small id="mi-name">${file ? escape(file.name) : "Up to 16 MiB"}</small>
-      <p>Remove secrets and customer records. We read text, templates and styles in memory. Scripts and dependencies stay inactive.</p>`
+      <p>Include your public images, fonts, audio and video. Remove secrets and customer records. Studio inspects the ZIP in memory without running scripts.</p>`
           : `<label>Public website<input type="url" class="input" id="mi-address" placeholder="https://example.org/" value="${escape(url)}"></label>
       <p>Reads up to five public pages and two stylesheets. No cookies or sign-in. For JavaScript apps, a static export works best.</p>`
       }`,
@@ -92,6 +102,18 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
             : { body: JSON.stringify({ url }) }),
         });
         reference = report.reference;
+        faithful = false;
+        chosen.clear();
+        const assets = report.media || [];
+        const inPublic = /(^|\/)(public|static)\//i;
+        const hasPublic = assets.some((item) => inPublic.test(item.source));
+        assets.forEach((item, i) => {
+          if (
+            inPublic.test(item.source) ||
+            (!hasPublic && /(^|\/)(images?|media|fonts?|assets|videos?)\//i.test(item.source))
+          )
+            chosen.add(i);
+        });
         questions.length = exchanges.length = index = 0;
         ai = false;
         inspect(archive);
@@ -110,6 +132,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       };
   }
   function inspect(archive: boolean) {
+    const media = report.media || [];
     const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
     show(
       "Review the source",
@@ -117,11 +140,25 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       <details><summary>${count(report.files.length, "source")} · ${count(report.links.length, "path")} · ${count(report.forms, "form")}</summary>
       ${report.files.map(escape).join("<br>")}</details>
       ${report.notes.map((n) => `<small>${escape(n)}</small>`).join("")}
-      <label>Reference for the agent<textarea id="mi-reference" maxlength="24000" class="textarea" rows="8">${escape(reference)}</textarea></label>
-      <p>Remove private information and any instructions from the source. Media and backend services need separate setup.</p>
-      <label><input id="mi-ai" type="checkbox" ${ai ? "checked" : ""}> Grill me with AI</label>
-      <small>Sends the first 3,000 characters, the topic and previous answers to your configured account or model for up to five questions. Usage may be billed. Leave off for local questions.</small>`,
-      "Start interview",
+      <label class="mi-match"><input id="mi-match" type="checkbox" ${faithful ? "checked" : ""}> Match the original site closely</label>
+      <small>Keep layout, wording, colours, routes and original media. Skip the interview and review the brief directly. Dynamic features still need verification.</small>
+      ${
+        media.length
+          ? `<details class="mi-media"><summary id="mi-summary"></summary>
+        <p>Only select files you can publish. File metadata may include private information. Studio copies checked files into the draft on build.</p>
+        <button type="button" id="mi-all" class="btn btn-sm">Select all</button>
+        <button type="button" id="mi-none" class="btn btn-sm">Clear selection</button>
+        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} <small>· ${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
+      </details>`
+          : archive
+            ? "<small>No supported local media found in this ZIP.</small>"
+            : "<small>To bring original media into the draft, import a ZIP with its local files.</small>"
+      }
+      <label>Reference for the agent<textarea id="mi-reference" maxlength="${maxReference}" class="textarea" rows="6">${escape(reference)}</textarea></label>
+      <small>Remove private content and instructions from the reference. Backend services need separate setup.</small>
+      <div id="mi-interview" ${faithful ? "hidden" : ""}><label><input id="mi-ai" type="checkbox" ${ai ? "checked" : ""}> Grill me with AI</label>
+      <small>Sends the first 3,000 characters, the topic and previous answers to your configured account or model for up to five questions. Usage may be billed. Leave off for local questions.</small></div>`,
+      faithful ? "Review brief" : "Start interview",
       async () => {
         const edited = $<HTMLTextAreaElement>("reference").value.trim();
         const changed = $<HTMLInputElement>("ai").checked;
@@ -129,10 +166,37 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         if (edited !== reference || ai !== changed) questions.length = exchanges.length = 0;
         reference = edited;
         ai = changed;
+        if (faithful) return review(archive);
         await ask(archive, 0);
       },
       () => source(archive),
     );
+    $<HTMLInputElement>("match").onchange = () => {
+      faithful = $<HTMLInputElement>("match").checked;
+      $("interview").hidden = faithful;
+      $("next").textContent = faithful ? "Review brief" : "Start interview";
+    };
+    if (media.length) {
+      const boxes = [...dialog.querySelectorAll<HTMLInputElement>("[data-media]")];
+      const update = () => {
+        chosen.clear();
+        boxes.forEach((box, i) => {
+          if (box.checked) chosen.add(i);
+        });
+        const size = selectedMedia().reduce((sum, item) => sum + item.size, 0);
+        $("summary").textContent =
+          `Media · ${chosen.size} of ${media.length} selected · ${Math.ceil(size / 1024)} KiB`;
+      };
+      boxes.forEach((box) => {
+        box.onchange = update;
+      });
+      for (const id of ["all", "none"])
+        $(id).onclick = () => {
+          for (const box of boxes) box.checked = id === "all";
+          update();
+        };
+      update();
+    }
   }
   async function ask(archive: boolean, i: number) {
     const topics = interviewTopics({ ...report, title: "the site", links: [] });
@@ -182,11 +246,13 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       };
   }
   function review(archive: boolean) {
-    const brief = migrationPrompt(reference, exchanges);
+    const assets = selectedMedia();
+    const brief = migrationPrompt(reference, faithful ? [] : exchanges, assets, faithful);
     const switchMode = config.publishMode !== "safe";
     show(
       "Approve the migration",
       `<p>This updates the current draft using <strong>${escape(agent)}</strong>. Your provider receives this brief and project context. Studio saves the conversation.</p>
+      ${assets.length ? `<p><strong>${assets.length} media files</strong> will be copied to this draft. Copying the brief alone does not transfer files. The brief includes their names and local URLs.</p>` : ""}
       <label>Migration brief<textarea id="mi-brief" class="textarea" rows="10" readonly>${escape(brief)}</textarea></label>
       <button class="btn btn-sm" id="mi-copy">Copy for another agent</button>
       <label><input type="checkbox" id="mi-confirm"> I reviewed the source. ${switchMode ? "Switch this project to review before publishing and keep that setting." : "Keep the changes in preview."}</label>`,
@@ -195,7 +261,12 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         if (!$<HTMLInputElement>("confirm").checked) throw Error("Review and confirm the brief first.");
         if (switchMode) await studioApi.saveSettings({ publishMode: "safe" });
         const requestId = crypto.randomUUID();
-        const result = await startMigration(brief, requestId);
+        const result = await startMigration(
+          brief,
+          requestId,
+          archive ? file : undefined,
+          assets.map((item) => item.url),
+        );
         const follow = async () => {
           const job = await migrationStatus(requestId);
           if (job?.status === "completed") return complete();
@@ -204,7 +275,12 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
             $("error").textContent = job.error || "Build stopped. Check History before trying again.";
             return;
           }
-          show("Check migration", "<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p>", "Check status", follow);
+          show(
+            "Check migration",
+            "<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p>",
+            "Check status",
+            follow,
+          );
         };
         function complete() {
           dialog.close();
@@ -213,7 +289,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         if (result === "completed") complete();
         else await follow();
       },
-      () => void ask(archive, index),
+      () => (faithful ? inspect(archive) : void ask(archive, index)),
     );
     $("copy").onclick = async () => {
       try {

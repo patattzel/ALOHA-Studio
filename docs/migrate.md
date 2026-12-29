@@ -11,7 +11,18 @@ Start in a fresh Studio installation if you want to keep a separate project. Cho
 
 Use sites you own or have permission to migrate. Strip passwords, keys, member records and private content first. The reader is selective and cannot identify all sensitive information. It inspects files in memory without extracting them to the app or running installers.
 
-The ZIP limit is 16 MiB and 3,000 entries. Studio considers up to 32 supported files, each up to 512 KiB and 4 MiB in total. Encrypted entries, links and unsafe paths are rejected. For a large site, start with the homepage, a representative detail page, navigation and the main stylesheet. Keep a second export for the next pass.
+The ZIP limit is 16 MiB and 3,000 entries. Studio considers up to 32 supported text files, each up to 512 KiB and 4 MiB in total. Encrypted entries, links and unsafe paths are rejected. For a large site, start with the homepage, a representative detail page, navigation and the main stylesheet. Keep a second export for the next pass.
+
+## Keep the original design and media
+
+For the closest match, choose **Import ZIP** and keep the project folders intact. Include local images, fonts, icons, audio and video. Include the actual files for Git LFS objects. A URL import reads references only. Studio does not download remote assets or execute the project. For Astro, it recognises static page paths, common banner and navigation fields, FAQ text, utility classes and literal Tailwind colours, fonts and background images. A rendered export helps with dynamically generated content.
+
+1. In **Review the source**, expand **Media**. Studio preselects files in `public/` and `static/`. When neither contains supported files it suggests common asset folders. Check every selection. Clear unused demos, personal photos and anything you cannot redistribute. Image metadata can include locations.
+2. Choose **Match the original site closely** and **Review brief** to skip the interview. Look for missing text and assets. Go back to edit the reference or selection. For a redesign, leave the match option off and use the interview below.
+3. Confirm **Build draft**. Studio reads the ZIP again, verifies the selected content and saves the files under `/static/migrated/` in the same draft checkpoint as the generated views. Matching content can be reused. The agent gets the reviewed text and a mapping from filenames to local URLs. The upload is processed in memory. The migration prompt contains no media bytes. **Copy for another agent** only copies text.
+4. Compare the preview on mobile and desktop. Check logos, icons, background crops, menus, responsive image variants, alt text and links. Review unused assets before publishing. All selected files can become public even if a page does not link to them.
+
+Studio checks up to 256 candidate files and accepts up to 96 media files, with limits of 8 MiB per file and 16 MiB combined. Supported formats include PNG, JPEG, GIF, WebP, AVIF, ICO, a limited subset of SVG, WOFF, WOFF2, TTF, OTF, MP4, WebM, MP3, WAV and Ogg. Studio checks file signatures and rebuilds supported SVG shapes. Export complex or interactive SVGs as PNG if they are omitted. Re-encode large media or supply them separately.
 
 ## Try the English demo
 
@@ -19,7 +30,7 @@ Download the [Riverfest example ZIP](/riverfest-example.zip) and choose **Import
 
 ## Decide what to rebuild
 
-1. Inspect the text, paths, form hints and style samples. Remove anything that should stay private, including instructions embedded in source content. The editable reference holds up to 24,000 characters.
+1. Inspect the text, paths, form hints and style samples. Remove anything that should stay private, including instructions embedded in source content. The editable reference holds up to 56,000 characters.
 2. **Start interview** uses local questions by default. Enable **Grill me with AI** for one question at a time based on your earlier answers. Each model request includes the topic, the first 3,000 characters of your edited reference and the earlier exchanges. Account or API usage can incur charges. If the model is unavailable, the interview continues locally.
 3. Decide who the site serves, which URLs matter, what the design should retain, how forms and access should work, and how to check the result. For instance, ask for an English event schedule where a visitor can filter by stage on a phone.
 4. Review the exact brief. **Copy for another agent** lets you use it in an interactive agent, including a separately signed-in isolated guest. Paste into the agent's prompt input. Avoid pasting web content into a command shell.
@@ -33,4 +44,4 @@ Studio tracks the original build while the agent works. If the connection drops,
 
 ## Check the result
 
-This is an assisted rebuild. A URL cannot recover server code, databases or password-protected screens. Original media, backend integrations, user accounts and production records need separate work. Supply approved assets and test with fictional data. Compare the draft at phone and desktop sizes, check important links and form submissions, then review the diff in History before publishing.
+This is an assisted rebuild. A URL cannot recover server code, databases or password-protected screens. Exact layout depends on the available source and the builder. External media, backend integrations, user accounts and production records need separate work. Test with fictional data. Compare the draft at phone and desktop sizes, check important links and form submissions, then review the diff in History before publishing.

@@ -3373,3 +3373,11 @@ a:hover {
   .compose-actions { gap:8px; }
   #chat-attach, #chat-files button { min-height:44px; }
 }
+
+.migration section > * { min-width:0; overflow-wrap:anywhere; }
+.migration .mi-match, .migration .mi-media summary { font-weight:600; cursor:pointer; }
+.migration .mi-media { border:1px solid var(--border); border-radius:8px; padding:12px; }
+.migration .mi-media p { margin:10px 0; font-size:13px; }
+.migration .mi-media label { display:flex; align-items:baseline; gap:8px; padding:7px 0; cursor:pointer; }
+.migration .mi-media input { flex:none; }
+.migration #mi-interview small { display:block; margin-top:6px; }

@@ -1,5 +1,5 @@
 import { parseFiles } from "./agents/chat-files.js";
-import { inspectArchive, inspectSite } from "./agents/site-source.js";
+import { inspectArchive, inspectSite, readMigrationBuild } from "./agents/site-source.js";
 import { interviewQuestion } from "./agents/interview.js";
 import { mountMcp } from "./mcp.js";
 import { CliManager } from "./agents/cli-manager.js";
@@ -840,11 +840,21 @@ export class StudioServer {
       }) });
     });
 
+    this.app.post("/api/migration/build", express.raw({type:"multipart/form-data",limit:"17mb",inflate:false}));
     this.app.post(["/api/chat", "/api/migration/build"], async (req, res) => {
       const migration = req.path.toLowerCase().startsWith("/api/migration/");
       const draftOnly = migration || getReqUser(req).role === "editor";
       try {
-        const body = (req.body ?? {}) as Record<string, unknown>;
+        let upload: Awaited<ReturnType<typeof readMigrationBuild>> | undefined;
+        if (migration && Buffer.isBuffer(req.body)) {
+          try {
+            upload = await readMigrationBuild(req.body, req.get("content-type") || "");
+          } catch {
+            res.status(400).json({error: "Media could not be verified. Inspect the ZIP again and review your selection."});
+            return;
+          }
+        }
+        const body = (upload?.body ?? req.body ?? {}) as Record<string, unknown>;
         const messageText = typeof body.message === "string" ? body.message.trim() : "";
         if (!messageText) {
           res.status(400).json({ error: "Message is required" });
@@ -889,7 +899,7 @@ export class StudioServer {
           res.status(400).json({error:(err as Error).message});
           return;
         }
-        if (attachments.length && this.options.orchestrator.isBusy()) {
+        if ((attachments.length || upload) && this.options.orchestrator.isBusy()) {
           res.status(409).json({error:"Wait for the current task to finish before sending files."});
           return;
         }
@@ -912,6 +922,7 @@ export class StudioServer {
           draftOnly,
           prompt: messageText,
           attachments,
+          migrationMedia: upload?.files,
           conversation: context,
           trigger: "user-prompt",
           requestId: jobId,

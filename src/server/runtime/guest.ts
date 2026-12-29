@@ -17,8 +17,9 @@ const maximum = 4 * 1024 * 1024;
 
 export const sourceName = (name: string) => /^[a-z0-9_-][a-z0-9_. -]{0,119}$/i.test(name) &&
   !/^(data|uploads|vendor|node_modules|logs|secrets?|credentials?|backups?|cache|private|config\.local)(\.|$)/i.test(name);
-export const sourceType = (path: string) => /\.(?:lua|etlua|css|js|mjs|html|sql|md|svg)$/i.test(path) ||
-  ["project-notes.json", "ui-checks.json"].includes(path);
+// Imported SVGs are media, excluded from both source snapshots and model edits.
+export const sourceType = (path: string) => !/^static\/migrated\//i.test(path) && (/\.(?:lua|etlua|css|js|mjs|html|sql|md|svg)$/i.test(path) ||
+  ["project-notes.json", "ui-checks.json"].includes(path));
 
 // Snapshot source only. On Cloudron, pin each parent directory while reading its
 // children so a concurrent rename cannot redirect us into a different tree.
