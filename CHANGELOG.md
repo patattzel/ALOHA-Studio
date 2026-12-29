@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.3] - 2026-12-29
+
+- Import original images, fonts, audio and video from a project ZIP. Review the selection and local file paths before building. Studio verifies the selected assets and saves them with the generated views in one draft checkpoint.
+- Choose **Match the original site closely** to preserve the layout, wording, navigation and branding without an interview. The guided interview remains available for redesigns.
+- Extract more page and design details from Astro templates, Tailwind themes, CSS backgrounds and responsive images. Review the draft for missing assets, dynamic content and integrations before publishing.
+
 ## [0.16.2] - 2026-12-28
 
 - Give agy a focused chat request for small edits to one identifiable template or stylesheet. Studio sends numbered lines and the attached references, applies a bounded proposal and runs the usual checks.
