@@ -310,6 +310,18 @@ test(
   },
 );
 
+test("Astro class templates retain literal utilities and boolean prop defaults without executing expressions", async () => {
+  const extra = '<a class={`px-3 font-medium ${check(path) ? "text-green" : "text-red"}`}>Page</a>';
+  const component = '---\nconst { centered = true, filled = false } = Astro.props;\n---\n' +
+    '<div class={`max-w-3xl ${centered ? \'mx-auto text-center\' : \'ml-0\'}`}>' +
+    '<p class={`${filled ? "bg-yellow" : "bg-white"}`}>Page</p></div>';
+  const result = await inspectArchive(fixture(logo, extra, component));
+  assert.match(result.reference, /div max-w-3xl mx-auto text-center/);
+  assert.match(result.reference, /p bg-white/);
+  assert.match(result.reference, /a px-3 font-medium/);
+  assert.doesNotMatch(result.reference, /ml-0|bg-yellow|text-green|text-red|check\(path\)|Astro\.props/);
+});
+
 test("A first ZIP keeps late responsive styles without inventing accent bars or copying unsafe classes", async () => {
   const cards = Array.from({length:16}, (_, i)=>'<div class="p-'+i+'">Service</div>').join("");
   const fixtureZip = fixture(logo, cards + '<div class="relative bg-white rounded-lg shadow-md p-6 md:grid-cols-[1.1fr_0.9fr]">' +

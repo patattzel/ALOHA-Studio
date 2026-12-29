@@ -118,6 +118,26 @@ function visualClasses(raw: string): string {
     .slice(0, 24).join(" ").slice(0, 260);
 }
 
+// Read static utilities around Astro interpolations. Only choose a conditional
+// branch for a simple boolean prop with a declared default. Never evaluate JS.
+function astroClasses(html: string, header: string): string {
+  const defaults = new Map<string, boolean>();
+  for (const props of header.matchAll(/\bconst\s*\{([^{}]{1,1600})\}\s*=\s*Astro\.props\b/g)) {
+    for (const field of props[1].split(",")) {
+      const match = field.trim().match(/^([\w$]+)\s*=\s*(true|false)$/);
+      if (match) defaults.set(match[1], match[2] === "true");
+    }
+  }
+  return html.replace(/(\sclass\s*=\s*)\{\s*`([^`]{1,1024})`\s*\}/g, (_, prefix, template: string) => {
+    const literal = template.replace(/\$\{([^{}]*)\}/g, (_, expr: string) => {
+      const choice = expr.trim().match(/^([\w$]+)\s*\?\s*['"]([^'"]*)['"]\s*:\s*['"]([^'"]*)['"]$/);
+      if (!choice || !defaults.has(choice[1])) return " ";
+      return defaults.get(choice[1]) ? choice[2] : choice[3];
+    });
+    return prefix + '"' + (/[{}$]/.test(literal) ? "" : visualClasses(literal)) + '"';
+  });
+}
+
 function extract(source: Source) {
   const externalLinks: ExternalLink[] = [];
   const { name, text } = source;
@@ -208,6 +228,7 @@ function extract(source: Source) {
           lines.push("FAQ: " + clean(item[1]) + " " + clean(item[2]));
         html = html.slice(header[0].length);
       }
+      html = astroClasses(html, header?.[1] ?? "");
       const route = name.match(/(?:^|\/)pages\/([\w/-]+)\.astro$/i);
       if (route) lines.unshift("Route /" + route[1].replace(/(^|\/)index$/, ""));
     }
