@@ -16,8 +16,7 @@ on:
           - revoked
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency: release-cloudron
 jobs:
@@ -54,13 +53,18 @@ jobs:
           fi
           npm run cloudron:verify -- --tag "${TAG}"
           OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
-          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-          echo "short_sha=$(git rev-parse --short=7 "${GITHUB_SHA}")" >> "${GITHUB_OUTPUT}"
-          echo "image_repo=ghcr.io/${OWNER}/aloha-studio" >> "${GITHUB_OUTPUT}"
-          echo "publish_state=${{ inputs.publish_state || 'published' }}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "short_sha=$(git rev-parse --short=7 "${GITHUB_SHA}")"
+            echo "image_repo=ghcr.io/${OWNER}/aloha-studio"
+            echo "publish_state=${{ inputs.publish_state || 'published' }}"
+          } >> "${GITHUB_OUTPUT}"
 
   build-and-push:
+    permissions:
+      contents: read
+      packages: write
     needs: [validate, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -100,6 +104,9 @@ jobs:
           echo "image_digest=${{ needs.validate.outputs.image_repo }}@${{ steps.push.outputs.digest }}" >> "${GITHUB_OUTPUT}"
 
   publish:
+    permissions:
+      contents: write
+      actions: write
     needs: [validate, build-and-push]
     runs-on: ubuntu-latest
     steps:
@@ -128,9 +135,11 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "chore(release): publish Cloudron catalog for ${{ needs.validate.outputs.tag }} [skip ci]"
-            git push origin main
+            bash scripts/publish-catalog.sh
           fi
-          gh release create "${{ needs.validate.outputs.tag }}" \
+          if ! gh release view "${{ needs.validate.outputs.tag }}" >/dev/null 2>&1; then
+            gh release create "${{ needs.validate.outputs.tag }}" \
             CloudronVersions.json CloudronManifest.json \
             --title "ALOHA Studio ${{ needs.validate.outputs.tag }}" \
-            --notes "Cloudron 10+ Community App Catalog: https://raw.githubusercontent.com/${{ github.repository }}/main/CloudronVersions.json" || true
+            --notes "Cloudron 10+ Community App Catalog: https://raw.githubusercontent.com/${{ github.repository }}/main/CloudronVersions.json"
+          fi

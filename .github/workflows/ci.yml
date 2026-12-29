@@ -3,6 +3,7 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch:
   workflow_call:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -12,6 +13,7 @@ permissions:
 
 jobs:
   unit-and-build:
+    if: github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/heads/catalog/')
     name: Typecheck, test, build & Cloudron verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -147,3 +149,40 @@ jobs:
             setpriv --reuid="$(id -u cloudron)" --regid=2001 --clear-groups test -w /app/data/app/repo/check-folder
             echo "Verified OpenResty UID 2000 isolation!"
           '
+
+  catalog:
+    # The only automated main update contains the catalog and no executable changes.
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/catalog/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify a catalog-only update based on current main
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)"
+          test "$(git diff --name-only HEAD^ HEAD)" = CloudronVersions.json
+          test "$(git ls-files -s CloudronVersions.json | cut -d' ' -f1)" = 100644
+          node scripts/cloudron-versions.mjs --verify --catalog CloudronVersions.json
+          node scripts/check-catalog.mjs
+
+  verified:
+    name: Studio verification
+    needs: [unit-and-build, container-smoke, catalog]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TESTS: ${{ needs.unit-and-build.result }}
+          SMOKE: ${{ needs.container-smoke.result }}
+          CATALOG: ${{ needs.catalog.result }}
+        run: |
+          case "$TESTS:$SMOKE:$CATALOG" in
+            success:success:skipped|skipped:skipped:success) exit 0 ;;
+            *) exit 1 ;;
+          esac

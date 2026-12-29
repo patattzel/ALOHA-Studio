@@ -2,6 +2,7 @@
 
 ## [0.18.1] - 2026-12-29
 
+- Browse preview tables separately from live records under Data & Mail. Check synthetic imports immediately after transfer. Improve checks for protected pages and accept valid binary media with embedded signature bytes.
 - Restrict editor access, separate draft scripts from Studio and tighten guest, mail and provider boundaries. Existing owners retain access. For new Cloudron installations configure an allowed owner or use an administrator group.
 - Protect draft workflows, improve restore and database handling, cap proxy traffic and release inactive runtime slots. Automatic healing starts off for new sites.
 - Load terminals on demand, improve keyboard navigation, preserve unsaved edits and recover from blocked browser storage.

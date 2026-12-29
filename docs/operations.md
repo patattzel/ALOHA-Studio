@@ -83,6 +83,10 @@ After making a backup, review the incoming changes and update the checkout with 
 
 Recheck `/health`, sign-in, the draft and the visitor page. If an update fails, use the previous code revision and its matching backup on a clean installation. Avoid opening migrated databases with older code.
 
+## Maintainer checks
+
+Require **Studio verification** on main. A code change must pass the Linux suite and the read-only container smoke test. Tag the merged commit. The release workflow repeats both checks before publishing an image, then dispatches a catalog check on a temporary branch. That check verifies a single catalog file against the version tag and previous catalog before advancing main. A concurrent change to main stops promotion. Review the new commit before retrying.
+
 ## Troubleshooting
 
 | Symptom | First check |

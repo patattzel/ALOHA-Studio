@@ -1,8 +1,6 @@
 name: Studio test image
 on:
-  push:
-    branches: [codex/isolated-agent-runtime, codex/isolated-account-agent]
-    paths-ignore: ["docs/**", "*.md", "test/**"]
+  workflow_dispatch:
 permissions:
   contents: read
   packages: write
