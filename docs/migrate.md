@@ -114,7 +114,7 @@ Administrators can switch between **Preview** and **Live SQLite** under **Tables
 
 On an **Only me** site with preview tables, Studio selects Preview first. Select a table to see its rows and columns. Enter a filter and press **Search** to search across the table. Clear the field and search again to reset it. **Previous** and **Next** move through 100 rows at a time.
 
-The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. When preview storage is unavailable, open the draft and refresh data. Users without administrator privileges see only Live SQLite.
+The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. The reader waits briefly for an active SQLite writer. If preview storage is still unavailable, open the draft and refresh data. Users without administrator privileges see only Live SQLite.
 
 Publishing the draft does not copy preview records. **Live SQLite** edits and CSV imports change the site's SQLite database immediately. Replacing preview data from the live database can remove your test rows.
 

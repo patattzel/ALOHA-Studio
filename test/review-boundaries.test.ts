@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -122,7 +123,6 @@ test("Preview data is separate from live, searchable, admin-only, read-only and 
 
 test("A preview reader tolerates a short database lock during worker handover",async t=>{
  const {Worker}=await import("node:worker_threads");
- const {once}=await import("node:events");
  const {DataInspector}=await import("../src/server/data-inspector.js");
  const dir=mkdtempSync(join(tmpdir(),"preview-handover-"));
  const file=join(dir,"app.db");
