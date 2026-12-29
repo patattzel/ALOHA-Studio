@@ -576,7 +576,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     res.setHeader("Content-Type", "text/html");
     res.end(`<!doctype html><html lang="en"><title>Programme</title><meta name="viewport" content="width=device-width,initial-scale=1">
       <style>a,button{display:inline-block;padding:16px;min-height:44px}</style>
-      <meta name="robots" content="index, follow"><script type="application/ld+json">{"@type":"WebSite"}</script>
+      <meta name="robots" content="index, follow"><script type="application/ld+json">${req.url === '/empty' ? '' : '{"@type":"WebSite"}'}</script>
       <header hidden><span class="brand">Festival</span><a href="/shows">Shows</a></header>
       <main><h1 class="brand">Festival</h1>
       <a href="/shows">All shows</a>
@@ -601,6 +601,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     ], visible: ".detail", text: "Evening programme" },[{path:"/",schemas:["WebSite"],robots:true,menu:true}]);
     await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite","BreadcrumbList"],trap:true}]),
       /missing JSON-LD BreadcrumbList.*missing offscreen spam trap/);
+    await assert.rejects(run({text:"Festival"},[{path:"/empty",schemas:["WebSite"]}]), /empty JSON-LD/);
     await assert.rejects(run({ steps: [{ click: "button" }] }), /strict mode violation/);
     await assert.rejects(run({ steps: [{ text: "Hidden only" }] }), /Timeout.*exceeded/);
   } finally {
@@ -646,5 +647,47 @@ test("Schema inventory keeps safe literal and bound facts without unrelated scri
   assert.equal((await upload(zip,selected,migrationPrompt("Edited",[],[],true))).checks,undefined);
   assert.equal((await upload(zip,selected,migrationPrompt(r.reference,[],[],false))).checks,undefined);
   assert.equal(checkReason("UI checks failed 320px / Horizontal overflow 345px"),"Content extends past the screen at 320px.");
-  assert.equal(checkReason("Migration comparison failed. / missing JSON-LD Article"),"Imported page does not match the source.");
+  assert.equal(checkReason("Migration comparison failed. / missing JSON-LD Article"),"Missing or invalid structured data (JSON-LD).");
+});
+
+test("Cloudron launcher passes the migration plan to the UI checker only", async () => {
+  const { LauncherDaemon } = await import("../src/server/launcher-daemon.js");
+  const { SocketLauncherBackend } = await import("../src/server/runtime/launcher.js");
+  const root = mkdtempSync(join(tmpdir(), "import-env-"));
+  const socketPath = join(root, "l.sock");
+  const daemon = new LauncherDaemon({
+    socketPath, appUid: 2000, appGid: 2000, agentUid: 2001, agentGid: 2001,
+    agentHome: root, cloudronGid: 1000, useSetpriv: false, allowedAppRoot: root, toolsRoot: root
+  });
+  try {
+    await daemon.listen();
+    const backend = new SocketLauncherBackend(socketPath);
+    // The real runner must see and reject a malformed plan before starting Firefox.
+    const spec = {cwd: root, args: ["--review"], command: resolve("scripts/aloha-ui.mjs"),
+      env: {ALOHA_IMPORT_CHECKS: "{}"}, timeoutMs: 8000};
+    const result = await backend.runShortTask(spec);
+    assert.notEqual(result.exitCode, 0);
+    assert.match(result.stderr, /Invalid migration comparison plan/);
+    mkdirSync(join(root, "bin"));
+    const command = join(root, "bin", "check-env");
+    writeFileSync(command, "#!" + process.execPath + "\nprocess.exit('ALOHA_IMPORT_CHECKS' in process.env ? 1 : 0)", {mode: 0o755});
+    assert.equal((await backend.runShortTask({...spec, command})).exitCode, 0);
+  } finally {
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Migration proof is required and survives verbose touch diagnostics", async () => {
+  const { browserSummary } = await import("../src/server/quality.js");
+  const proof = "PASS Migration comparison on 9 routes";
+  assert.throws(() => browserSummary(["PASS 320 /"], 9), CheckFailure);
+  assert.throws(() => browserSummary([proof], 10), CheckFailure);
+  assert.equal(browserSummary(["PASS 320 /"], 0), "PASS 320 /");
+  const summary = browserSummary(["x".repeat(3900), proof], 9);
+  assert.ok(summary.startsWith(proof));
+  assert.equal(summary.length, 3000);
+  assert.equal(checkReason("Visual layout review failed. FIX: 768px broken words"), "Visual layout review failed at 768px.");
+  assert.equal(checkReason("Migration comparison did not run."), "Source comparison did not run.");
+  assert.ok(migrationPrompt("Site", [], [], true).includes("Verify that each rendered script parses as JSON"));
 });

@@ -35,6 +35,9 @@ export function checkReason(message: string) {
   if (/CHECK constraint failed|SQLite integrity|foreign key/i.test(message)) return "Database check failed.";
   const width = message.match(/\b\d{3,4}px\b/)?.[0];
   if (/horizontal overflow/i.test(message)) return "Content extends past the screen" + (width ? " at " + width : "") + ".";
+  if (/Migration comparison did not run/i.test(message)) return "Source comparison did not run.";
+  if (/Migration comparison.*JSON-LD/is.test(message)) return "Missing or invalid structured data (JSON-LD).";
+  if (/Visual layout review failed/i.test(message)) return "Visual layout review failed" + (width ? " at " + width : "") + ".";
   if (/Migration comparison/i.test(message)) return "Imported page does not match the source.";
   if (/Offline checks/i.test(message)) return "Offline code check failed.";
   if (/syntax gate/i.test(message)) return "Code safety or syntax check failed.";

@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { DataReview } from "./data-review.js";
 import { serveAgent } from "./agents/local-tools.js";
 import { installGuides, projectContext, writeContext } from "./agents/workspace-guide.js";
-import { Quality, planFor } from "./quality.js";
+import { browserSummary, Quality, planFor } from "./quality.js";
 import type { Report, Evidence } from "../shared/quality.js";
 import crypto from "node:crypto";
 import { chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
@@ -487,6 +487,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       if (/browserType.launch:|Executable doesn.t exist/.test(result.stderr)) throw Error("Firefox failed to start. Check the browser installation and test directory permissions.");
       throw new CheckFailure("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 1200));
     }
+    const summary = browserSummary(lines, checks ? checks.length : 0);
     if (record.images.length !== 6) throw Error("Incomplete QA screenshots. Retry checks.");
     if (!baseline && account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
     if (!baseline) await verifyRevision(revision, record);
@@ -496,7 +497,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       await reviewScreenshots(account, record.images, runtimeBackend, toolsDir, reviews, record.before);
       if (account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
     }
-    return lines.join("\n").slice(0, 3000) + (account ? "\nVisual review passed" : "");
+    return summary + (account ? "\nVisual review passed" : "");
   };
 
   const checkLiveDbMigrationCopy = async (root: string, data: string, socketPath: string): Promise<string | null> => {

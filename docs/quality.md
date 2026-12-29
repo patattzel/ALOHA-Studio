@@ -54,6 +54,10 @@ Text and visibility checks wait for a visible match even if an earlier copy is h
 
 Use `{{member}}` or `{{admin}}` with `{{password}}` only for standard ALOHA authentication. Manual registration tests without those placeholders keep an empty users table. Use `{{name}}`, `{{email}}` and `{{width}}` for unique synthetic input per viewport. All six widths share a single test database for the run. The stand-alone preview command does not seed accounts.
 
+## Comparing a ZIP with rendered pages
+
+For a faithful import with matching source references and selected files, the launcher sends the comparison plan only to the browser checker. Studio requires confirmation of the planned route count before accepting the result. A screenshot alone cannot show whether structured data is present. Empty JSON-LD elements fail the comparison. A visual review failure now includes the screen width when available. See the activity log for more detail.
+
 ## SQL fixtures after form journeys
 
 Studio runs browser journeys against a fresh temporary SQLite database. The offline runner then gets a copy of **that same database** including any submissions. A test that counts the entire table can fail after a successful form submission. Check just the row you inserted. For a table with an integer primary key, create the assertion table first and read the last inserted row immediately.

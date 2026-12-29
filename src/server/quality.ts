@@ -6,6 +6,15 @@ import { type AgentNote, topics, type Evidence, type Notes, type Preferences, ty
 import type { EventsDb } from "./db/events-db.js";
 import { CheckFailure } from "./runtime/kernbox.js";
 
+// Keep the confirmation above the noisy, truncated browser diagnostics.
+export function browserSummary(lines: string[], routeCount: number) {
+  const proof = "PASS Migration comparison on " + routeCount + " routes";
+  if (routeCount && !lines.includes(proof)) {
+    throw new CheckFailure("Migration comparison did not run. No route confirmation from the browser.");
+  }
+  return ((routeCount ? proof + "\n" : "") + lines.filter(line => line !== proof).join("\n")).slice(0, 3000);
+}
+
 function blank(): Notes {
   return { PROJECT: "", DESIGN: "", ARCHITECTURE: "", DECISIONS: "", TESTS: "", ROADMAP: "" };
 }

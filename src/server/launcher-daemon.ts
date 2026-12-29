@@ -323,12 +323,18 @@ export class LauncherDaemon {
       throw new Error(`Task cwd outside allowedAppRoot: ${spec.cwd}`);
     }
     const test = spec.command === uiScript;
+    // Only the trusted browser runner may receive a plan. Keep it out of
+    // OpenResty services, interactive terminals and agent processes.
+    const env = test ? { ...this.sanitizeAppEnv(spec.env), HOME: "/tmp/aloha-test" } : this.sanitizeAppEnv(spec.env, "agent");
+    if (test && spec.env.ALOHA_IMPORT_CHECKS !== undefined) {
+      env.ALOHA_IMPORT_CHECKS = spec.env.ALOHA_IMPORT_CHECKS;
+    }
     const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, test ? "test" : "agent");
     return new Promise((resolvePromise) => {
       const timeoutMs = Math.min(300_000, Math.max(1000, spec.timeoutMs ?? 120_000));
       const child = spawn(bin, fullArgs, {
         cwd: spec.cwd,
-        env: test ? { ...this.sanitizeAppEnv(spec.env), HOME: "/tmp/aloha-test" } : this.sanitizeAppEnv(spec.env, "agent"),
+        env,
         stdio: ["pipe", "pipe", "pipe"]
       });
       let stdout = "";

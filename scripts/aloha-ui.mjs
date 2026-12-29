@@ -10,6 +10,8 @@ const args = process.argv.slice(2);
 const socketPath = args[0]?.startsWith("/") ? args.shift() : process.env.ALOHA_PREVIEW_SOCKET || "/run/aloha/sockets/preview.sock";
 const [mode, target] = args;
 const visual = mode === "--review";
+const expected = process.env.ALOHA_IMPORT_CHECKS === undefined ? [] : JSON.parse(process.env.ALOHA_IMPORT_CHECKS);
+if (!Array.isArray(expected) || expected.length > 16) throw Error("Invalid migration comparison plan");
 const focused = mode === "--quick" || mode === "--flow";
 if (args.length > (focused ? 2 : 1) || (mode && !visual && !focused)) {
   throw Error("Usage: aloha-ui [--quick /path | --flow NUMBER]");
@@ -437,10 +439,9 @@ try {
     }
   }
 
-  if (process.env.ALOHA_IMPORT_CHECKS) {
+  if (expected.length) {
     // This plan comes from the reviewed archive, never from generated browser tests.
     // Only read server-rendered pages over the existing local socket.
-    const expected = JSON.parse(process.env.ALOHA_IMPORT_CHECKS);
     const ctx = await browser.newContext({ javaScriptEnabled:false, serviceWorkers:"block", viewport:{width:1366,height:844} });
     try {
       await ctx.route("**/*", route => {
@@ -450,7 +451,7 @@ try {
       });
       const page = await ctx.newPage();
       const errors = [];
-      for (const check of expected.slice(0,16)) {
+      for (const check of expected) {
         if (!/^\/(?!\/)[a-zA-Z0-9_/-]{0,139}$/.test(check.path)) throw Error("Invalid migration path");
         const response = await page.goto(origin + check.path,{timeout:5500});
         if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
@@ -459,6 +460,7 @@ try {
           const blocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
           const types = new Set();
           for (const block of blocks) {
+            if (!block.textContent.trim()) { failures.push("empty JSON-LD"); continue; }
             try {
               const root = JSON.parse(block.textContent);
               for (const item of [root, ...[root].flat(), ...[root?.["@graph"] ?? []].flat()])
