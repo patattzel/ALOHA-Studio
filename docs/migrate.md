@@ -65,3 +65,7 @@ The dialog shows the current phase and elapsed time for as long as the job runs.
 ## Check the result
 
 This is an assisted rebuild. A URL cannot recover server code, databases or password-protected screens. Exact layout depends on the available source and the builder. External media, backend integrations, user accounts and production records need separate work. Test with fictional data. Compare the draft at phone and desktop sizes, check important links and form submissions, then review the diff in History before publishing.
+
+## Name a new project
+
+When the Studio name is still a placeholder such as My ALOHA Site, the approval screen offers to use the public brand selected by the agent. Clear the checkbox to keep the placeholder. Studio reads one literal `og:site_name` from the checked layout after a successful admin import. A custom name, failed build, ambiguous brand or dynamic template leaves the name alone. Review Site & Access after import. The name can affect default social previews and exports. No settings access is given to the agent.

@@ -13,17 +13,19 @@ export async function startMigration(
   requestId: string,
   archive?: File,
   selected: string[] = [],
+  nameProject = false,
 ) {
+  const fields = { message, requestId, ...(nameProject ? { nameProject } : {}) };
   const upload = archive && selected.length ? new FormData() : undefined;
   if (upload && archive) {
     upload.set("archive", archive, "site.zip");
-    upload.set("manifest", JSON.stringify({ message, requestId, selected }));
+    upload.set("manifest", JSON.stringify({ ...fields, selected }));
   }
   try {
     const result = await requestJson<{ ok?: boolean; requestId?: string }>(endpoint, {
       method: "POST",
       headers: { Prefer: "respond-async" },
-      body: upload ?? JSON.stringify({ message, requestId }),
+      body: upload ?? JSON.stringify(fields),
       signal: AbortSignal.timeout(upload ? 120000 : 15000),
     });
     // Older servers return the final result synchronously.

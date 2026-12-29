@@ -14,6 +14,25 @@ const clean = (s: string) =>
     .replace(/(?:https?:\/\/|www\.)\S+/gi, "[link]")
     .replace(/\b(?:bearer|password|secret|token|api[_-]?key)\b["'\s:=]+[^\s,;]{3,}/gi, "[redacted]")
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[\w-]{12,}/g, "[redacted]");
+// Read only a literal brand from the checked layout. Never execute imported templates.
+export function migrationBrand(layout: string): string | undefined {
+  // EtLua directives would implicitly close the head in an HTML parser.
+  // Mark them as comments, including inside attributes where we reject them.
+  if (layout.length > 256_000) return;
+  const literal = layout.replace(/<%[\s\S]*?%>/g, "<!--dynamic-->");
+  const head = parse(literal).childNodes.find(n => "tagName" in n && n.tagName === "html");
+  if (!head || !("tagName" in head)) return;
+  const section = head.childNodes.find(n => "tagName" in n && n.tagName === "head");
+  if (!section || !("tagName" in section)) return;
+  const brands = section.childNodes.flatMap(n =>
+    "tagName" in n && n.tagName === "meta" && n.attrs.some(a => a.name === "property" && a.value === "og:site_name")
+      ? [n.attrs.find(a => a.name === "content")?.value || ""] : []);
+  if (brands.length !== 1) return;
+  const value = brands[0].trim();
+  if (value.length > 80 || clean(value) !== value || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .&+'’()–-]+$/u.test(value)) return;
+  return value;
+}
+
 const allowed =
   /\.(?:html?|xhtml|etlua|shtml|ejs|erb|pug|hbs|mustache|njk|twig|php|aspx?|jsp|liquid|vue|svelte|astro|[jt]sx|mdx?|rst|txt|css|scss|less|xml|json)$/i;
 const excluded =
@@ -670,7 +689,7 @@ export async function readMigrationBuild(bytes: Buffer, contentType: string) {
   const manifest = form.get("manifest");
   if (!archive || typeof archive === "string" || typeof manifest !== "string" || manifest.length > 300_000)
     throw Error("Invalid migration upload.");
-  const { message, requestId, selected } = JSON.parse(manifest);
+  const { message, requestId, selected, nameProject } = JSON.parse(manifest);
   if (
     !Array.isArray(selected) ||
     !selected.length ||
@@ -684,5 +703,5 @@ export async function readMigrationBuild(bytes: Buffer, contentType: string) {
     for (const item of items) if (ids.delete(item.url)) files.push(item);
   });
   if (ids.size || !files.length) throw Error("The ZIP changed. Inspect the source again.");
-  return { body: { message, requestId }, files };
+  return { body: { message, requestId, ...(nameProject === true ? { nameProject } : {}) }, files };
 }

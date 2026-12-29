@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { migrationPrompt } from "../src/shared/migration.js";
+import { defaultProjectName, migrationPrompt } from "../src/shared/migration.js";
 import { execFileSync, spawnSync, execFile } from "node:child_process";
 import {
   mkdirSync,
@@ -22,7 +22,7 @@ import { AgentOrchestrator } from "../src/server/agents/agent-orchestrator.js";
 import { TimeMachine } from "../src/server/versioning/time-machine.js";
 import { EventsDb } from "../src/server/db/events-db.js";
 import { StudioServer, type StudioServerOptions } from "../src/server/studio-server.js";
-import { inspectArchive, readMigrationBuild } from "../src/server/agents/site-source.js";
+import { inspectArchive, migrationBrand, readMigrationBuild } from "../src/server/agents/site-source.js";
 import { installMedia, readMedia } from "../src/server/agents/migration-media.js";
 
 const logo = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h20v20Z"/></svg>';
@@ -72,6 +72,19 @@ async function upload(zip: Buffer, selected: string[]) {
   const request = new Response(body);
   return readMigrationBuild(Buffer.from(await request.arrayBuffer()), request.headers.get("content-type")!);
 }
+
+test("Migration naming accepts one literal brand, never executable templates or conflicting values", () => {
+  assert.ok(defaultProjectName("My ALOHA Site"));
+  assert.equal(defaultProjectName("My ALOHA Site Redesign"), false);
+  assert.equal(defaultProjectName("Flower Shop"), false);
+  const meta = (s: string) => '<meta content="' + s + '" property="og:site_name">';
+  assert.equal(migrationBrand(meta("Café &amp; Flowers")), "Café & Flowers");
+  for (const s of ["<%= settings %>", "{{name}}", "https://bad.example", "token ABCD", "a\u202eb", "x".repeat(81)])
+    assert.equal(migrationBrand(meta(s)), undefined);
+  assert.equal(migrationBrand('<head><% if desc then %><meta name="description" content="<%= desc %>"><% end %>' + meta("Flower Shop") + "</head>"), "Flower Shop");
+  assert.equal(migrationBrand(meta("One") + meta("Two")), undefined);
+  assert.equal(migrationBrand("<body>" + meta("Ignored")), undefined);
+});
 
 test("Astro and Tailwind references keep local media and reject changed and unsafe files", async () => {
   const zip = fixture();
@@ -162,7 +175,8 @@ test(
       prompts.push(raw);
       const answer = {
         summary: "Rebuilt homepage",
-        files: [{ path: "views/index.etlua", content: '<img alt="Petals" src="' + second.url + '">' }],
+        files: [{ path: "views/index.etlua", content: '<img alt="Petals" src="' + second.url + '">' },
+          { path: "views/layout.etlua", content: '<head><meta property="og:site_name" content="Petals"></head>' }],
       };
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
@@ -198,7 +212,10 @@ test(
       broadcast() {},
       onReloadPreview: async () => {},
     } as unknown as ConstructorParameters<typeof AgentOrchestrator>[0]);
+    let project = "My ALOHA Site";
     const server = new StudioServer({
+      getSiteConfig: () => ({ siteName: project }),
+      saveSiteConfig: (c: {siteName: string}) => { project = c.siteName; },
       host: "127.0.0.1",
       port: 0,
       toolsDir: root,
@@ -236,7 +253,7 @@ test(
       );
       writeFileSync(
         join(web, "test.js"),
-        'import {migrateSite} from "./dialog.js";migrateSite({publishMode:"safe",agentConfig:{adapter:"direct-llm"}},m=>document.body.textContent=m)',
+        'import {migrateSite} from "./dialog.js";migrateSite({siteName:"My ALOHA Site",publishMode:"safe",agentConfig:{adapter:"direct-llm"}},m=>document.body.textContent=m)',
       );
       await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
       origin = "http://127.0.0.1:" + (await server.start()).port;
@@ -262,7 +279,13 @@ test(
       assert.ok(await page.isChecked("#mi-match"));
       assert.equal(await page.innerText("#mi-next"), "Review brief");
       await page.click("#mi-next");
+      assert.ok(await page.isChecked("#mi-project-name"));
+      await page.uncheck("#mi-project-name");
+      assert.doesNotMatch(await page.inputValue("#mi-brief"), /static og:site_name/);
+      await page.check("#mi-project-name");
       const brief = await page.inputValue("#mi-brief");
+      assert.ok(brief.startsWith("Migrate the approved parts"));
+      assert.match(brief, /static og:site_name/);
       assert.match(brief, /Faithful migration/);
       assert.doesNotMatch(brief, /player\.vimeo\.com|1234567|approved player/);
       assert.match(brief, /notify_contact\("team@example.invalid"\)/);
@@ -277,6 +300,7 @@ test(
       await page.waitForSelector("body:has-text('Migration ready'), #mi-error:not(:empty)");
       assert.match(await page.innerText("body"), /Migration ready/);
       assert.equal(prompts.length, 1);
+      assert.equal(project, "Petals");
       assert.ok(staged, "Media must exist before the first agent request and not count as agent edits");
       assert.ok(prompts[0].includes(second.url));
       assert.doesNotMatch(prompts[0], /iVBORw0K/);

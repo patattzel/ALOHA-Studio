@@ -20,6 +20,10 @@ export interface MigrationAsset {
   size: number;
 }
 
+export function defaultProjectName(name: string) {
+  return /^(?:my aloha (?:app|site)|aloha studio)$/i.test(name.trim());
+}
+
 export const maxReference = 56000;
 
 export interface SourceReport {
@@ -59,11 +63,13 @@ export function migrationPrompt(
   faithful = false,
   externalLinks: ExternalLink[] = [],
   recipient = "",
+  nameProject = false,
 ): string {
   if (recipient && !validContactRecipient(recipient)) throw Error("Enter a single notification address.");
   const inter = media.find((item) => item.bundled);
   return [
     "Migrate the approved parts of this site into this ALOHA draft. Implement working Lapis routes, responsive views and local styles. Follow the owner's decisions, preserve unrelated work and add UI checks for the main journey.",
+    ...(nameProject ? ['Write the public brand from the source as one static og:site_name meta tag in the head of views/layout.etlua. If unclear, omit it. Test navigation by destination or a stable visible element so renaming the site keeps working.'] : []),
     "Use synthetic fixtures. Never run source code, install source dependencies, connect to external systems, access credentials, publish or change production data. Flag missing assets and integrations for review.",
     ...(faithful
       ? [

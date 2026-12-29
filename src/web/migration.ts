@@ -2,6 +2,7 @@ import { requestJson, studioApi } from "./api.js";
 import { startMigration, migrationStatus } from "./migration-build.js";
 import type { SiteConfig } from "../shared/types.js";
 import {
+  defaultProjectName,
   interviewTopics,
   maxReference,
   migrationPrompt,
@@ -30,6 +31,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     dialog.remove();
   };
   let recipient = "";
+  const canName = defaultProjectName(config.siteName || "");
+  let nameProject = canName;
   const approved = new Set<number>();
   let busy = false,
     report: SourceReport,
@@ -301,6 +304,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       faithful,
       report.externalLinks?.filter((_, i) => approved.has(i)),
       recipient,
+      nameProject,
     );
     const switchMode = config.publishMode !== "safe";
     show(
@@ -308,6 +312,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       `<p>This updates the current draft using <strong>${escape(agent)}</strong>. Your provider receives this brief and project context. Studio saves the conversation.</p>
       ${assets.length ? `<p><strong>${assets.length} media files</strong> will be copied to this draft. Copying the brief alone does not transfer files. The brief includes their names and local URLs.</p>` : ""}
       ${recipient ? `<p>Contact notices after publishing, <strong>${escape(recipient)}</strong></p>` : ""}
+      ${canName ? `<label><input type="checkbox" id="mi-project-name" ${nameProject ? "checked" : ""}> Use the agent’s site name for this project after checks pass. This can also update default sharing metadata.</label>` : ""}
       <label>Migration brief<textarea id="mi-brief" class="textarea" rows="10" readonly>${escape(brief)}</textarea></label>
       <button class="btn btn-sm" id="mi-copy">Copy for another agent</button>
       <label><input type="checkbox" id="mi-confirm"> I reviewed the source. ${switchMode ? "Switch this project to review before publishing and keep that setting." : "Keep the changes in preview."}</label>`,
@@ -321,6 +326,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
           requestId,
           archive ? file : undefined,
           assets.map((item) => item.url),
+          nameProject,
         );
         if (result === "completed") complete();
         else {
@@ -334,6 +340,11 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       },
       () => (faithful ? inspect(archive) : void ask(archive, index)),
     );
+    if (canName) $<HTMLInputElement>("project-name").onchange = (event) => {
+      nameProject = (event.target as HTMLInputElement).checked;
+      review(archive);
+      $("project-name").focus();
+    };
     $("copy").onclick = async () => {
       try {
         await navigator.clipboard.writeText(brief);

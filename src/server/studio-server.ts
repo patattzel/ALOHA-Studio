@@ -1,6 +1,7 @@
 import { editLiteral } from "./inline-text.js";
 import { parseFiles } from "./agents/chat-files.js";
-import { inspectArchive, inspectSite, readMigrationBuild } from "./agents/site-source.js";
+import { defaultProjectName } from "../shared/migration.js";
+import { inspectArchive, inspectSite, migrationBrand, readMigrationBuild } from "./agents/site-source.js";
 import { interviewQuestion } from "./agents/interview.js";
 import { mountMcp } from "./mcp.js";
 import { CliManager } from "./agents/cli-manager.js";
@@ -950,6 +951,8 @@ export class StudioServer {
         });
         this.broadcast({ type: "chat", message: userMessage });
 
+        const autoName = migration && body.nameProject === true && getReqUser(req).role === "admin" &&
+          defaultProjectName(this.options.getSiteConfig().siteName);
         const pending = this.options.orchestrator.enqueueRun({
           draftOnly,research,insights:insightsAction,
           prompt: messageText,
@@ -964,6 +967,22 @@ export class StudioServer {
         // enqueueRun persists the job synchronously, before waiting for the workspace lock.
         if (deferred) res.status(202).json({ requestId, userMessage });
         const outcome = await pending;
+        if (autoName && outcome.ok && outcome.checkpoint && !outcome.checkpoint.isPublished) {
+          try {
+            const tm = this.options.timeMachine;
+            if (await tm.isCleanCheckpoint(outcome.checkpoint.sha)) {
+              const siteName = migrationBrand(tm.readRepoFile("views/layout.etlua"));
+              const current = this.options.getSiteConfig();
+              if (siteName && !defaultProjectName(siteName) && defaultProjectName(current.siteName)) {
+                const config = { ...current, siteName };
+                this.options.saveSiteConfig(config);
+                this.broadcast({ type: "config", config });
+              }
+            }
+          } catch {
+            // Naming is optional. A missing layout must not invalidate a saved migration.
+          }
+        }
         const assistantMessage = this.options.eventsDb.addChatMessage({
           role: "assistant",
           content: outcome.summary,
