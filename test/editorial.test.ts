@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { firefox } from "playwright-core";
@@ -27,6 +27,37 @@ import {
 } from "../src/server/loops/editorial-scheduler.js";
 import type { AgentOrchestrator } from "../src/server/agents/agent-orchestrator.js";
 import type { SiteConfig } from "../src/shared/types.js";
+import { accountReply } from "../src/server/agents/visual-review.js";
+import type { RuntimeBackend, RuntimeAcpSpec } from "../src/server/runtime/launcher.js";
+
+test("Antigravity writing uses an activity window without changing screenshot reviews", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "studio-writing-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  let stalled = false;
+  const calls: RuntimeAcpSpec[] = [];
+  const backend = {
+    runShortTask: async () => ({ stdout: "Logged in", stderr: "", exitCode: 0 }),
+    runAcpTask: async (spec: RuntimeAcpSpec) => {
+      calls.push(spec);
+      spec.onActivity?.({kind: "message"});
+      return { assistantText: "Result", exitCode: stalled ? 124 : 0, rawLog: "" };
+    },
+  } as unknown as RuntimeBackend;
+  let updates = 0;
+  const write = () => accountReply("antigravity", [], backend, root, root, "research", () => updates++);
+  assert.equal(await write(), "Result");
+  assert.equal(updates, 1);
+  assert.equal(calls[0].idleMs, 600_000);
+  assert.equal(calls[0].timeoutMs, undefined);
+  await accountReply("antigravity", [], backend, root, root, "review");
+  assert.equal(calls[1].timeoutMs, 120_000);
+  assert.equal(calls[1].idleMs, undefined);
+  stalled = true;
+  await assert.rejects(write(), /No writing activity/);
+});
+
 const r: Research = { mode: "article", language: "de", query: "Vornamen Schweiz", urls: [] };
 const sample: Source = {
   title: "A & B",
@@ -212,6 +243,13 @@ test(
       await page.click("#chat-send-btn");
       await page.getByText("Research and draft").waitFor();
       assert.equal(db.listChatMessages().length, 0);
+      const path = "/static/journal/spring.html";
+      db.addChatMessage({role:"assistant",content:"Spring\n" + path,commitSha:"a".repeat(40)});
+      await page.setViewportSize({width: 1400, height: 850});
+      await page.reload();
+      await page.getByRole("button", {name:"Preview article"}).click();
+      assert.equal(await page.locator("#preview-route-input").inputValue(), path);
+      assert.equal(new URL((await page.locator("#preview-iframe").getAttribute("src"))!).pathname, path);
     } finally {
       await browser.close();
       await platform.stop();

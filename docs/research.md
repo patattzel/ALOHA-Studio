@@ -20,6 +20,8 @@ Studio reads HTML, plain text and the first 16 pages of text PDFs up to 3.2 MB. 
 
 The writer returns structured text in a separate request. Studio checks citation numbers against the pages retrieved, escapes the content and creates the links itself. This checks that a cited source exists in the results. A person still needs to verify relevance, dates, attribution and accuracy. Get qualified review for medical and other high-stakes topics. The notes and evidence gaps stay in Studio.
 
+With Antigravity, the writing step can continue while the model is active. Ten minutes of inactivity end that step without saving an article. Screenshot reviews have a separate time budget.
+
 If the writer returns invalid JSON, no change is saved. Try a shorter request or fewer sources. Check the account settings only if Studio reports an account problem. PDF labels are estimated from the first page. Verify the title against the original document.
 
 The journal uses the project's stylesheets and has its own paths.

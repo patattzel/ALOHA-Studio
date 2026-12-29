@@ -514,6 +514,12 @@ function reloadPreviewIframe(): void {
   syncPreviewIframeSrc(true);
 }
 
+function setPreviewRoute(route: string): void {
+  state.previewRoute = route;
+  const input = document.getElementById("preview-route-input") as HTMLInputElement | null;
+  if (input && document.activeElement !== input) input.value = route;
+}
+
 function syncPreviewIframeSrc(forceReload = false): void {
   const iframe = getPreviewIframe();
   const b = state.bootstrap;
@@ -594,11 +600,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   }
 
   if (data.type === "aloha:route-changed" && typeof data.route === "string") {
-    state.previewRoute = data.route;
-    const routeInput = document.getElementById("preview-route-input") as HTMLInputElement | null;
-    if (routeInput && document.activeElement !== routeInput) {
-      routeInput.value = data.route;
-    }
+    setPreviewRoute(data.route);
     return;
   }
 
@@ -851,7 +853,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       }
       break;
     case "preview_reload":
-      if (event.route) state.previewRoute = event.route;
+      if (event.route) setPreviewRoute(event.route);
       if (state.mobilePane === "chat" && phoneLayout.matches) {
         state.mobilePreviewUnread = true;
         renderMobilePaneSwitch();
@@ -2570,7 +2572,7 @@ function renderChatFeed(): void {
   feed.innerHTML = parts.join("");
 
   feed.querySelectorAll<HTMLButtonElement>("[data-open-article]").forEach(button=>button.onclick=()=>{
-    state.previewRoute=button.dataset.openArticle!;
+    setPreviewRoute(button.dataset.openArticle!);
     if(phoneLayout.matches){state.mobilePane="preview";renderMobilePaneSwitch();}
     syncPreviewIframeSrc(true);renderPreviewChrome();
   });

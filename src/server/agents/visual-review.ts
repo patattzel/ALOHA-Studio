@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AiAccount } from "../../shared/ai-accounts.js";
-import type { RuntimeBackend } from "../runtime/launcher.js";
+import type { RuntimeAcpSpec, RuntimeBackend } from "../runtime/launcher.js";
 import { CheckFailure } from "../runtime/kernbox.js";
 import { parseNdjsonAgentLine, requireAiAccount, resolveCliBinary } from "./cli-adapters.js";
 
@@ -37,7 +37,7 @@ export async function reviewScreenshots(
 }
 
 export async function accountReply(account: AiAccount, images: Screenshot[], runtime: RuntimeBackend,
-  toolsDir: string, reviews: string, prompt: string): Promise<string> {
+  toolsDir: string, reviews: string, prompt: string, onEditorialActivity?: RuntimeAcpSpec["onActivity"]): Promise<string> {
   mkdirSync(reviews, { recursive: true, mode: 0o750 });
   const cwd = join(reviews, "review-" + randomUUID());
   mkdirSync(cwd, { mode: 0o750 });
@@ -47,7 +47,14 @@ export async function accountReply(account: AiAccount, images: Screenshot[], run
     const task = { command, cwd, timeoutMs: 120_000, env: { NO_COLOR: "1" } };
     let verdict = "";
     if (account === "antigravity") {
-      const res = await runtime.runAcpTask({ ...task, args: ["acp"], prompt, images: images.map(i => i.data) });
+      // A long source comparison can still be making progress after two minutes.
+      // Keep the short absolute budget for screenshot reviews and interviews.
+      const res = await runtime.runAcpTask({
+        ...task, args: ["acp"], prompt, images: images.map(i => i.data),
+        ...(onEditorialActivity ? { timeoutMs: undefined, idleMs: 600_000, onActivity: onEditorialActivity } : {}),
+      });
+      if (onEditorialActivity && res.exitCode === 124)
+        throw Error("No writing activity for 10 minutes. No new version was saved.");
       if (!res.exitCode) verdict = res.assistantText.trim();
     } else if (account === "claude-code") {
       const content = [

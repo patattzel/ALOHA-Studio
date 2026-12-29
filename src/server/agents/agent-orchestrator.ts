@@ -490,8 +490,8 @@ export class AgentOrchestrator {
           this.deps.quality.reserveCall();
           if(account || agentConfig.adapter==="antigravity"){
             if(!this.deps.reviews)throw Error("An isolated writing directory is required.");
-            const answer=await accountReply(account || "antigravity",[],this.deps.runtimeBackend,this.deps.toolsDir,this.deps.reviews,prompt);
-            if(!answer)throw Error("No answer received. Check your AI account.");
+            const answer=await accountReply(account || "antigravity",[],this.deps.runtimeBackend,this.deps.toolsDir,this.deps.reviews,prompt,activity);
+            if(!answer)throw Error("The model returned no article or report. Nothing was saved.");
             return answer;
           }
           if(!useProxy || agentConfig.adapter==="custom")throw Error("Choose a connected account or a configured model provider for research.");
