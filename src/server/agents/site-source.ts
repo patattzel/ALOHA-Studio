@@ -1,8 +1,8 @@
 import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
-import { mediaExtension, mediaLimit, readMedia, type MediaFile } from "./migration-media.js";
-import { maxReference, type SourceReport } from "../../shared/migration.js";
+import { bundledInter, mediaExtension, mediaLimit, readMedia, type MediaFile } from "./migration-media.js";
+import { maxReference, type ExternalLink, type SourceReport } from "../../shared/migration.js";
 import { ssrfSafeFetch } from "../security/ssrf.js";
 
 const MiB = 1024 * 1024;
@@ -81,7 +81,35 @@ function markup(name: string, text: string) {
   return text.replace(/<\?[\s\S]*?(?:\?>|$)|<%[\s\S]*?(?:%>|$)/g, " ");
 }
 
+// Reviewable anchor destinations only. Never follow these to gather content.
+function anchorLink(href: string, node: DefaultTreeAdapterMap["element"]): ExternalLink | undefined {
+  if (href.length > 350 || !/^https:\/\/(?:[a-z\d-]+\.)+[a-z]{2,}(?:\/[a-z\d._~/-]*)?$/i.test(href)) return;
+  if (
+    /\.(?:local|internal|localhost|lan|home|onion)(?:\/|$)|\b(?:token|secret|password|reset|invite|auth|login|logout|unsubscribe)\b/i.test(
+      href,
+    ) ||
+    clean(href.slice(8).replace(/^www\./i, "")).includes("[redacted]")
+  )
+    return;
+  const queue: DefaultTreeAdapterMap["node"][] = [node];
+  for (let i = 0; i < 80 && queue.length; i++) {
+    const part = queue.pop()!;
+    if (
+      "tagName" in part &&
+      (/^(svg|style|script|template|noscript)$/i.test(part.tagName) ||
+        part.attrs.some((a) => a.name === "hidden" || (a.name === "aria-hidden" && a.value === "true")))
+    )
+      continue;
+    if ("value" in part) {
+      const label = clean(part.value).slice(0, 120);
+      if (label && !/[{}]/.test(label)) return { label, url: href };
+    }
+    if ("childNodes" in part) queue.push(...part.childNodes.slice(0, 80).reverse());
+  }
+}
+
 function extract(source: Source) {
+  const externalLinks: ExternalLink[] = [];
   const { name, text } = source;
   const links = new Set<string>(),
     sheets = new Set<string>(),
@@ -91,7 +119,8 @@ function extract(source: Source) {
   const refs = new Set<string>();
   const mediaRef = (raw: string) => {
     const path = raw.split(/[?#]/, 1)[0].trim();
-    if (refs.size < 24 && mediaExtension.test(path) && /^(?!\/\/)[\w./% -]{1,180}$/.test(path)) refs.add(path);
+    if (refs.size < 24 && mediaExtension.test(path) && /^(?!\/\/)[\w./% -]{1,180}$/.test(path))
+      refs.add(path);
   };
   const styles: string[] = [];
   let forms = 0,
@@ -174,7 +203,8 @@ function extract(source: Source) {
         const content = clean(node.value);
         if (!content) continue;
         // Only include markup text from component files, not module-level source.
-        if (/\.(?:[jt]sx|vue|svelte|astro)$/i.test(name) && (parent === "body" || /[{}]/.test(content))) continue;
+        if (/\.(?:[jt]sx|vue|svelte|astro)$/i.test(name) && (parent === "body" || /[{}]/.test(content)))
+          continue;
         if (parent === "title") title ||= content;
         if (parent === "h1") heading ||= content;
         if (lines.length < 500)
@@ -193,7 +223,8 @@ function extract(source: Source) {
         if (/\.astro$/i.test(name) && ["banner", "hero", "calltoaction", "cta"].includes(tag)) {
           for (const key of ["title", "subtitle", "text", "buttontext", "url"]) {
             const value = attr(key);
-            if (value && !/[{}]/.test(value)) lines.push(tag + " " + key + " · " + clean(value).slice(0, 250));
+            if (value && !/[{}]/.test(value))
+              lines.push(tag + " " + key + " · " + clean(value).slice(0, 250));
           }
         }
         if (tag === "link" && /\bicon\b/i.test(attr("rel"))) mediaRef(attr("href"));
@@ -223,10 +254,25 @@ function extract(source: Source) {
           lines.push("[" + tag + "]");
         if (tag === "input" && !["hidden", "password"].includes(attr("type")))
           lines.push("Field · " + clean(attr("type") || "text").slice(0, 25));
+        if (tag === "select")
+          lines.push("Select" + (node.attrs.some((a) => a.name === "required") ? " required" : ""));
+        if (tag === "option")
+          lines.push(
+            "Option" +
+              (node.attrs.some((a) => a.name === "value" && !a.value) ? " empty placeholder" : "") +
+              node.attrs
+                .filter((a) => ["disabled", "selected"].includes(a.name))
+                .map((a) => " " + a.name)
+                .join(""),
+          );
         if (tag === "img") {
           const name = attr("src").split(/[?#]/, 1)[0].split("/").pop() ?? "";
           const file = /^[\w.-]{1,90}\.(?:png|jpe?g|webp|gif|svg|avif)$/i.test(name) ? name : "";
           lines.push("Image · " + file + " " + clean(attr("alt")).slice(0, 140));
+        }
+        if (tag === "a" && externalLinks.length < 64) {
+          const pair = anchorLink(attr("href"), node);
+          if (pair) externalLinks.push(pair);
         }
         if (tag === "a" && attr("href") && links.size < 30) {
           links.add(attr("href"));
@@ -244,6 +290,7 @@ function extract(source: Source) {
     name,
     title: (title || heading).slice(0, 100),
     links,
+    externalLinks,
     sheets,
     forms,
     body: [
@@ -290,10 +337,18 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
     reference: ref.slice(0, maxReference),
     forms: useful.reduce((v, p) => v + p.forms, 0),
     links: paths,
+    externalLinks: [
+      ...new Map(
+        useful.flatMap((page) => page.externalLinks.map((pair) => [JSON.stringify(pair), pair] as const)),
+      ).values(),
+    ].slice(0, 64),
   };
 }
 
-export async function inspectArchive(data: Buffer, collect?: (media: MediaFile[]) => void): Promise<SourceReport> {
+export async function inspectArchive(
+  data: Buffer,
+  collect?: (media: MediaFile[]) => void,
+): Promise<SourceReport> {
   if (!data.length || data.length > 16 * MiB) throw Error("Choose a ZIP of up to 16 MiB.");
   const zip = await fromBufferPromise(data, { strictFileNames: true, validateEntrySizes: true });
   try {
@@ -400,7 +455,15 @@ export async function inspectArchive(data: Buffer, collect?: (media: MediaFile[]
         `${mediaCandidates - media.length} media files skipped. Check file formats, SVG features and size limits. Include file contents for Git LFS assets.`,
       );
     }
-    if (media.length) result.media = media.map(({ source, url, size }) => ({ source, url, size }));
+    if (
+      media.length < 96 &&
+      /\bFont\s+["']?Inter\b/i.test(result.reference) &&
+      !media.some((item) => /(?:^|\/)inter[^/]*\.(woff2?|otf|ttf)$/i.test(item.source))
+    ) {
+      const inter = bundledInter();
+      if (inspected + inter.size <= mediaLimit) media.push(inter);
+    }
+    if (media.length) result.media = media.map(({ data, ...asset }) => asset);
     collect?.(media);
     return result;
   } finally {
@@ -431,10 +494,16 @@ export async function inspectSite(input: string, fetchPage = ssrfSafeFetch): Pro
     const response = await fetchPage(url.href, {
       timeoutMs: Math.max(1, Math.min(7500, 15000 - (Date.now() - start))),
       maxBytes: 512 * 1024,
-      headers: { accept: css ? "text/css" : "text/html, application/xhtml+xml", "accept-encoding": "identity" },
+      headers: {
+        accept: css ? "text/css" : "text/html, application/xhtml+xml",
+        "accept-encoding": "identity",
+      },
       checkRedirect: (next) => {
         publicPage(next);
-        if ((!primary && next.origin !== url.origin) || (url.protocol === "https:" && next.protocol !== "https:"))
+        if (
+          (!primary && next.origin !== url.origin) ||
+          (url.protocol === "https:" && next.protocol !== "https:")
+        )
           throw Error("Redirect outside site.");
         url = next;
       },
@@ -473,7 +542,8 @@ export async function inspectSite(input: string, fetchPage = ssrfSafeFetch): Pro
         /(?:logout|signout|delete|unsubscribe|download)/i.test(link.pathname)
       )
         continue;
-      if (!css && /\.[a-z0-9]+$/i.test(link.pathname) && !/\.(?:html?|aspx?|php)$/i.test(link.pathname)) continue;
+      if (!css && /\.[a-z0-9]+$/i.test(link.pathname) && !/\.(?:html?|aspx?|php)$/i.test(link.pathname))
+        continue;
       seen.add(link.href);
       n++;
       try {
@@ -490,7 +560,9 @@ export async function inspectSite(input: string, fetchPage = ssrfSafeFetch): Pro
 // Only the approved build sends the archive again. No server-side source store,
 // cross-user cache or writable path supplied by the browser.
 export async function readMigrationBuild(bytes: Buffer, contentType: string) {
-  const form = await new Response(new Uint8Array(bytes), { headers: { "content-type": contentType } }).formData();
+  const form = await new Response(new Uint8Array(bytes), {
+    headers: { "content-type": contentType },
+  }).formData();
   const archive = form.get("archive");
   const manifest = form.get("manifest");
   if (!archive || typeof archive === "string" || typeof manifest !== "string" || manifest.length > 300_000)

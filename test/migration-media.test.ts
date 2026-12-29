@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { migrationPrompt } from "../src/shared/migration.js";
+import { execFileSync, spawnSync, execFile } from "node:child_process";
 import {
   mkdirSync,
   copyFileSync,
@@ -30,11 +31,11 @@ const png = Buffer.from(
   "base64",
 );
 
-function fixture(image = logo) {
+function fixture(image = logo, extra = "") {
   const entries: Record<string, string | Buffer> = {
     "example/src/pages/index.astro":
       '---\nconst title = "Flowers";\nconst navItems = [{ label: "Team", href: "/about" }];\nconst faqs = [{question: "When?", answer: "Spring"}];\n---\n<Banner title="Flower shop" /><main class="bg-floral"><h1>Welcome</h1><img src="/logo.svg"></main>',
-    "example/src/pages/about.astro": "<h1>About</h1>",
+    "example/src/pages/about.astro": `<h1>About</h1><a href="https://help.example.org/tips"><h3>Help</h3>More</a><a href="https://ignored.example.org/">Skip</a><form><select required><option disabled selected value="">Choose</option></select></form>${extra}`,
     "example/tailwind.config.mjs":
       'throw Error("never execute"); const theme = { mint: "#badbad", floral: "url(/petals.png)" }',
     "example/public/logo.svg": image,
@@ -151,9 +152,12 @@ test(
     });
     const eventsDb = new EventsDb(":memory:");
     const prompts: string[] = [];
+    let staged = false;
     const fake = createServer(async (req, res) => {
       let raw = "";
       for await (const chunk of req) raw += chunk;
+      if (!prompts.length)
+        staged = existsSync(join(repo, second.url)) && !(await timeMachine.hasWorkspaceChanges(true));
       prompts.push(raw);
       const answer = {
         summary: "Rebuilt homepage",
@@ -169,7 +173,11 @@ test(
       eventsDb,
       toolsDir: root,
       dataInspector: { listTables: () => [] },
-      quality: { preferences: () => preferences, state: () => ({ preferences, facts: {} }), reserveCall() {} },
+      quality: {
+        preferences: () => preferences,
+        state: () => ({ preferences, facts: {} }),
+        reserveCall() {},
+      },
       llmProxy: {
         getBaseUrl: () => "http://127.0.0.1:" + (fake.address() as import("node:net").AddressInfo).port,
         mintRunToken: () => "local",
@@ -240,11 +248,19 @@ test(
       assert.match(await page.innerText("#mi-summary"), /2 of 3/);
       await page.click("#mi-summary");
       await page.uncheck('[data-media="0"]');
-      assert.equal(await page.evaluate(() => document.querySelector("dialog")!.scrollWidth <= innerWidth), true);
+      assert.equal(
+        await page.evaluate(() => document.querySelector("dialog")!.scrollWidth <= innerWidth),
+        true,
+      );
+      await page.click("#mi-destinations");
+      await page.uncheck('[data-outbound="1"]');
+      await page.fill("#mi-recipient", "team@example.invalid");
       await page.check("#mi-match");
       await page.click("#mi-next");
       const brief = await page.inputValue("#mi-brief");
       assert.match(brief, /Faithful migration/);
+      assert.match(brief, /notify_contact\("team@example.invalid"\)/);
+      assert.ok(brief.includes("https://help.example.org/tips") && !brief.includes("ignored.example.org"));
       assert.ok(brief.includes(second.url) && !brief.includes(first.url) && !brief.includes(third.url));
       await page.click("#mi-back");
       assert.match(await page.innerText("#mi-summary"), /1 of 3/);
@@ -255,10 +271,14 @@ test(
       await page.waitForSelector("body:has-text('Migration ready'), #mi-error:not(:empty)");
       assert.match(await page.innerText("body"), /Migration ready/);
       assert.equal(prompts.length, 1);
+      assert.ok(staged, "Media must exist before the first agent request and not count as agent edits");
       assert.ok(prompts[0].includes(second.url));
       assert.doesNotMatch(prompts[0], /iVBORw0K/);
       assert.match(timeMachine.readRepoFile("views/index.etlua"), /Petals/);
-      assert.deepEqual(execFileSync("git", ["--git-dir", gitDir, "show", "HEAD:" + second.url.slice(1)]), png);
+      assert.deepEqual(
+        execFileSync("git", ["--git-dir", gitDir, "show", "HEAD:" + second.url.slice(1)]),
+        png,
+      );
       assert.ok(!existsSync(join(repo, first.url)) && !existsSync(join(repo, third.url)));
       assert.ok(!existsSync(join(published, second.url)));
       // Simulate a failed release check. The previous draft stays intact.
@@ -287,3 +307,88 @@ test(
     }
   },
 );
+
+test("Review anchor labels separately, keep select defaults and install the optional Inter license", async () => {
+  const zip = fixture(
+    logo,
+    `<style>body{font-family:Inter,sans-serif}</style>
+    <a href="http://ignored.test">Insecure</a><a href="https://user:pass@ignored.test/">User</a>
+    <a href="https://ignored.test/reset/link">Reset</a><a href="https://ignored.test/?key=private">Query</a>
+    <a href="https://ignored.test/#private">Fragment</a><a href="https://intranet.local/">Private</a>`,
+  );
+  const result = await inspectArchive(zip);
+  assert.deepEqual(result.externalLinks, [
+    { label: "Help", url: "https://help.example.org/tips" },
+    { label: "Skip", url: "https://ignored.example.org/" },
+  ]);
+  assert.doesNotMatch(result.reference, /https:|user:pass/);
+  assert.match(result.reference, /Select required\nOption empty placeholder disabled selected\nChoose/);
+  const font = result.media!.find((m) => m.bundled)!;
+  const brief = migrationPrompt(result.reference, [], [font], true, result.externalLinks);
+  assert.ok(brief.includes("@font-face") && brief.includes(font.url));
+  assert.throws(() => migrationPrompt("", [], [], true, [], "a@test.org\nbcc:c@test.org"));
+  const root = mkdtempSync(join(tmpdir(), "font-"));
+  try {
+    const { files } = await upload(zip, [font.url]);
+    installMedia(root, files);
+    assert.equal(readFileSync(join(root, font.url)).subarray(0, 4).toString(), "wOF2");
+    assert.match(readFileSync(join(root, "static/migrated/Inter-OFL.txt"), "utf8"), /SIL Open Font License/);
+    await assert.rejects(upload(fixture(), [font.url]));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test(
+  "Contact notice sends only a fixed message to a single address",
+  { skip: !process.env.CI && !!spawnSync("luajit", ["-v"]).error },
+  () => {
+    execFileSync("luajit", [
+      "-e",
+      String.raw`
+    package.path = "lua/?.lua;" .. package.path
+    package.loaded["aloha.util"] = {trim=function(s) return s end}
+    local calls = 0
+    package.loaded["aloha.bridge"] = {post=function(path, payload)
+      calls = calls+1
+      assert(path=="/internal/mail/send" and payload.to=="qa@example.invalid")
+      assert(payload.text and not payload.text:find("DETAILS") and not payload.cc and not payload.headers)
+      return {status="logged_local"}
+    end}
+    local mail = require("aloha.mail")
+    assert(not mail.notify_contact("a@test.org,b@test.org"))
+    assert(not mail.notify_contact("a@test.org\nbcc:b@test.org"))
+    assert(mail.notify_contact("qa@example.invalid","DETAILS").status=="logged_local")
+    assert(calls==1)
+  `,
+    ]);
+  },
+);
+
+test("aloha-ui selects a required option by value on mobile and desktop", { timeout: 60000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-"));
+  const socket = join(root, "preview.sock");
+  const server = createServer((_req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(`<!doctype html><html lang="en"><title>Contact</title><meta name="viewport" content="width=device-width,initial-scale=1">
+    <label>Topic <select required onchange="document.querySelector('output').textContent=this.value"><option value="" selected disabled>Choose</option><option value="support">Help</option></select></label><output></output></html>`);
+  });
+  try {
+    await new Promise<void>((done) => server.listen(socket, done));
+    writeFileSync(
+      join(root, "ui-checks.json"),
+      JSON.stringify([{ path: "/", steps: [{ select: "select", value: "support" }, { text: "support" }] }]),
+    );
+    await new Promise<void>((done, fail) =>
+      execFile(
+        process.execPath,
+        [resolve("scripts/aloha-ui.mjs"), socket, "--flow", "1"],
+        { cwd: root, timeout: 50000 },
+        (err) => (err ? fail(err) : done()),
+      ),
+    );
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

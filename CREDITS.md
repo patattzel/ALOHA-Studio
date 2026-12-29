@@ -20,6 +20,10 @@
 
 ---
 
+## Typefaces
+
+[Inter](https://github.com/rsms/inter) by The Inter Project Authors. The optional Latin variable font comes from @fontsource-variable/inter 6.0.1 under the [SIL Open Font License 1.1](vendor/inter/OFL.txt). Keep the license with redistributed copies.
+
 ## Core Runtime & Web Stack
 
 - **[OpenResty](https://openresty.org/)** (Yichun Zhang & contributors) — High-performance NGINX + LuaJIT 2.1 web platform enabling instant `lua_code_cache off` live editing with minimal memory footprint.

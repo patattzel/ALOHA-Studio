@@ -70,6 +70,19 @@ function M.send(opts)
   })
 end
 
+-- A contact notice never contains visitor data or visitor-controlled headers.
+function M.notify_contact(to)
+  if type(to) ~= "string" or #to > 254 or to:find("%.%.")
+    or not to:match("^[%w_+%.%-]+@[%w%-][%w%.%-]*%.[a-zA-Z][a-zA-Z]+$") then
+    return nil, "Expected one notification address"
+  end
+  return M.send({
+    to = to,
+    subject = "New contact request",
+    text = "A contact request was saved. Review it in the private Studio dashboard.",
+  })
+end
+
 function M.verify_hook(self)
   local headers = self and self.req and self.req.headers
   local provided = (ngx and ngx.var and ngx.var.http_x_aloha_bridge_token)

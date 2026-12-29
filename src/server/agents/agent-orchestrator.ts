@@ -218,7 +218,7 @@ export class AgentOrchestrator {
       if (!cli) parts.push("Only for substantive new decisions, update project-notes.json with short plain facts under DESIGN, ARCHITECTURE, DECISIONS, TESTS or ROADMAP. No personal data or credentials.");
       parts.push("Add new journeys only for changed behavior. Example ui-checks.json entry: " +
         JSON.stringify({path:"/",steps:[{fill:"#name",value:"Sample{{width}}"},{click:"#save"},{text:"Saved"}]}) +
-        ". Synthetic fixtures include {{name}}, {{email}}, {{width}}, {{member}}, {{admin}} and {{password}}.");
+        '. For native dropdowns use {"select":"#topic","value":"support"} with the option value. Synthetic fixtures include {{name}}, {{email}}, {{width}}, {{member}}, {{admin}} and {{password}}.');
     } else {
       parts.push("Keep tests and project notes unchanged. Only address the reported defects.");
     }
@@ -443,6 +443,8 @@ export class AgentOrchestrator {
       if (input.migrationMedia?.length && (!initiallyClean || !input.draftOnly))
         throw Error("Save the current draft before importing media in Safe Preview.");
 
+      // Views can reload while the agent is editing. Reverify the files before checks too.
+      if (input.migrationMedia?.length) installMedia(repoDir, input.migrationMedia);
       const interactive = input.trigger === "user-prompt";
       const acp = agentConfig.adapter === "antigravity" || agentConfig.adapter === "acp";
       files = prepareFiles(input.attachments ?? [], acp || agentConfig.adapter === "direct-llm" || agentConfig.adapter === "claude-code", this.deps.attachmentRoot);
@@ -462,14 +464,14 @@ export class AgentOrchestrator {
       };
       const stalled = async () => {
         if (!interactive) throw Error("ACP timed out after 120 seconds. No completed response.");
-        if (!initiallyClean || !(await this.deps.timeMachine.hasWorkspaceChanges())) {
+        if (!initiallyClean || !(await this.deps.timeMachine.hasWorkspaceChanges(Boolean(input.migrationMedia?.length)))) {
           throw Error("No agent activity for 10 minutes. No new version was saved.");
         }
         partial = true;
         summaryText = "No agent activity for 10 minutes. Studio checked and saved the unfinished changes as a draft. Review before publishing.";
       };
       const generate = async (feedback: string, first:boolean) => {
-        const focus = first && initiallyClean && agentConfig.adapter === "antigravity" && this.deps.reviews
+        const focus = first && !input.migrationMedia?.length && initiallyClean && agentConfig.adapter === "antigravity" && this.deps.reviews
           ? findFocus(repoDir,input) : undefined;
         proposing = Boolean(focus);
         let context:string | undefined;

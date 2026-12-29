@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.4] - 2026-12-29
+
+- Review external HTTPS links alongside ZIP media. Preserve resource labels and destinations, and optionally use a local copy of Inter Latin when a project names the font without supplying it.
+- Preserve empty select prompts and test real choices with the new select step. Configure an optional contact notice after local storage. Preview captures notices without sending visitor details.
+- Stage approved files before the agent edits the draft. Follow long migrations with live phases and elapsed time, including after reconnecting or reopening Import site in the same tab.
+
 ## [0.16.3] - 2026-12-29
 
 - Import original images, fonts, audio and video from a project ZIP. Review the selection and local file paths before building. Studio verifies the selected assets and saves them with the generated views in one draft checkpoint.

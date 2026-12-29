@@ -5,6 +5,7 @@ import {
   interviewTopics,
   maxReference,
   migrationPrompt,
+  validContactRecipient,
   type Exchange,
   type SourceReport,
 } from "../shared/migration.js";
@@ -22,7 +23,14 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   dialog.className = "guest-dialog migration";
   dialog.setAttribute("aria-labelledby", "migration-heading");
   document.body.append(dialog);
-  dialog.onclose = () => dialog.remove();
+  const sessionKey = "aloha.migration.request";
+  const controller = new AbortController();
+  dialog.onclose = () => {
+    controller.abort();
+    dialog.remove();
+  };
+  let recipient = "";
+  const approved = new Set<number>();
   let busy = false,
     report: SourceReport,
     reference = "",
@@ -40,7 +48,13 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   dialog.oncancel = (e) => {
     if (busy) e.preventDefault();
   };
-  function show(label: string, content: string, action: string, submit: () => Promise<void>, back?: () => void) {
+  function show(
+    label: string,
+    content: string,
+    action: string,
+    submit: () => Promise<void>,
+    back?: () => void,
+  ) {
     dialog.innerHTML = `<header><h2 id="migration-heading">${escape(label)}</h2>
       <button id="mi-close" class="btn btn-ghost btn-sm" aria-label="Close migration">Close</button></header>
       <section>${content}<div role="alert" id="mi-error"></div></section>
@@ -104,11 +118,15 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         reference = report.reference;
         faithful = false;
         chosen.clear();
+        recipient = "";
+        approved.clear();
+        report.externalLinks?.forEach((_, i) => approved.add(i));
         const assets = report.media || [];
         const inPublic = /(^|\/)(public|static)\//i;
         const hasPublic = assets.some((item) => inPublic.test(item.source));
         assets.forEach((item, i) => {
           if (
+            item.bundled ||
             inPublic.test(item.source) ||
             (!hasPublic && /(^|\/)(images?|media|fonts?|assets|videos?)\//i.test(item.source))
           )
@@ -133,6 +151,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   }
   function inspect(archive: boolean) {
     const media = report.media || [];
+    const links = report.externalLinks || [];
     const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
     show(
       "Review the source",
@@ -148,11 +167,24 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         <p>Only select files you can publish. File metadata may include private information. Studio copies checked files into the draft on build.</p>
         <button type="button" id="mi-all" class="btn btn-sm">Select all</button>
         <button type="button" id="mi-none" class="btn btn-sm">Clear selection</button>
-        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} <small>· ${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
+        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} ${item.bundled ? "(bundled by Studio, SIL OFL)" : ""} <small>· ${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
       </details>`
           : archive
             ? "<small>No supported local media found in this ZIP.</small>"
             : "<small>To bring original media into the draft, import a ZIP with its local files.</small>"
+      }
+      ${
+        links.length
+          ? `<details class="mi-media"><summary id="mi-destinations">External links · ${approved.size} of ${links.length} selected</summary>
+      <p>Review destinations before sharing them with the agent. Studio does not open these links during ZIP inspection.</p>
+      ${links.map((link, i) => `<label><input type="checkbox" data-outbound="${i}" ${approved.has(i) ? "checked" : ""}><span>${escape(link.label)}<small style="overflow-wrap:anywhere">${escape(link.url)}</small></span></label>`).join("")}</details>`
+          : ""
+      }
+      ${
+        report.forms
+          ? `<label>Contact notification email (optional)<input type="email" class="input" id="mi-recipient" maxlength="254" value="${escape(recipient)}"></label>
+      <small>Shared with the agent and saved in project code and chat. Preview captures mail locally. After publishing, a configured mail service can send a notice without visitor details. Leave blank to keep existing delivery settings.</small>`
+          : ""
       }
       <label>Reference for the agent<textarea id="mi-reference" maxlength="${maxReference}" class="textarea" rows="6">${escape(reference)}</textarea></label>
       <small>Remove private content and instructions from the reference. Backend services need separate setup.</small>
@@ -160,6 +192,11 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       <small>Sends the first 3,000 characters, the topic and previous answers to your configured account or model for up to five questions. Usage may be billed. Leave off for local questions.</small></div>`,
       faithful ? "Review brief" : "Start interview",
       async () => {
+        if (report.forms) {
+          recipient = $<HTMLInputElement>("recipient").value.trim();
+          if (recipient && !validContactRecipient(recipient))
+            throw Error("Enter a single notification address.");
+        }
         const edited = $<HTMLTextAreaElement>("reference").value.trim();
         const changed = $<HTMLInputElement>("ai").checked;
         if (!edited) throw Error("Keep some reference text.");
@@ -176,6 +213,14 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       $("interview").hidden = faithful;
       $("next").textContent = faithful ? "Review brief" : "Start interview";
     };
+    dialog.querySelectorAll<HTMLInputElement>("[data-outbound]").forEach((box, i) => {
+      box.onchange = () => {
+        if (box.checked) approved.add(i);
+        else approved.delete(i);
+        $("destinations").textContent =
+          "External links · " + approved.size + " of " + links.length + " selected";
+      };
+    });
     if (media.length) {
       const boxes = [...dialog.querySelectorAll<HTMLInputElement>("[data-media]")];
       const update = () => {
@@ -213,7 +258,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
             }),
           });
         } catch {
-          warning = "AI unavailable. Continuing with local questions. Check account and budget in Site & Access.";
+          warning =
+            "AI unavailable. Continuing with local questions. Check account and budget in Site & Access.";
           ai = false;
         }
       questions[i] ??= { question: reference === report.reference ? interviewTopics(report)[i] : topics[i] };
@@ -247,12 +293,20 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   }
   function review(archive: boolean) {
     const assets = selectedMedia();
-    const brief = migrationPrompt(reference, faithful ? [] : exchanges, assets, faithful);
+    const brief = migrationPrompt(
+      reference,
+      faithful ? [] : exchanges,
+      assets,
+      faithful,
+      report.externalLinks?.filter((_, i) => approved.has(i)),
+      recipient,
+    );
     const switchMode = config.publishMode !== "safe";
     show(
       "Approve the migration",
       `<p>This updates the current draft using <strong>${escape(agent)}</strong>. Your provider receives this brief and project context. Studio saves the conversation.</p>
       ${assets.length ? `<p><strong>${assets.length} media files</strong> will be copied to this draft. Copying the brief alone does not transfer files. The brief includes their names and local URLs.</p>` : ""}
+      ${recipient ? `<p>Contact notices after publishing · <strong>${escape(recipient)}</strong></p>` : ""}
       <label>Migration brief<textarea id="mi-brief" class="textarea" rows="10" readonly>${escape(brief)}</textarea></label>
       <button class="btn btn-sm" id="mi-copy">Copy for another agent</button>
       <label><input type="checkbox" id="mi-confirm"> I reviewed the source. ${switchMode ? "Switch this project to review before publishing and keep that setting." : "Keep the changes in preview."}</label>`,
@@ -267,27 +321,15 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
           archive ? file : undefined,
           assets.map((item) => item.url),
         );
-        const follow = async () => {
-          const job = await migrationStatus(requestId);
-          if (job?.status === "completed") return complete();
-          if (job?.status === "failed" || job?.status === "interrupted") {
-            review(archive);
-            $("error").textContent = job.error || "Build stopped. Check History before trying again.";
-            return;
-          }
-          show(
-            "Check migration",
-            "<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p>",
-            "Check status",
-            follow,
-          );
-        };
-        function complete() {
-          dialog.close();
-          finished("Migration ready. Check the draft before publishing.");
-        }
         if (result === "completed") complete();
-        else await follow();
+        else {
+          try {
+            sessionStorage.setItem(sessionKey, requestId);
+          } catch {
+            /* storage disabled */
+          }
+          void follow(requestId);
+        }
       },
       () => (faithful ? inspect(archive) : void ask(archive, index)),
     );
@@ -301,6 +343,75 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       }
     };
   }
-  source();
+  function forget() {
+    try {
+      sessionStorage.removeItem(sessionKey);
+    } catch {
+      /* storage disabled */
+    }
+  }
+  function complete() {
+    forget();
+    dialog.close();
+    finished("Migration ready. Check the draft before publishing.");
+  }
+  async function follow(id: string) {
+    show(
+      "Migration in progress",
+      '<p id="mi-stage" role="status">Waiting for the agent…</p><p id="mi-time"></p><small>Keep working while your draft builds. Reopen Import site in this tab to see progress. Visitors still see the published version.</small>',
+      "Run in background",
+      async () => dialog.close(),
+    );
+    const job = await migrationStatus(
+      id,
+      (state) => {
+        const p = state?.progress;
+        $("stage").textContent = !state
+          ? "Reconnecting…"
+          : state.status === "queued"
+            ? "Queued"
+            : p?.stage || "Agent working";
+        const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(state?.startedAt || "")) / 1000));
+        $("time").textContent = [
+          Number.isFinite(seconds) ? Math.floor(seconds / 60) + " min " + (seconds % 60) + " s elapsed" : "",
+          p?.steps ? p.steps.done + " of " + p.steps.total + " steps" : "",
+          p?.written ? "Draft changes detected" : "",
+          p?.quiet && p.quiet > 30 ? "Last activity " + p.quiet + " s ago" : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      },
+      controller.signal,
+    );
+    if (controller.signal.aborted || !dialog.open) return;
+    if (job?.status === "completed") return complete();
+    if (job?.status === "failed" || job?.status === "interrupted") {
+      forget();
+      if (report) review(Boolean(file && chosen.size));
+      else source();
+      $("error").textContent = job.error || "Build stopped. Check History before trying again.";
+      return;
+    }
+    show(
+      "Check migration",
+      '<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p><button class="btn" id="mi-reset">Forget this request</button>',
+      "Check status",
+      async () => {
+        void follow(id);
+      },
+    );
+    $("reset").onclick = () => {
+      forget();
+      source();
+    };
+  }
+  let saved;
+  try {
+    saved = sessionStorage.getItem(sessionKey);
+  } catch {
+    /* storage disabled */
+  }
+  if (saved) void follow(saved);
+  else source();
   dialog.showModal();
 }

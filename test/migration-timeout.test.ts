@@ -20,6 +20,7 @@ test("Migration acknowledges a pending draft, deduplicates the brief and restric
     studioAuth: { authenticateCookieHeader: () => ({ authMode: "dev", role }) },
     timeMachine: { options: { appRepoDir: root } },
     orchestrator: {
+      getProgress(id:string) { return id.startsWith("migration:") ? {stage:"Checking draft"} : undefined; },
       async enqueueRun(input: { requestId: string; trigger: "user-prompt"; prompt: string; draftOnly: boolean }) {
         calls++;
         assert.equal(input.draftOnly, true);
@@ -46,7 +47,10 @@ test("Migration acknowledges a pending draft, deduplicates the brief and restric
     assert.equal((await submit()).status, 202);
     assert.equal((await submit()).status, 202);
     assert.equal(calls, 1);
-    assert.deepEqual(await (await status()).json(), { status: "running", error: null });
+    const running = await (await status()).json();
+    assert.equal(running.status, "running");
+    assert.ok(running.startedAt);
+    assert.equal(running.progress.stage, "Checking draft");
     role = "editor";
     assert.equal((await status()).status, 403);
     role = "admin";
@@ -81,4 +85,22 @@ test("A lost acknowledgement or status check never resubmits a migration", async
   assert.equal((await migrationStatus(id))?.error, "Checks failed");
   const get = "GET /api/migration/build/" + id;
   assert.deepEqual(calls, ["POST /api/migration/build", get, get, get]);
+});
+
+test("A long migration keeps reporting progress past 100 polls and reconnects without a second POST", async t => {
+  let polls = 0, updates = 0, reconnects = 0;
+  t.mock.method(globalThis, "setTimeout", (resolve: () => void) => queueMicrotask(resolve));
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(init.method ?? "GET", "GET");
+    if (++polls === 101) return new Response("", {status:524});
+    return Response.json({status: polls > 104 ? "completed" : "running"});
+  });
+  const result = await migrationStatus(randomUUID(), state => state ? updates++ : reconnects++);
+  assert.equal(updates, 103);
+  assert.equal(reconnects, 1);
+  assert.equal(result?.status, "completed");
+  const stop = new AbortController();
+  stop.abort();
+  assert.equal(await migrationStatus(randomUUID(), undefined, stop.signal), undefined);
+  assert.equal(polls, 105);
 });

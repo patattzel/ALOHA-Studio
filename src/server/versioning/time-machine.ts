@@ -667,8 +667,9 @@ export class TimeMachine {
     }
   }
 
-  async hasWorkspaceChanges(): Promise<boolean> {
-    return Boolean(await this.git(["status", "--porcelain", "--untracked-files=normal"]));
+  async hasWorkspaceChanges(ignoreImports = false): Promise<boolean> {
+    return Boolean(await this.git(["status", "--porcelain", "--untracked-files=normal",
+      ...(ignoreImports ? ["--", ":(exclude)static/migrated"] : [])]));
   }
 
   async isCleanCheckpoint(sha: string): Promise<boolean> {

@@ -835,7 +835,7 @@ export class StudioServer {
         res.status(404).json({ error: "Unknown build request." });
         return;
       }
-      res.json({ status: job.status, error: job.errorMessage, ...(!migration && job.status === "running" && {
+      res.json({ status: job.status, error: job.errorMessage, ...(job.status === "running" && {
         startedAt:job.startedAt, progress:this.options.orchestrator.getProgress?.(job.requestId ?? "")
       }) });
     });

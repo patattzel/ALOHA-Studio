@@ -2,9 +2,18 @@ import type { AgentJobSummary } from "../shared/types.js";
 import { ApiError, requestJson } from "./api.js";
 
 const endpoint = "/api/migration/build";
-type Progress = Pick<AgentJobSummary, "status"> & { error?: string | null };
+type Progress = Pick<AgentJobSummary, "status"> & {
+  startedAt?: string;
+  progress?: { stage: string; quiet?: number; written?: boolean; steps?: { done: number; total: number } };
+  error?: string | null;
+};
 
-export async function startMigration(message: string, requestId: string, archive?: File, selected: string[] = []) {
+export async function startMigration(
+  message: string,
+  requestId: string,
+  archive?: File,
+  selected: string[] = [],
+) {
   const upload = archive && selected.length ? new FormData() : undefined;
   if (upload && archive) {
     upload.set("archive", archive, "site.zip");
@@ -26,17 +35,26 @@ export async function startMigration(message: string, requestId: string, archive
   return "pending";
 }
 
-export async function migrationStatus(requestId: string, attempts = 100): Promise<Progress | undefined> {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    if (attempt) await new Promise(resolve => setTimeout(resolve, 3000));
+export async function migrationStatus(
+  requestId: string,
+  update?: (job?: Progress) => void,
+  signal?: AbortSignal,
+): Promise<Progress | undefined> {
+  let failures = 0;
+  while (!signal?.aborted) {
+    let job: Progress | undefined;
     try {
-      const job = await requestJson<Progress>(endpoint + "/" + encodeURIComponent(requestId), {
+      job = await requestJson<Progress>(endpoint + "/" + encodeURIComponent(requestId), {
         cache: "no-store",
         signal: AbortSignal.timeout(10000),
       });
-      if (job.status !== "queued" && job.status !== "running") return job;
-    } catch {
-      return undefined;
+      failures = 0;
+    } catch (err) {
+      if (!update || ++failures >= 5 || (err instanceof ApiError && [401, 403].includes(err.status))) return;
     }
+    if (signal?.aborted) return;
+    if (job && job.status !== "queued" && job.status !== "running") return job;
+    update?.(job);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 }

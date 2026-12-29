@@ -39,7 +39,12 @@ function safeSvg(bytes: Buffer): Buffer | undefined {
   );
   let count = 0;
   function inert(el: DefaultTreeAdapterMap["element"], depth: number): boolean {
-    if (++count > 5000 || depth > 40 || el.namespaceURI !== "http://www.w3.org/2000/svg" || !tags.has(el.tagName))
+    if (
+      ++count > 5000 ||
+      depth > 40 ||
+      el.namespaceURI !== "http://www.w3.org/2000/svg" ||
+      !tags.has(el.tagName)
+    )
       return false;
     for (const a of el.attrs) {
       if (a.name === "xmlns" && a.value === "http://www.w3.org/2000/svg") continue;
@@ -51,11 +56,14 @@ function safeSvg(bytes: Buffer): Buffer | undefined {
           .every(
             (rule) =>
               !rule.trim() ||
-              /^(?:fill|stroke|opacity|stop-color|stop-opacity|mix-blend-mode):[\s#\w.-]+$/i.test(rule.trim()),
+              /^(?:fill|stroke|opacity|stop-color|stop-opacity|mix-blend-mode):[\s#\w.-]+$/i.test(
+                rule.trim(),
+              ),
           )
       )
         continue;
-      if (!attrs.has(a.name) || a.prefix || a.namespace || !/^[\w#.,%+() \n\t-]*$/.test(a.value)) return false;
+      if (!attrs.has(a.name) || a.prefix || a.namespace || !/^[\w#.,%+() \n\t-]*$/.test(a.value))
+        return false;
       if (/url/i.test(a.value) && !/^url\(#[\w-]+\)$/.test(a.value)) return false;
     }
     return el.childNodes.every((n) => {
@@ -70,7 +78,8 @@ function safeSvg(bytes: Buffer): Buffer | undefined {
   }
   if (!inert(root, 0)) return;
   // Standalone images need an XML namespace even when the source was inline SVG.
-  if (!root.attrs.some((a) => a.name === "xmlns")) root.attrs.unshift({ name: "xmlns", value: root.namespaceURI });
+  if (!root.attrs.some((a) => a.name === "xmlns"))
+    root.attrs.unshift({ name: "xmlns", value: root.namespaceURI });
   const result = Buffer.from(serializeOuter(root));
   return result.length <= 512 * 1024 ? result : undefined;
 }
@@ -113,6 +122,16 @@ export function readMedia(source: string, bytes: Buffer): MediaFile | undefined 
   return { source, url: "/static/migrated/" + stem + "-" + hash + "." + ext, size: data.length, data };
 }
 
+const interDir = new URL("../../../vendor/inter/", import.meta.url);
+export function bundledInter(): MediaFile {
+  const font = readMedia(
+    "Studio/Inter-Latin.woff2",
+    readFileSync(new URL("inter-latin-wght-normal.woff2", interDir)),
+  );
+  if (!font) throw Error("Missing bundled Inter font.");
+  return { ...font, bundled: true };
+}
+
 // Pin each directory on Linux. No ZIP entry, model output or browser parameter
 // is used as a filesystem path. Repeated imports only reuse identical files.
 export function installMedia(root: string, files: MediaFile[]) {
@@ -132,8 +151,15 @@ export function installMedia(root: string, files: MediaFile[]) {
       handles.push(fd);
       parent = process.platform === "linux" ? "/proc/self/fd/" + fd : dir;
     }
-    for (const { url, data } of files) {
-      if (!/^\/static\/migrated\/[\w-]+-[a-f0-9]{24}\.[a-z0-9]+$/.test(url) || !mediaExtension.test(url))
+    const license = files.some((file) => file.bundled)
+      ? { url: "/static/migrated/Inter-OFL.txt", data: readFileSync(new URL("OFL.txt", interDir)) }
+      : undefined;
+    for (const file of license ? [...files, license] : files) {
+      const { url, data } = file;
+      if (
+        file !== license &&
+        (!/^\/static\/migrated\/[\w-]+-[a-f0-9]{24}\.[a-z0-9]+$/.test(url) || !mediaExtension.test(url))
+      )
         throw Error("Invalid media path.");
       const path = join(parent, basename(url));
       let fd: number;

@@ -286,7 +286,7 @@ async function audit(width, plan, discover) {
     const steps = plan.steps ?? [];
     if (!Array.isArray(steps) || steps.length > 30) throw Error("Expected up to 30 steps");
     // A leading visibility assertion marks readiness for apps that fetch their initial data.
-    const ready = steps[0]?.visible && !steps[0].click && !steps[0].fill;
+    const ready = steps[0]?.visible && !steps[0].click && !steps[0].fill && !steps[0].select;
     if (ready) {
       await page.locator(steps[0].visible).first().waitFor({ state: "visible" });
       metrics.steps++;
@@ -325,6 +325,7 @@ async function audit(width, plan, discover) {
       const expand = value => value.replace(/{{(width|email|password|member|admin|name)}}/g, (_,k) => fixtures(width)[k]);
       metrics.steps++;
       if (step.fill) await page.locator(step.fill).fill(expand(step.value));
+      else if (step.select) await page.locator(step.select).selectOption({value: expand(step.value)});
       else if (step.click) await click(step.click);
       else if (step.visible) await page.locator(step.visible).first().waitFor({ state: "visible" });
       else if (step.text) await page.getByText(expand(step.text)).first().waitFor({ state: "visible" });
