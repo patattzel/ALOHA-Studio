@@ -17,7 +17,7 @@ test("Data separates preview and live tables, filters rows and refreshes after a
     const reads: string[] = [];
     const applied: boolean[] = [];
     const config = {
-      siteName: "Private fixture", onboarded: true, accessMode: "only_me", starterId: "blank", safeMode: true,
+      siteName: "Private fixture", postgresConfigured: false, onboarded: true, accessMode: "only_me", starterId: "blank", safeMode: true,
       publishMode: "safe", studioOriginUrl: origin, liveOriginUrl: origin, allowedInternalHosts: [],
       agentConfig: {adapter:"direct-llm",provider:"openai",builderModel:"fixture",guardModel:"fixture"}
     };
@@ -57,7 +57,7 @@ test("Data separates preview and live tables, filters rows and refreshes after a
       }
       if (path === "/api/data/users" || path === "/api/mail") return route.fulfill({json:[]});
       if (path === "/api/data/review") return route.fulfill({json:[{name:"events",candidate:true,brokenLinks:0,rows:1}]});
-      if (path === "/api/data/tables") return route.fulfill({json:{tables:[table("events",1)]}});
+      if (path === "/api/data/tables") return route.fulfill({json:{tables:config.postgresConfigured ? [] : [table("events",1)]}});
       if (path === "/api/data/tables/events/rows") return route.fulfill({json:{rows:[{id:1,venue:"Published"}],total:1}});
       if (path === "/api/data/preview/tables") {
         if (unavailable) return route.fulfill({status:409,json:{error:"Unavailable"}});
@@ -86,7 +86,7 @@ test("Data separates preview and live tables, filters rows and refreshes after a
     const tableView = page.locator(".table-browser table");
     assert.equal(await preview.getAttribute("aria-pressed"),"true");
     assert.match(await preview.innerText(),/Preview\s+2/);
-    assert.match(await live.innerText(),/Live\s+1/);
+    assert.match(await live.innerText(),/Live SQLite\s+1/);
     assert.equal(await page.locator("#btn-add-table-row,#btn-import-csv,#btn-export-csv,[data-delete-row],[data-start-row-edit],#review-cleanup").count(),0);
     assert.equal(await tableView.locator("tbody tr").count(),100);
     assert.ok(await page.evaluate(()=>document.querySelector(".table-browser")!.scrollWidth<=innerWidth));
@@ -114,6 +114,16 @@ test("Data separates preview and live tables, filters rows and refreshes after a
     assert.match(await preview.innerText(),/Preview\s+3/);
     assert.equal(await page.locator('[data-select-table="tickets"]').getAttribute("aria-pressed"),"true");
     assert.deepEqual(applied,[false,true]);
+    config.postgresConfigured = true;
+    await open();
+    assert.equal(await preview.getAttribute("aria-pressed"),"true");
+    assert.match(await live.innerText(),/Live SQLite\s+0/);
+    await page.getByText("PostgreSQL tables and rows are excluded", {exact:false}).waitFor();
+    await live.click();
+    await page.getByText("No live SQLite tables found.", {exact:true}).waitFor();
+    await preview.click();
+    await tableView.getByText("Sample 1", {exact:true}).waitFor();
+    config.postgresConfigured = false;
     unavailable=true;
     await page.click("#btn-refresh-data");
     await page.getByText("Preview unavailable.",{exact:false}).waitFor();

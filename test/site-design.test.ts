@@ -166,8 +166,12 @@ test(
       const preview = page.waitForResponse(
         (r) => r.request().isNavigationRequest() && r.url().startsWith(platform.liveUrl),
       );
+      const landing = page.waitForResponse(
+        r => r.request().isNavigationRequest() && r.url().startsWith(platform.liveUrl) && r.status() === 200,
+      );
       await page.goto(platform.studioUrl + "/_studio/");
       assert.match((await preview).headers()["x-robots-tag"], /noindex/);
+      assert.match((await landing).headers()["x-robots-tag"], /noindex/);
       const heading = page.frameLocator("#preview-iframe").getByRole("heading", { name: "Repair workshop" });
       await heading.waitFor();
       await page.click("#preview-details");

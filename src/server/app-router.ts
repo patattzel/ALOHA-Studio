@@ -549,6 +549,7 @@ export class AppRouterServer {
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
+      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
       if((queryToken || incoming) && !previewClaims){res.status(403).set("Cache-Control","no-store").send("Reload the draft in Studio.");return}
       let grant=previewClaims && incoming?incoming:"";
       if (queryToken && previewClaims) {
@@ -574,7 +575,6 @@ export class AppRouterServer {
           res.sendStatus(204); return;
         }
       }
-      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
       if ((req.method === "GET" || req.method === "HEAD") && req.path.startsWith("/__aloha/share-") && req.path === sharePath(config)) {
         if (config.accessMode !== "public" && !previewAuthorized) { res.sendStatus(404); return; }
         res.type("png").set("Cache-Control", "private, max-age=300").send(shareImage(config));

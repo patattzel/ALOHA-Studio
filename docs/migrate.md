@@ -110,11 +110,13 @@ python3 scripts/export-tables.py sample.db events tips --with-sample-rows > samp
 
 ### Inspect preview and live tables
 
-Administrators can switch between **Preview** and **Live** under **Tables**. Each button shows the number of visible tables in that database. On an **Only me** site with preview tables, Studio selects Preview first. Select a table to see its rows and columns. Enter a filter and press **Search** to search across the table. Clear the field and search again to reset it. **Previous** and **Next** move through 100 rows at a time.
+Administrators can switch between **Preview** and **Live SQLite** under **Tables**. Each count covers visible SQLite tables only. On Cloudron, PostgreSQL tables and rows are outside this view. A site can have records in PostgreSQL even when **Live SQLite** shows zero.
 
-The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. When preview storage is unavailable, open the draft and refresh data. Users without administrator privileges see only Live.
+On an **Only me** site with preview tables, Studio selects Preview first. Select a table to see its rows and columns. Enter a filter and press **Search** to search across the table. Clear the field and search again to reset it. **Previous** and **Next** move through 100 rows at a time.
 
-Publishing the draft does not copy preview records. **Live** edits and CSV imports affect visitor data immediately. Replacing preview data from the live database can remove your test rows.
+The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. When preview storage is unavailable, open the draft and refresh data. Users without administrator privileges see only Live SQLite.
+
+Publishing the draft does not copy preview records. **Live SQLite** edits and CSV imports change the site's SQLite database immediately. Replacing preview data from the live database can remove your test rows.
 
 The version 1 JSON format supports up to 16 simple tables, 64 columns each, 5,000 rows total and a 4 MiB file. It preserves TEXT, safe INTEGER, finite REAL, null, empty strings, one primary key per table and simple references to another included primary key. The exporter clears session ID columns. It does **not** anonymise names, emails or other values. Never run the second command on customer data. Unsupported structures such as triggers, composite keys and custom indexes require a separate migration plan. This flow does not import SQL scripts, credentials, accounts, attachments or production data.
 

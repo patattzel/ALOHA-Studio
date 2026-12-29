@@ -4073,12 +4073,13 @@ function renderTablesSubtabHtml(): string {
         ${isStudioAdmin() ? `
           <div class="subtabs" role="group" aria-label="Database">
             <button type="button" class="subtab ${preview ? "is-active" : ""}" data-table-source="preview" aria-pressed="${preview}" ${state.dataLoading ? "disabled" : ""}>Preview <span class="tabular">${previewTables?.length ?? "–"}</span></button>
-            <button type="button" class="subtab ${!preview ? "is-active" : ""}" data-table-source="live" aria-pressed="${!preview}" ${state.dataLoading ? "disabled" : ""}>Live <span class="tabular">${state.tables.length}</span></button>
+            <button type="button" class="subtab ${!preview ? "is-active" : ""}" data-table-source="live" aria-pressed="${!preview}" ${state.dataLoading ? "disabled" : ""}>Live SQLite <span class="tabular">${state.tables.length}</span></button>
           </div>` : ""}
         <p class="card-desc" role="status">${state.dataLoading ? "Loading tables…" : preview
           ? "Preview rows are read-only. Publishing does not copy them to Live."
-          : writable ? "Live database. Changes affect visitor data immediately." : "Live database. You have read-only access."}</p>
+          : writable ? "Changes to live SQLite data take effect immediately." : "You have read-only access to live SQLite data."}</p>
       </div>
+      ${state.bootstrap?.config.postgresConfigured ? '<p class="card-desc">This view shows SQLite tables only. PostgreSQL tables and rows are excluded from the counts.</p>' : ""}
       ${state.dataLoading ? "" : `
       ${preview && isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
       ${preview && transferReport ? `<p class="transfer-report" role="status">${escapeHtml(transferReport)}</p>` : ""}
@@ -4091,7 +4092,7 @@ function renderTablesSubtabHtml(): string {
       <div class="table-pills">
         ${
           tables.length === 0
-            ? `<span class="card-desc">${unavailable ? "Preview unavailable. Open the draft and refresh data." : preview ? "No preview tables yet. Open the draft or import sample tables." : "No live tables yet."}</span>`
+            ? `<span class="card-desc">${unavailable ? "Preview unavailable. Open the draft and refresh data." : preview ? "No preview tables yet. Open the draft or import sample tables." : "No live SQLite tables found."}</span>`
             : tables
                 .map(
                   (t) => `
