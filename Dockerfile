@@ -10,7 +10,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       curl xz-utils gnupg ca-certificates lsb-release build-essential git procps python3 \
-      sqlite3 libsqlite3-dev postgresql-client zstd \
+      sqlite3 libsqlite3-dev postgresql-client poppler-utils zstd \
       luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks \
       libssl-dev util-linux; \
     curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg; \

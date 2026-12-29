@@ -176,7 +176,10 @@ test("Editor chat is draft-only, viewer access is read-only and only admins can 
     });
     assert.equal((await send()).status,403);
     assert.equal((await fetch(api+"preview/text",{method:"PUT",headers:{"Content-Type":"application/json"},body:"{}"})).status,403);
+    assert.equal((await fetch(api+"insights")).status,403);
     role = "editor";
+    assert.equal((await fetch(api+"research")).status,403);
+    assert.equal((await fetch(api+"chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:"Search",research:{mode:"article"}})})).status,403);
     assert.equal((await send("onboarding")).status,403);
     assert.equal((await send()).status,409);
     assert.equal(tasks.length,0);

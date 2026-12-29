@@ -25,6 +25,7 @@ export interface ValidatedOutboundUrl {
 }
 
 export interface SsrfFetchOptions {
+  binary?: boolean;
   method?: string;
   headers?: Record<string, string>;
   body?: string;
@@ -358,6 +359,7 @@ function createPinnedLookup(pinnedIp: string): net.LookupFunction {
 }
 
 function performPinnedHttpRequest(params: {
+  binary?: boolean;
   validated: ValidatedOutboundUrl;
   method: string;
   headers: Record<string, string>;
@@ -485,7 +487,7 @@ function performPinnedHttpRequest(params: {
         resolve({
           status,
           headers: responseHeaders,
-          body: Buffer.concat(chunks).toString("utf8")
+          body: Buffer.concat(chunks).toString(params.binary ? "latin1" : "utf8")
         });
       });
 
@@ -529,6 +531,7 @@ export async function ssrfSafeFetch(
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
       const response = await performPinnedHttpRequest({
         validated: currentValidated,
+        binary: options.binary,
         method,
         headers,
         body: method !== "GET" && method !== "HEAD" ? body : undefined,

@@ -1,3 +1,4 @@
+import { countPage } from "./insights.js";
 import { sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
 import crypto from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -910,6 +911,11 @@ export class AppRouterServer {
             }
 
             const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
+            if(this.options.eventsDb && status===200 && !opts.previewAuthorized && opts.site.accessMode==="public" &&
+              !sensitivePage.test(targetPath) && !/noindex|none/i.test(String(upstreamRes.headers["x-robots-tag"]||"")) &&
+              !/<meta\b[^>]*\b(?:noindex|none)\b/i.test(rawHtml)){
+              try {countPage(this.options.eventsDb,req.method,targetPath,req.headers);}catch{/* Counting must never interfere with serving a page. */}
+            }
             let page = rawHtml;
             if (status === 200 && req.method === "GET" && !req.headers["hx-request"] &&
                 (opts.previewAuthorized || opts.site.accessMode === "public") &&

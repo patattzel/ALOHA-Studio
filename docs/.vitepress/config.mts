@@ -38,7 +38,8 @@ export default defineConfig({
       {text:'Under the hood',items:[
         {text:'Architecture',link:'/architecture'},
         {text:'The ALOHA experiment',link:'/aloha-review'},
-        {text:'Design system',link:'/design-system'}
+        {text:'Research and Insights',link:'/research'},
+        {text:'Design and sharing',link:'/design-system'}
       ]}
     ],
     socialLinks:[{icon:'github',link:'https://github.com/patattzel/ALOHA-Studio'}],

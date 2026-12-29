@@ -173,7 +173,11 @@ interface PersistentTerminalSession {
   subscribers: Set<WebSocket>;
 }
 
+import {engine,parseResearch} from "./agents/research.js";
+import {configureInsights,insights} from "./insights.js";
+import {schedules,saveSchedule,cancelSchedule,runDue} from "./loops/editorial-scheduler.js";
 export class StudioServer {
+  private editorialTimer?:NodeJS.Timeout;
   lastTerminalOutput = 0;
   private readonly app = express();
   private server: http.Server | null = null;
@@ -320,6 +324,7 @@ export class StudioServer {
     // Admin-only routes (secrets, publishing, restore, CLI/terminal, settings, invites/roles, git sync, alerts, cleanup)
     if (
       /^\/onboarding\/?$/i.test(path) ||
+      /^\/(research|insights)(\/|$)/i.test(path) ||
       path.toLowerCase().startsWith("/migration/") ||
       path === "/settings" ||
       path === "/secrets" ||
@@ -824,6 +829,21 @@ export class StudioServer {
       }
     });
 
+    this.app.get("/api/research", (_req,res)=>{res.json({engine:engine(),tasks:schedules(this.options.eventsDb)});});
+    this.app.post("/api/research", (req,res)=>{
+      try {res.json(saveSchedule(this.options.eventsDb,req.body));}
+      catch(err){res.status(400).json({error:(err as Error).message});}
+    });
+    this.app.delete("/api/research/:id",(req,res)=>{
+      cancelSchedule(this.options.eventsDb,req.params.id);
+      res.json({ok:true});
+    });
+    this.app.get("/api/insights",(_req,res)=>{res.json(insights(this.options.eventsDb));});
+    this.app.put("/api/insights",(req,res)=>{
+      try {configureInsights(this.options.eventsDb,req.body?.paths);res.json(insights(this.options.eventsDb));}
+      catch(err){res.status(400).json({error:(err as Error).message});}
+    });
+
     this.app.get(["/api/chat/:requestId", "/api/migration/build/:requestId"], (req, res) => {
       const migration = req.path.toLowerCase().startsWith("/api/migration/");
       if (!migration && getReqUser(req).role === "viewer") {
@@ -856,6 +876,17 @@ export class StudioServer {
           }
         }
         const body = (upload?.body ?? req.body ?? {}) as Record<string, unknown>;
+        let research;
+        const insightsAction=body.insights==="suggest"||body.insights==="edit"?body.insights:undefined;
+        if(body.research||insightsAction){
+          if(migration || getReqUser(req).role!=="admin"){res.status(403).json({error:"Administrator required."});return;}
+          if((body.research&&insightsAction)||(Array.isArray(body.attachments)&&body.attachments.length)){
+            res.status(400).json({error:"Use one task without file attachments."});return;
+          }
+          if(body.research){
+            try{research=parseResearch(body.research);}catch(err){res.status(400).json({error:(err as Error).message});return;}
+          }
+        }
         const messageText = typeof body.message === "string" ? body.message.trim() : "";
         if (!messageText) {
           res.status(400).json({ error: "Message is required" });
@@ -920,7 +951,7 @@ export class StudioServer {
         this.broadcast({ type: "chat", message: userMessage });
 
         const pending = this.options.orchestrator.enqueueRun({
-          draftOnly,
+          draftOnly,research,insights:insightsAction,
           prompt: messageText,
           attachments,
           migrationMedia: upload?.files,
@@ -3066,6 +3097,11 @@ export class StudioServer {
       this.server!.listen(port, host, () => resolvePromise());
     });
     const addr = this.server.address() as AddressInfo;
+    this.editorialTimer=setInterval(()=>{
+      try {insights(this.options.eventsDb);}catch{}
+      void runDue(this.options.eventsDb,this.options.orchestrator,message=>this.broadcast({type:"chat",message})).catch(()=>undefined);
+    },60000);
+    this.editorialTimer.unref();
     this.boundPort = addr.port;
     return { port: this.boundPort };
   }
@@ -3123,6 +3159,7 @@ export class StudioServer {
   }
 
   async stop(): Promise<void> {
+    clearInterval(this.editorialTimer);
     this.cliManager.stop();
     for (const sess of this.persistentTerminals.values()) {
       sess.handle.close();

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.0] - 2026-12-29
+
+- Research public web pages and text PDFs in Chat. Read the source list, create a checked blog draft with a local cover and review changes to cited pages. Schedule weekly or monthly work.
+- Count views of selected public paths with optional first-party Insights. Ask for suggestions or prepare one change as a draft. Counting is off by default.
+- Give new sites a project-specific design direction. Review search and sharing metadata, edit static text in Preview and read Markdown in Chat. Preserve the visual identity of faithful imports.
+
 ## [0.16.4] - 2026-12-29
 
 - Review external HTTPS links alongside ZIP media. Preserve resource labels and destinations, and optionally use a local copy of Inter Latin when a project names the font without supplying it.

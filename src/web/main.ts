@@ -1,3 +1,5 @@
+import { showEditorial,type Task } from "./editorial.js";
+import { inferResearch } from "../shared/research.js";
 import { formatSafeRichText } from "./chat-markdown.js";
 import { showPageDetails } from "./page-details.js";
 import { openTextEditor } from "./inline-text.js";
@@ -2049,7 +2051,7 @@ function chatPanel(): string {
   return `
     <header class="conversation-head">
       <strong>Chat</strong>
-      ${isStudioAdmin() ? `<button id="toggle-terminal" type="button" class="btn btn-ghost btn-sm" aria-expanded="${terminalOpen}" aria-controls="terminal-panel">
+      ${isStudioAdmin() ? `<button id="open-research" type="button" class="btn btn-ghost btn-sm">Research</button><button id="open-insights" type="button" class="btn btn-ghost btn-sm">Insights</button><button id="toggle-terminal" type="button" class="btn btn-ghost btn-sm" aria-expanded="${terminalOpen}" aria-controls="terminal-panel">
       ${icon("terminal",14)} Terminal ${icon("chevron-down",13)}</button>` : ""}
     </header>
     <div id="chat-feed" class="chat-feed" role="log" aria-label="Project conversation"></div>
@@ -2284,6 +2286,8 @@ function renderDesignTab(main: HTMLElement): void {
       }
       chooseGuest(agent => attachWorkbenchSession("guest-"+agent,undefined,agent));
     });
+    document.getElementById("open-research")?.addEventListener("click",()=>showEditorial(draftText,beginEditorial));
+    document.getElementById("open-insights")?.addEventListener("click",()=>showEditorial(draftText,beginEditorial,"insights"));
     document.getElementById("btn-wb-migrate")?.addEventListener("click", openMigration);
     document.getElementById("btn-wb-sandbox")?.addEventListener("click", () => {
       const destination = state.wbActiveSessionId === "sandbox" || guestAgent(state.wbActiveSessionId) ? "main" : "sandbox";
@@ -2535,6 +2539,7 @@ function renderChatFeed(): void {
     const runCards = msg.runId ? cardsByRun.get(msg.runId) ?? [] : [];
 
 
+    const article=msg.commitSha && msg.content.match(/\n(\/static\/journal\/[a-z0-9-]+\.html)$/)?.[1];
     parts.push(`
       <article class="msg-assistant">
         <div class="msg-meta">
@@ -2544,7 +2549,8 @@ function renderChatFeed(): void {
             <span class="timestamp">${escapeHtml(formatTimeShort(msg.createdAt))}</span>
           </span>
         </div>
-        <div class="msg-body">${formatSafeRichText(msg.content,true)}</div>
+        <div class="msg-body">${formatSafeRichText(article?msg.content.slice(0,-article.length):msg.content,true)}</div>
+        ${article?`<button class="btn" data-open-article="${article}">Preview article</button>`:""}
         ${runCards.length ? `<details><summary>Show steps</summary>${renderActivityGroupHtml(runCards)}</details>` : ""}
         ${
           msg.commitSha
@@ -2563,6 +2569,11 @@ function renderChatFeed(): void {
 
   feed.innerHTML = parts.join("");
 
+  feed.querySelectorAll<HTMLButtonElement>("[data-open-article]").forEach(button=>button.onclick=()=>{
+    state.previewRoute=button.dataset.openArticle!;
+    if(phoneLayout.matches){state.mobilePane="preview";renderMobilePaneSwitch();}
+    syncPreviewIframeSrc(true);renderPreviewChrome();
+  });
   feed.querySelectorAll<HTMLButtonElement>("[data-inspect-sha]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sha = btn.dataset.inspectSha ?? "";
@@ -2667,11 +2678,24 @@ async function followChat() {
   }
 }
 
-async function submitChatForm(): Promise<void> {
+function beginEditorial(text:string,task:Task){
+  if(chatFiles.snapshot().length||trackingChat||state.chatPending||chatRequest()){
+    addToast("Finish the previous task and remove chat attachments first.","info");return;
+  }
+  if(task.insights&&draftText.trim()){addToast("Save or clear the current message first.","info");return;}
+  const field=document.querySelector<HTMLTextAreaElement>("#chat-input");
+  if(!field)return;
+  draftText=field.value=text;
+  void submitChatForm(task);
+}
+async function submitChatForm(task?:Task): Promise<void> {
   const b = state.bootstrap;
   const text = draftText.trim();
   if (!b || !canEdit() || !text || chatFiles.preparing || trackingChat || state.chatPending || chatRequest()) return;
-  if (needsConnection()) {
+  if(!task && isStudioAdmin() && !chatFiles.snapshot().length && inferResearch(text)){
+    showEditorial(text,beginEditorial);return;
+  }
+  if (needsConnection() && task?.research?.mode!=="audit") {
     startConnection();
     addToast("Connect an AI account first. Your message is still in Chat.", "info");
     return;
@@ -2696,7 +2720,7 @@ async function submitChatForm(): Promise<void> {
   try {
     const result = await requestJson<{userMessage?:ChatMessageRecord}>("/api/chat", {
       method:"POST", headers:{ Prefer:"respond-async" }, signal:AbortSignal.timeout(attachments.length ? 60000 : 15000),
-      body:JSON.stringify({ message:text, attachments, selectedElement, requestId:id, contextIds })
+      body:JSON.stringify({ message:text, attachments, selectedElement, requestId:id, contextIds,...task })
     });
     if (result.userMessage) {
       b.messages = upsertById(b.messages, result.userMessage);

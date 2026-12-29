@@ -8,7 +8,7 @@ source /etc/os-release
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends curl xz-utils gnupg ca-certificates build-essential git procps python3 \
-  sqlite3 libsqlite3-dev postgresql-client zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev \
+  sqlite3 libsqlite3-dev postgresql-client poppler-utils zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev \
   luarocks libssl-dev util-linux passwd
 case "$(dpkg --print-architecture)" in
   amd64) nodearch=x64; repo=ubuntu; sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;

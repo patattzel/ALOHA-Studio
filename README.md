@@ -44,6 +44,10 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 4. Choose **Test draft** beside **Publish** (on a phone, **Tests → Test draft**) to check the app. Use **Fix with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
 5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
 
+## Research and Insights
+
+Use **Research** in Chat to compare sources, draft a blog post or check journal citations. Choose a one-off task or a weekly or monthly schedule. **Insights** optionally counts requests for selected public paths. Ask for suggestions or request a checked draft. [Read about sources, data sharing and privacy](docs/research.md).
+
 ## Design and editing
 
 Start from the visitor’s task and your own material. Studio gives the agent project-specific guidance for the first design. Use **Edit text** in Preview for quick draft corrections without a model call. Open **SEO** to [review automatically filled metadata and sharing images](docs/design-system.md#check-search-and-sharing).
