@@ -2679,12 +2679,13 @@ async function followChat() {
 }
 
 function beginEditorial(text:string,task:Task){
-  if(chatFiles.snapshot().length||trackingChat||state.chatPending||chatRequest()){
-    addToast("Finish the previous task and remove chat attachments first.","info");return;
+  if(chatFiles.preparing||chatFiles.snapshot().length||trackingChat||state.chatPending||chatRequest()){
+    return "Finish the previous task and remove chat attachments first.";
   }
-  if(task.insights&&draftText.trim()){addToast("Save or clear the current message first.","info");return;}
+  if(task.insights&&draftText.trim())return "Save or clear the current message first.";
   const field=document.querySelector<HTMLTextAreaElement>("#chat-input");
-  if(!field)return;
+  if(!field)return "Return to Chat before starting.";
+  if(task.research && task.research.mode!=="audit" && !task.research.query && !task.research.urls.length)return "Add a public topic or source link.";
   draftText=field.value=text;
   void submitChatForm(task);
 }

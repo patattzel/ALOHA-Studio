@@ -5,7 +5,7 @@ type Counts = {
   paths: string[];
   rows: { path: string; total: number | null; week: number | null; previous: number | null }[];
 };
-type Start = (text: string, task: Task) => void;
+type Start = (text: string, task: Task) => string | undefined;
 export function showEditorial(initial: string, start: Start, tab: "research" | "insights" = "research") {
   const d = document.createElement("dialog");
   d.className = "guest-dialog page-details editorial";
@@ -16,6 +16,11 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
   const error = d.querySelector<HTMLElement>('[role="alert"]')!;
   const [research, insights, close] = d.querySelectorAll("button");
   const fail = (e: unknown) => (error.textContent = e instanceof Error ? e.message : "Request failed.");
+  const submit=(text:string,task:Task)=>{
+    const problem=start(text,task);
+    if(problem){error.textContent=problem;return;}
+    d.close();
+  };
   const render = (which: typeof tab) => {
     tab = which;
     error.textContent = "";
@@ -133,8 +138,7 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
       if (!brief || (!audit && !research.query && !research.urls.length))
         return fail(Error("Add a brief and public search terms or links."));
       if (!input("period").value) {
-        d.close();
-        start(brief, { research });
+        submit(brief, { research });
         return;
       }
       const button = section.querySelector<HTMLButtonElement>("button[type=submit]")!;
@@ -206,12 +210,10 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
     section.querySelector("table")!.hidden = !stats.rows.length;
     section.querySelector<HTMLElement>("#analysis")!.hidden = !stats.rows.some((r) => r.total !== null);
     section.querySelector<HTMLButtonElement>("#suggest")!.onclick = () => {
-      d.close();
-      start("Suggest improvements from the available page counts.", { insights: "suggest" });
+      submit("Suggest improvements from the available page counts.", { insights: "suggest" });
     };
     section.querySelector<HTMLButtonElement>("#improve")!.onclick = () => {
-      d.close();
-      start("Prepare one improvement for review based on the page counts.", { insights: "edit" });
+      submit("Prepare one improvement for review based on the page counts.", { insights: "edit" });
     };
     section.querySelector("form")!.onsubmit = async (e) => {
       e.preventDefault();

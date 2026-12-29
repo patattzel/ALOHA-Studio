@@ -29,7 +29,7 @@ The journal uses the project's stylesheets and has its own paths.
 | `/static/journal/<slug>.png` | Locally generated title artwork, 1200 × 630 |
 | `/static/journal/sitemap.xml` | Sitemap for this journal |
 
-The site name is the default byline. Check it and the draft date before publishing. Ask Chat to add the journal index to your navigation and include its sitemap in your site's sitemap index if needed. The journal is separate from any existing CMS. Leave its generated archive data intact. Like every site change, it becomes visible with the next publication of the draft. Check pending work before another automatically published edit.
+The site name is the default byline. When the name is still the starter placeholder, Studio uses the host name. Check it and the draft date before publishing. Ask Chat to add the journal index to your navigation and include its sitemap in your site's sitemap index if needed. The journal is separate from any existing CMS. Leave its generated archive data intact. Like every site change, it becomes visible with the next publication of the draft. Check pending work before another automatically published edit.
 
 ## Repeat a task
 

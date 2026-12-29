@@ -139,10 +139,11 @@ export function saveArticle(root: string, cfg: SiteConfig, r: Research, story: S
   const entries = journal(root),
     dir = directory(root),
     origin = new URL(cfg.liveOriginUrl).origin;
+  const brand = /^(my aloha (app|site)|aloha studio)$/i.test(cfg.siteName.trim()) ? new URL(origin).hostname : cfg.siteName;
   const title = escape(story.title),
-    name = escape(cfg.siteName),
+    name = escape(brand),
     lang = r.language;
-  const author = r.author || cfg.siteName,
+  const author = r.author || brand,
     date = new Date().toISOString().slice(0, 10);
   const slug =
     story.title
@@ -274,7 +275,7 @@ export function saveArticle(root: string, cfg: SiteConfig, r: Research, story: S
     sources: ids.map((n) => ({ url: sources[n - 1].url, hash: sources[n - 1].hash })),
   });
   const index =
-    head("Blog", cfg.siteName + " Blog") +
+    head("Blog", brand + " Blog") +
     '<script type="application/json" id="archive">' +
     safeJson(entries) +
     "</script>" +

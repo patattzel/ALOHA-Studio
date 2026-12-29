@@ -522,6 +522,7 @@ export class AgentOrchestrator {
         return {runId:run.id,ok:true,summary:result.summary,costUsd:recordedCostUsd,checkpoint};
       }
       if(input.insights==="edit"){
+        if(!initiallyClean)throw new WorkspaceChanged();
         input={...input,prompt:insightBrief(this.deps.eventsDb,true)+"\n"+input.prompt,draftOnly:true};
       }
       const generate = async (feedback: string, first:boolean) => {
@@ -759,7 +760,7 @@ export class AgentOrchestrator {
         if (frozenTests !== undefined && frozenTests !== await this.deps.timeMachine.testDefinitions()) {
           throw Error("Repair changed the tests. Release blocked.");
         }
-        if (input.trigger !== "user-prompt") {
+        if (input.trigger !== "user-prompt" || input.insights==="edit") {
           if (!(await this.deps.timeMachine.hasWorkspaceChanges())) {
             if (input.trigger === "self-heal") throw new Error("Repair produced no code change.");
             this.deps.eventsDb.finishAgentRun(run.id, "completed", recordedCostUsd);

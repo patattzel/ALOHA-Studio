@@ -87,8 +87,9 @@ test("Journal rejects invented references and preserves original sources, cover,
   assert.throws(() => parseStory(JSON.stringify({ ...raw, title: "<script>" }), [sample]));
   const cfg = { siteName: "Workshop", liveOriginUrl: "https://site.example" } as SiteConfig;
   const story = parseStory(JSON.stringify(raw), [sample]);
-  const route = saveArticle(root, cfg, r, story, [sample]);
+  const route = saveArticle(root, {...cfg,siteName:"My ALOHA Site"}, r, story, [sample]);
   const doc = readFileSync(join(root, route), "utf8");
+  assert.doesNotMatch(doc,/My ALOHA Site/);
   assert.ok(
     doc.includes("BlogPosting") && doc.includes("A &amp; B") && doc.includes("https://news.example/foo"),
   );
