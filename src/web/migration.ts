@@ -129,7 +129,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         const hasPublic = assets.some((item) => inPublic.test(item.source));
         assets.forEach((item, i) => {
           if (
-            item.bundled ||
+            item.bundled || item.stylesheet ||
             inPublic.test(item.source) ||
             (!hasPublic && /(^|\/)(images?|media|fonts?|assets|videos?)\//i.test(item.source))
           )
@@ -170,7 +170,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         <p>Only select files you can publish. File metadata may include private information. Studio copies checked files into the draft on build.</p>
         <button type="button" id="mi-all" class="btn btn-sm">Select all</button>
         <button type="button" id="mi-none" class="btn btn-sm">Clear selection</button>
-        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} ${item.bundled ? "(bundled by Studio, SIL OFL)" : ""} <small>${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
+        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} ${item.bundled ? "(bundled by Studio, SIL OFL)" : item.stylesheet ? "(generated locally)" : ""} <small>${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
       </details>`
           : archive
             ? "<small>No supported local media found in this ZIP.</small>"

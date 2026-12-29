@@ -1,3 +1,4 @@
+import { migrationStyles } from "./migration-styles.js";
 import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
@@ -152,8 +153,8 @@ function anchorLink(href: string, node: DefaultTreeAdapterMap["element"]): Exter
 
 // Collect declarative presentation hints, never expressions, class lists from
 // arbitrary components, URLs or arbitrary CSS values. Keep their source order.
-const layoutTags = /^(?:header|nav|main|section|footer|article|aside|h[1-6]|p|a|span|img|button|body|div|ul|li|ol|form|input|select|label|figure|details|summary|blockquote|picture|video|hr|svg)$/;
-const utility = /^(?:(?:sm|md|lg|xl|2xl|hover|focus|dark):){0,2}(?:container|hidden|block|inline(?:-flex|-block)?|flex|grid|relative|absolute|sticky|fixed|italic|uppercase|lowercase|underline|sr-only|(?:min-|max-)?[wh]-(?:\d+(?:\.\d+)?(?:\/\d+)?|auto|screen|full|fit|prose|[2-9]?xl|xs|sm|md|lg)|grid-cols-\[\d+(?:\.\d+)?fr_\d+(?:\.\d+)?fr\]|(?:flex|grid|col|space|bg|from|via|to|text|font|items|justify|self|gap|[pm][trblxy]?|rounded|shadow|opacity|object|leading|tracking|border|divide|ring|inset|top|bottom|left|right|z|overflow|aspect|backdrop|transition|duration|scale)(?:-[a-z0-9./-]+)?)$/;
+const layoutTags = /^(?:header|nav|main|section|footer|article|aside|h[1-6]|p|a|span|img|button|body|div|ul|li|ol|table|thead|tbody|tr|th|td|form|input|select|textarea|label|figure|details|summary|blockquote|picture|video|hr|svg)$/;
+const utility = /^(?:(?:sm|md|lg|xl|2xl|hover|focus|dark):){0,2}(?:container|hidden|block|inline(?:-flex|-block)?|flex|grid|relative|absolute|sticky|fixed|italic|uppercase|lowercase|underline|border-collapse|list-disc|list-inside|list-outside|sr-only|(?:min-|max-)?[wh]-(?:\d+(?:\.\d+)?(?:\/\d+)?|auto|screen|full|fit|prose|[2-9]?xl|xs|sm|md|lg)|grid-cols-\[minmax\(0,\dfr\)_minmax\(0,\dfr\)\]|grid-cols-\[\d+(?:\.\d+)?fr_\d+(?:\.\d+)?fr\]|(?:flex|grid|col|space|bg|from|via|to|text|font|items|justify|self|gap|[pm][trblxy]?|rounded|shadow|opacity|object|leading|tracking|border|divide|ring|inset|top|bottom|left|right|z|overflow|aspect|backdrop|transition|duration|scale)(?:-[a-z0-9./-]+)?)$/;
 function visualClasses(raw: string): string {
   return raw.slice(0, 1024).split(/\s+/)
     .filter((token) => token.length <= 56 && utility.test(token) && !/secret|password|token|credential|api-key/i.test(token))
@@ -188,6 +189,7 @@ function extract(source: Source) {
     colors = new Set<string>();
   const lines: string[] = [];
   const layout = new Set<string>();
+  const order: number[] = [];
   const refs = new Set<string>();
   const mediaRef = (raw: string) => {
     const path = raw.split(/[?#]/, 1)[0].trim();
@@ -286,6 +288,7 @@ function extract(source: Source) {
     while (stack.length) {
       const [node, parent, depth] = stack.pop()!;
       if ("value" in node) {
+        if (parent === "textarea") continue;
         if (parent === "style") {
           style(node.value);
           continue;
@@ -305,7 +308,7 @@ function extract(source: Source) {
       if ("attrs" in node) {
         const attr = (key: string) => node.attrs.find((a) => a.name === key)?.value ?? "";
         if (
-          /^(script|object|noscript|template|textarea|canvas|code|pre)$/.test(tag) ||
+          /^(script|object|noscript|template|canvas|code|pre)$/.test(tag) ||
           node.attrs.some((a) => a.name === "hidden") ||
           attr("aria-hidden") === "true"
         )
@@ -347,7 +350,11 @@ function extract(source: Source) {
         }
         if (layout.size < 96 && layoutTags.test(tag) && attr("type") !== "hidden") {
           const classes = visualClasses(attr("class"));
-          if (classes) layout.add(depth + ":" + tag + " " + classes);
+          if (classes) {
+            const key = depth + ":" + tag + " " + classes;
+            layout.add(key);
+            if (order.length < 180) order.push([...layout].indexOf(key) + 1);
+          }
         }
         if (tag === "form") {
           forms++;
@@ -397,6 +404,7 @@ function extract(source: Source) {
     sheets,
     forms,
     layout: [...layout],
+    order,
     body: [
       ...lines,
       colors.size ? "Palette " + [...colors].join(" ") : "",
@@ -445,6 +453,9 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       hint += part;
     }
     remaining -= hint.length;
+    const sequence = "\nLayout order " + page.order.join(",");
+    if (page.order.length > page.layout.length && hint.split(" | ").length === page.layout.length && hint.length + sequence.length <= budget)
+      hint += sequence;
     hints.set(page, hint);
   });
   if (clipped || styled.some(p => p.layout.length >= 96))
@@ -584,6 +595,14 @@ export async function inspectArchive(
     ) {
       const inter = bundledInter();
       if (inspected + inter.size <= mediaLimit) media.push(inter);
+    }
+    const theme = pages.find(p => themeFile.test(p.name));
+    if (theme && media.length < 96) {
+      const css = await migrationStyles(pages.flatMap(p => p.layout), theme.body);
+      if (css && media.reduce((n, m) => n + m.size, css.size) <= mediaLimit) {
+        media.push(css);
+        result.notes.push("Studio compiled a local Tailwind stylesheet from recognised utilities. Check custom rules and breakpoints.");
+      }
     }
     if (media.length) result.media = media.map(({ data, ...asset }) => asset);
     collect?.(media);

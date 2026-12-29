@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.5] - 2026-12-29
+
+- Let the agent name a new Studio project from the imported brand after draft checks pass. Keep custom project names and offer an opt-out.
+- Generate a local stylesheet for supported Tailwind ZIP projects without running uploaded configuration or scripts.
+- Preserve repeated responsive layout classes and table and form styles in the migration brief.
+
 ## [0.17.4] - 2026-12-29
 
 - Check visible text and elements even when responsive navigation hides an earlier copy.

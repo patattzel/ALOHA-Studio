@@ -73,6 +73,33 @@ async function upload(zip: Buffer, selected: string[]) {
   return readMigrationBuild(Buffer.from(await request.arrayBuffer()), request.headers.get("content-type")!);
 }
 
+test("Faithful ZIPs generate stable local CSS and retain repeated styles without executing theme code", async () => {
+  const chunk = '<section class="container mx-auto bg-mint md:grid-cols-[1.1fr_0.9fr] px-6 py-4 text-3xl md:text-5xl">' +
+    '<table class="w-full border-collapse"><tr><td class="p-4">A</td><td class="p-4">B</td></tr></table>' +
+    '<textarea class="w-full px-4">private-value</textarea><div class="bg-[url(unsafe)]"></div></section>';
+  const zip = fixture(logo, chunk);
+  const report = await inspectArchive(zip);
+  const sheet = report.media!.find(f => f.stylesheet)!;
+  assert.match(sheet.url, /^\/static\/migrated\/utilities-[a-f0-9]{24}\.css$/);
+  assert.match(report.reference, /Layout order /);
+  assert.match(report.reference, /td p-4/);
+  assert.doesNotMatch(report.reference, /private-value|unsafe/);
+  const read = await upload(zip, [sheet.url]);
+  const css = read.files[0].data.toString();
+  assert.match(css, /grid-template-columns:\s*1\.1fr 0\.9fr/);
+  assert.match(css, /@media \(min-width: 768px\)/);
+  assert.match(css, /\.bg-mint/);
+  assert.doesNotMatch(css, /@import|url\(|unsafe|never execute|private-value/i);
+  assert.ok(migrationPrompt(report.reference, [], [sheet], true).includes(sheet.url + ". Link it"));
+  assert.equal(readMedia("public/injected.css", Buffer.from(css)), undefined);
+  const root = mkdtempSync(join(tmpdir(), "migration-css-"));
+  try {
+    installMedia(root, read.files);
+    assert.equal(readFileSync(join(root, sheet.url), "utf8"), css);
+    assert.throws(() => installMedia(root, [{ ...read.files[0], data: Buffer.from("changed") }]));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("Migration naming accepts one literal brand, never executable templates or conflicting values", () => {
   assert.ok(defaultProjectName("My ALOHA Site"));
   assert.equal(defaultProjectName("My ALOHA Site Redesign"), false);

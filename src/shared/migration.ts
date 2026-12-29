@@ -15,6 +15,7 @@ export function validContactRecipient(address: string) {
 
 export interface MigrationAsset {
   bundled?: boolean;
+  stylesheet?: boolean;
   source: string;
   url: string;
   size: number;
@@ -66,6 +67,7 @@ export function migrationPrompt(
   nameProject = false,
 ): string {
   if (recipient && !validContactRecipient(recipient)) throw Error("Enter a single notification address.");
+  const css = media.find((item) => item.stylesheet);
   const inter = media.find((item) => item.bundled);
   return [
     "Migrate the approved parts of this site into this ALOHA draft. Implement working Lapis routes, responsive views and local styles. Follow the owner's decisions, preserve unrelated work and add UI checks for the main journey.",
@@ -73,15 +75,19 @@ export function migrationPrompt(
     "Use synthetic fixtures. Never run source code, install source dependencies, connect to external systems, access credentials, publish or change production data. Flag missing assets and integrations for review.",
     ...(faithful
       ? [
+          ...(css ? [
+            'Studio already compiled Tailwind 3 base, responsive utilities and theme colors into ' + css.url + '. Link it in the shared head BEFORE app.css. Use the exact supplied class strings verbatim on corresponding tags. Never install Tailwind or rewrite those utilities. Add only missing utilities, image URLs, local fonts and scoped overrides. A page component style (including a container max-width) applies just to that component, never to the header, footer or other routes.',
+            'Layout order lists 1-based row numbers for repeated elements. Reproduce each in order and preserve nesting. Keep exact source wording. Give mobile tables a readable narrow layout with all columns and prices visible, long words unbroken, no page overflow. Avoid extra margins and duplicate cell padding. Keep small footer links tappable (at least 24px). Size consent placeholders to their content, never clip the load control.',
+          ] : []),
           "Keep page-specific titles, descriptions, Open Graph type and Twitter cards. Use approved local media for og:image and twitter:image, with the default social image only as a fallback. Use the target site origin for canonical and sharing URLs. Recreate supported JSON-LD from verified public facts only. Preserve private indexing restrictions. Never import trackers, remote scripts or tracking pixels. Keep existing journal pages and assets intact.",
-          "Treat Layout rows as source measurements in document order. The number before a tag is nesting depth. Repeated styles may be listed once. Map shared components to the right routes. Translate responsive utilities to scoped local CSS, including original container widths, vertical rhythm, line heights, weights, backgrounds, overlays, shadows and mobile visibility. Use the original theme values. For Tailwind use 4px spacing units, sm 640, md 768, lg 1024, xl 1280 and 2xl 1536 unless the source overrides them. Preserve image ratios, do not shrink mobile brand marks unless the source does.",
+          "Treat Layout rows as source measurements in document order. The number before a tag is nesting depth. Repeated styles may be listed once. Map shared components to the right routes. Reuse provided utilities and translate missing styles to scoped local CSS, including original container widths, vertical rhythm, line heights, weights, backgrounds, overlays, shadows and mobile visibility. Use the original theme values. For Tailwind use 4px spacing units, sm 640, md 768, lg 1024, xl 1280 and 2xl 1536 unless the source overrides them. Preserve image ratios, do not shrink mobile brand marks unless the source does.",
           "Before finishing compare the header, first screen, inner page banners, content, forms and footer with the supplied layout at desktop and phone widths. Remove added card wrappers, boxed sections, coloured top or side bars, pseudo-element stripes, pills, button fills and dividers unless the corresponding source element shows them. Preserve actual source cards and borders. Check that global starter CSS does not override the source. Fix discrepancies in this draft and state which details could not be checked.",
-          "Faithful migration. Recreate the original as closely as the evidence permits. No redesign. Preserve language, complete copy, URLs, heading hierarchy, section order, navigation, responsive layout, palette, type scale, backgrounds, crops, logo, favicon and alt text. Translate utility classes to local CSS. Compare desktop and phone layouts. State any omissions or assumptions, including unavailable fonts and integrations. Leave unconfigured forms visibly inactive rather than pretending to submit them.",
+          "Faithful migration. Recreate the original as closely as the evidence permits. No redesign. Preserve language, complete copy, URLs, heading hierarchy, section order, navigation, responsive layout, palette, type scale, backgrounds, crops, logo, favicon and alt text. Use the supplied local stylesheet when available. Compare desktop and phone layouts. State any omissions or assumptions, including unavailable fonts and integrations. Leave unconfigured forms visibly inactive rather than pretending to submit them.",
         ]
       : []),
     "Keep original form labels, required fields and the initial empty placeholder on each select (e.g. Bitte wählen). Update existing UI checks to select a nonempty option before submitting. The supported step is " +
       JSON.stringify({ select: "#topic", value: "actual option value" }) +
-      ". Use the real selector and option value. Preserve existing test coverage.",
+      ". Use the real selector and option value. Preserve existing test coverage. On repair never edit ui-checks.json or tests/. Fix the implementation only.",
     recipient
       ? 'Contact form: validate and save locally in SQLite first. Then call require("aloha.mail").notify_contact("' +
         recipient +
