@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.1] - 2026-12-29
+
+- Accept an unambiguous JSON code block from the research writer and explain invalid responses without suggesting an account problem.
+- Improve PDF source labels using the first page. Keep editorial notes separate from the public article in the writer instructions.
+- Carry local social image references and page metadata into faithful migration briefs. Review the resulting titles, canonical URLs and sharing cards in Preview.
+
 ## [0.17.0] - 2026-12-29
 
 - Research public web pages and text PDFs in Chat. Read the source list, create a checked blog draft with a local cover and review changes to cited pages. Schedule weekly or monthly work.

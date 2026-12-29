@@ -66,6 +66,7 @@ export function migrationPrompt(
     "Use synthetic fixtures. Never run source code, install source dependencies, connect to external systems, access credentials, publish or change production data. Flag missing assets and integrations for review.",
     ...(faithful
       ? [
+          "Keep page-specific titles, descriptions, Open Graph type and Twitter cards. Use approved local media for og:image and twitter:image, with the default social image only as a fallback. Use the target site origin for canonical and sharing URLs. Recreate supported JSON-LD from verified public facts only. Preserve private indexing restrictions. Never import trackers, remote scripts or tracking pixels. Keep existing journal pages and assets intact.",
           "Faithful migration. Recreate the original as closely as the evidence permits. No redesign. Preserve language, complete copy, URLs, heading hierarchy, section order, navigation, responsive layout, palette, type scale, backgrounds, crops, logo, favicon and alt text. Translate utility classes to local CSS. Compare desktop and phone layouts. State any omissions or assumptions, including unavailable fonts and integrations. Leave unconfigured forms visibly inactive rather than pretending to submit them.",
         ]
       : []),

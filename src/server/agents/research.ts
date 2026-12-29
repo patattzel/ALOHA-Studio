@@ -13,7 +13,7 @@ export type Source = {
   date?: string;
 };
 const headers = {
-  "user-agent": "ALOHA-Studio/0.17.0 (https://github.com/patattzel/ALOHA-Studio)",
+  "user-agent": "ALOHA-Studio/0.17.1 (https://github.com/patattzel/ALOHA-Studio)",
   "accept-encoding": "identity",
 };
 const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim();

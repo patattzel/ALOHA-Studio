@@ -122,6 +122,13 @@ function extract(source: Source) {
     if (refs.size < 24 && mediaExtension.test(path) && /^(?!\/\/)[\w./% -]{1,180}$/.test(path))
       refs.add(path);
   };
+  // Share only local image paths. Do not copy raw head markup or metadata scripts.
+  function shareImage(raw: string, label = "Social image") {
+    if (/^\/(?!\/)[\w./ -]{1,170}\.(?:png|jpe?g|webp|avif)$/i.test(raw) && !raw.includes("..")) {
+      mediaRef(raw);
+      if (refs.has(raw)) lines.push(label + ": " + raw);
+    }
+  }
   const styles: string[] = [];
   let forms = 0,
     title = "",
@@ -175,6 +182,10 @@ function extract(source: Source) {
         // expose arbitrary variables and server-side settings to the builder.
         const description = header[1].match(/\bconst\s+description\s*=\s*(["'])([^\n]{1,320}?)\1/)?.[2];
         if (description) lines.push("Description: " + clean(description));
+        if (/(?:^|\/)seo\.astro$/i.test(name)) {
+          const fallback = header[1].match(/\bimage\s*=\s*(['"])(\/[^'"\n]{1,180})\1\s*[,}]/);
+          if (fallback) shareImage(fallback[2], "Default social image");
+        }
         const nav = header[1].match(/\bconst\s+navItems\s*=\s*\[([^\]]{1,5000})\]/)?.[1] || "";
         for (const item of nav.matchAll(
           /label:\s*["']([^"'\n]{1,100})["'],\s*href:\s*["'](\/(?!\/)[\w/-]{0,120})["']/g,
@@ -226,6 +237,20 @@ function extract(source: Source) {
             if (value && !/[{}]/.test(value))
               lines.push(tag + " " + key + ": " + clean(value).slice(0, 250));
           }
+        }
+        if (tag === "meta") {
+          const field = (attr("property") || attr("name")).toLowerCase();
+          const value = attr("content").trim();
+          if (value && !/[{}]/.test(value)) {
+            if (field === "og:image" || field === "twitter:image") shareImage(value);
+            if (/^(?:description|og:title|og:description|twitter:card)$/.test(field))
+              lines.push(field + ": " + clean(value).slice(0, 320));
+            if (field === "og:type" && /^(article|website)$/.test(value)) lines.push("og:type: " + value);
+          }
+        }
+        if (/\.astro$/i.test(name) && (tag === "layout" || tag === "seo")) {
+          shareImage(attr("image"));
+          if (/^(article|website)$/.test(attr("type"))) lines.push("og:type: " + attr("type"));
         }
         if (tag === "link" && /\bicon\b/i.test(attr("rel"))) mediaRef(attr("href"));
         if (/^(img|picture|source|video|audio)$/.test(tag)) {

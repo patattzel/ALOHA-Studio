@@ -31,8 +31,9 @@ const png = Buffer.from(
   "base64",
 );
 
-function fixture(image = logo, extra = "") {
+function fixture(image = logo, extra = "", seo = "") {
   const entries: Record<string, string | Buffer> = {
+    ...(seo ? { "example/src/components/Seo.astro": seo } : {}),
     "example/src/pages/index.astro":
       '---\nconst title = "Flowers";\nconst navItems = [{ label: "Team", href: "/about" }];\nconst faqs = [{question: "When?", answer: "Spring"}];\n---\n<Banner title="Flower shop" /><main class="bg-floral"><h1>Welcome</h1><img src="/logo.svg"></main>',
     "example/src/pages/about.astro": `<h1>About</h1><a href="https://help.example.org/tips"><h3>Help</h3>More</a><a href="https://ignored.example.org/">Skip</a><form><select required><option disabled selected value="">Choose</option></select></form>${extra}`,
@@ -307,6 +308,26 @@ test(
     }
   },
 );
+
+test("Faithful imports identify local share images and article metadata without source scripts", async () => {
+  const archive = fixture(logo,
+    '<Layout type="article"><meta name="description" content="Seasonal guide">' +
+    '<meta property="og:image" content="/cover.jpg"><meta name="twitter:card" content="summary_large_image">' +
+    '<meta name="twitter:image" content="/other.png?hidden=value"><meta property="og:image" content="//outside.org/x.jpg"></Layout>',
+    '---\nconst { image = "/petals.png", type = "website" } = Astro.props;\n---\n<script>privateScript()</script>',
+  );
+  const { reference } = await inspectArchive(archive);
+  assert.match(reference, /Default social image: \/petals.png/);
+  assert.match(reference, /Social image: \/cover.jpg/);
+  assert.match(reference, /og:type: article/);
+  assert.match(reference, /description: Seasonal guide/);
+  assert.match(reference, /twitter:card: summary_large_image/);
+  assert.doesNotMatch(reference, /privateScript|outside\.org|other\.png|hidden=value/);
+  const brief = migrationPrompt(reference, [], [], true);
+  assert.match(brief, /approved local media for og:image/);
+  assert.match(brief, /Keep existing journal pages/);
+  assert.doesNotMatch(migrationPrompt(reference, [], [], false), /approved local media for og:image/);
+});
 
 test("Review anchor labels separately, keep select defaults and install the optional Inter license", async () => {
   const zip = fixture(
