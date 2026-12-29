@@ -30,7 +30,9 @@ Studio checks up to 256 candidate files and accepts up to 96 media files, with l
 
 ### Review links and fonts
 
-Expand **External links** to see up to 64 label and destination pairs. Uncheck any destinations you do not want in the brief, including private paths. Studio suggests simple HTTPS anchors with a text label. Links with credentials, ports, query strings or fragments are omitted. ZIP inspection makes no network requests. Check the final links in the draft. Removing a suggestion does not remove links from an existing project.
+**External video.** Review watch links and players separately. Studio recognises SRF videos, YouTube privacy-enhanced embeds and Vimeo player URLs with plain video IDs. Each player appears as **Click-to-load player**. Keep it selected to request a local placeholder, a privacy notice and a load button. Uncheck it to omit the player URL from the list sent to the agent. Review the draft before publishing. Confirm that the player makes no requests before the visitor clicks. Other providers and computed addresses need manual review.
+
+Expand **External links** to see up to 64 label and destination pairs. Uncheck any destinations you do not want in the brief, including private paths. Studio suggests simple HTTPS anchors with a text label. Studio also recognises simple literal HTTPS constants referenced directly by Astro links and video frames. Links with credentials, ports, query strings or fragments are omitted, with one narrow exception for SRF watch and embed URLs containing a single video URN. ZIP inspection makes no network requests. Check the final links in the draft. Removing a suggestion does not remove links from an existing project.
 
 If a ZIP names Inter and has no matching local font file, **Media** can offer Studio's copy of Inter Latin. Keep it selected to use variable weights 100–900 without a remote font service. The draft includes the SIL license in `/static/migrated/Inter-OFL.txt`. Include your own licensed files for other scripts or typefaces.
 

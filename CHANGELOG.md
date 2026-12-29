@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.3] - 2026-12-29
+
+- Recognise direct references to literal Astro links and supported video players during import.
+- Review watch links and click-to-load players separately. Preserve SRF video identifiers without importing arbitrary query strings.
+- Wait for the interactive shell to exit before removing its test directory.
+
 ## [0.17.2] - 2026-12-29
 
 - Match the original site by default on ZIP import. Pass responsive styles, spacing, borders and shadows to the agent and check for added boxes and accent bars on the first draft.

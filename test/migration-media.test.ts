@@ -132,7 +132,7 @@ test(
   "Mobile faithful ZIP import checkpoints only approved images with the generated view",
   { timeout: 60000 },
   async () => {
-    const zip = fixture();
+    const zip = fixture(logo, '<iframe title="Interview" src="https://player.vimeo.com/video/1234567"></iframe>');
     const report = await inspectArchive(zip);
     const [first, second, third] = report.media!;
     const root = mkdtempSync(join(tmpdir(), "studio-media-"));
@@ -255,12 +255,16 @@ test(
       );
       await page.click("#mi-destinations");
       await page.uncheck('[data-outbound="1"]');
+      const player = page.getByLabel("Click-to-load player", { exact: false });
+      assert.ok(await player.isChecked());
+      await player.uncheck();
       await page.fill("#mi-recipient", "team@example.invalid");
       assert.ok(await page.isChecked("#mi-match"));
       assert.equal(await page.innerText("#mi-next"), "Review brief");
       await page.click("#mi-next");
       const brief = await page.inputValue("#mi-brief");
       assert.match(brief, /Faithful migration/);
+      assert.doesNotMatch(brief, /player\.vimeo\.com|1234567|approved player/);
       assert.match(brief, /notify_contact\("team@example.invalid"\)/);
       assert.ok(brief.includes("https://help.example.org/tips") && !brief.includes("ignored.example.org"));
       assert.ok(brief.includes(second.url) && !brief.includes(first.url) && !brief.includes(third.url));
@@ -309,6 +313,45 @@ test(
     }
   },
 );
+
+test("Import only referenced static Astro URLs and offer separate consent-gated video players", async () => {
+  const id = "12345678-9012-4abc-8def-123456789012";
+  const watch = "https://www.srf.ch/play/tv/doc/video/story?urn=urn:srf:video:" + id;
+  const embed = "https://www.srf.ch/play/embed?urn=urn:srf:video:" + id;
+  const component = [
+    "---",
+    'const url = "' + watch + '";',
+    "const frame = '" + embed + "';",
+    'const more = "https://team.example.org/about";',
+    'const hidden = "https://private.example.org/internal";',
+    'const dynamic = "https://computed.example.org/" + key;',
+    'const signed = "' + embed + '&key=12345";',
+    "---",
+    '<iframe title="Film" src={frame}></iframe><a href={url}>Watch</a>',
+    '<a href={more}>About</a><a href={dynamic}>Other</a>',
+    '<a hidden href={hidden}>Hidden</a><iframe src={signed}></iframe>',
+    '<iframe src="https://unknown.example.org/watch">Ignored</iframe>',
+    '<iframe src="https://player.vimeo.com/video/123" srcdoc="other"></iframe>',
+    '<a href="' + watch + '&ref=private">Bad</a>',
+    '<iframe src="' + embed.replace("www.srf.ch", "www.srf.ch.example.org") + '"></iframe>',
+    '<iframe src="https://www.youtube-nocookie.com/embed/aZ_3-678901"></iframe>',
+  ].join("\n");
+  const r = await inspectArchive(fixture(logo, "", component));
+  const pairs = r.externalLinks!;
+  assert.deepEqual(pairs.filter(p => p.kind), [
+    { kind: "player", label: "Film", url: embed },
+    { kind: "player", label: "Video", url: "https://www.youtube-nocookie.com/embed/aZ_3-678901" },
+  ]);
+  assert.ok(pairs.some(p => !p.kind && p.url === watch && p.label === "Watch"));
+  assert.ok(pairs.some(p => p.url === "https://team.example.org/about"));
+  assert.doesNotMatch(r.reference, /https:|urn:srf:video|Ignored/);
+  const brief = migrationPrompt(r.reference, [], [], true, pairs);
+  assert.match(brief, /explicitly clicks/);
+  assert.ok(brief.includes(watch) && brief.includes(embed));
+  assert.doesNotMatch(brief, /private\.example|computed\.example|unknown\.example|srf\.ch\.example|ref=private|key=12345|player\.vimeo/);
+  const linksOnly = migrationPrompt(r.reference, [], [], true, pairs.filter(p => !p.kind));
+  assert.ok(linksOnly.includes(watch) && !linksOnly.includes(embed));
+});
 
 test("Astro class templates retain literal utilities and boolean prop defaults without executing expressions", async () => {
   const extra = '<a class={`px-3 font-medium ${check(path) ? "text-green" : "text-red"}`}>Page</a>';

@@ -117,9 +117,10 @@ test("Checksum mismatch rejects the downloaded agy archive before extraction", a
 test("An idle persistent shell permits an update, an active terminal command delays it", async () => {
   const {root, runtime} = fixture();
   try {
+    let exited = false;
     let output = "";
     const terminal = await runtime.openTerminal({command:"/bin/bash",args:["--norc","-i"],cwd:root,env:{PS1:"READY>" }},
-      {onData: data => {output += data;}, onExit() {}, onError() {}});
+      {onData: data => {output += data;}, onExit() { exited = true; }, onError() {}});
     const until = async (condition: () => boolean | Promise<boolean>) => {
       for (let i = 0; i < 100; i++) {
         if (await condition()) return;
@@ -133,6 +134,8 @@ test("An idle persistent shell permits an update, an active terminal command del
     await until(() => runtime.terminalBusy());
     terminal.write("\x03");
     await until(async () => !(await runtime.terminalBusy()));
+    terminal.write("exit\r");
+    await until(() => exited);
     terminal.close();
   } finally { await runtime.shutdown(); rmSync(root, { recursive: true, force: true }); }
 });

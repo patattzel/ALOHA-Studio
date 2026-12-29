@@ -177,7 +177,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         links.length
           ? `<details class="mi-media"><summary id="mi-destinations">External links: ${approved.size} of ${links.length} selected</summary>
       <p>Review destinations before sharing them with the agent. Studio does not open these links during ZIP inspection.</p>
-      ${links.map((link, i) => `<label><input type="checkbox" data-outbound="${i}" ${approved.has(i) ? "checked" : ""}><span>${escape(link.label)}<small style="overflow-wrap:anywhere">${escape(link.url)}</small></span></label>`).join("")}</details>`
+      ${links.some(link => link.kind === "player") ? "<p>Video players are separate from watch links. Selected players should load only after a visitor clicks. Check this in Preview.</p>" : ""}
+      ${links.map((link, i) => `<label><input type="checkbox" data-outbound="${i}" ${approved.has(i) ? "checked" : ""}><span>${link.kind === "player" ? "Click-to-load player — " : ""}${escape(link.label)}<small style="overflow-wrap:anywhere">${escape(link.url)}</small></span></label>`).join("")}</details>`
           : ""
       }
       ${

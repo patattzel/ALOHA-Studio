@@ -81,9 +81,32 @@ function markup(name: string, text: string) {
   return text.replace(/<\?[\s\S]*?(?:\?>|$)|<%[\s\S]*?(?:%>|$)/g, " ");
 }
 
+// Only these player URLs can be suggested. Keep arbitrary query parameters,
+// remote thumbnails, scripts and provider secrets out of the brief.
+const srfVideo = /^https:\/\/www\.srf\.ch\/play\/(embed|tv\/[a-z0-9-]+\/video\/[a-z0-9-]+)\?urn=urn:srf:video:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+function playerUrl(url: string) {
+  return url.length <= 350 && (
+    srfVideo.exec(url)?.[1] === "embed" ||
+    /^https:\/\/(?:www\.youtube-nocookie\.com\/embed\/[\w-]{11}|player\.vimeo\.com\/video\/[0-9]{1,12})$/.test(url)
+  );
+}
+
+// Read only complete string literals used by a visible href or player src.
+// The same validation applies to resolved and ordinary HTML attributes.
+function astroDestinations(header: string) {
+  const literals = new Map<string, string>();
+  for (const line of header.split("\n")) {
+    const match = line.trim().match(/^const\s+([A-Za-z_$][\w$]{0,79})\s*=\s*(["'])(https:\/\/[^\s"'<>]{1,342})\2;?$/);
+    if (match && literals.size < 128) literals.set(match[1], match[3]);
+  }
+  return literals;
+}
+
 // Reviewable anchor destinations only. Never follow these to gather content.
 function anchorLink(href: string, node: DefaultTreeAdapterMap["element"]): ExternalLink | undefined {
-  if (href.length > 350 || !/^https:\/\/(?:[a-z\d-]+\.)+[a-z]{2,}(?:\/[a-z\d._~/-]*)?$/i.test(href)) return;
+  if (href.length > 350) return;
+  const video = srfVideo.exec(href);
+  if (video ? video[1] === "embed" : !/^https:\/\/(?:[a-z\d-]+\.)+[a-z]{2,}(?:\/[a-z\d._~/-]*)?$/i.test(href)) return;
   if (
     /\.(?:local|internal|localhost|lan|home|onion)(?:\/|$)|\b(?:token|secret|password|reset|invite|auth|login|logout|unsubscribe)\b/i.test(
       href,
@@ -203,6 +226,11 @@ function extract(source: Source) {
   else if (/\.(?:mdx?|rst|txt)$/i.test(name)) lines.push(clean(text.replace(/```[\s\S]*?```/g, " ")));
   else {
     let html = markup(name, text);
+    let destinations: Map<string, string> | undefined;
+    const destination = (raw: string) => {
+      const key = raw.match(/^\{([A-Za-z_$][\w$]{0,79})\}$/)?.[1];
+      return key ? destinations?.get(key) ?? "" : raw;
+    };
     if (/\.astro$/i.test(name)) {
       const header = html.match(/^\s*---\s*\n([\s\S]*?)\n---[ \t]*\r?\n/);
       if (header) {
@@ -226,6 +254,7 @@ function extract(source: Source) {
         const faq = header[1].match(/\bconst\s+faqs\s*=\s*\[([^\]]{1,10000})\]/)?.[1] || "";
         for (const item of faq.matchAll(/question:\s*"([^"\n]{1,320})",\s*answer:\s*"([^"\n]{1,1600})"/g))
           lines.push("FAQ: " + clean(item[1]) + " " + clean(item[2]));
+        destinations = astroDestinations(header[1]);
         html = html.slice(header[0].length);
       }
       html = astroClasses(html, header?.[1] ?? "");
@@ -257,11 +286,19 @@ function extract(source: Source) {
       if ("attrs" in node) {
         const attr = (key: string) => node.attrs.find((a) => a.name === key)?.value ?? "";
         if (
-          /^(script|iframe|object|noscript|template|textarea|canvas|code|pre)$/.test(tag) ||
+          /^(script|object|noscript|template|textarea|canvas|code|pre)$/.test(tag) ||
           node.attrs.some((a) => a.name === "hidden") ||
           attr("aria-hidden") === "true"
         )
           continue;
+        if (tag === "iframe") {
+          const url = destination(attr("src"));
+          if (externalLinks.length < 64 && playerUrl(url) && !node.attrs.some(a => a.name === "srcdoc")) {
+            const title = clean(attr("title")).slice(0, 100);
+            externalLinks.push({ label: title && !/[{}]/.test(title) ? title : "Video", url, kind: "player" });
+          }
+          continue;
+        }
         if (/\.astro$/i.test(name) && ["banner", "hero", "calltoaction", "cta"].includes(tag)) {
           for (const key of ["title", "subtitle", "text", "buttontext", "url"]) {
             const value = attr(key);
@@ -318,7 +355,7 @@ function extract(source: Source) {
           lines.push("Image: " + file + " " + clean(attr("alt")).slice(0, 140));
         }
         if (tag === "a" && externalLinks.length < 64) {
-          const pair = anchorLink(attr("href"), node);
+          const pair = anchorLink(destination(attr("href")), node);
           if (pair) externalLinks.push(pair);
         }
         if (tag === "a" && attr("href") && links.size < 30) {
