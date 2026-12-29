@@ -1,3 +1,4 @@
+import {showRunConsole} from "./run-console.js";
 import { showEditorial,type Task } from "./editorial.js";
 import { inferResearch } from "../shared/research.js";
 import { formatSafeRichText } from "./chat-markdown.js";
@@ -1995,7 +1996,7 @@ function openMigration() {
 let terminalOpen = false;
 let draftText = "";
 let trackingChat = false;
-type JobProgress = {stage:string; quiet?:number; written?:boolean; typical?:number; steps?:{done:number;total:number}};
+type JobProgress = {lines?:import("./run-console.js").RunLine[];stage:string; quiet?:number; written?:boolean; typical?:number; steps?:{done:number;total:number}};
 let jobStage:JobProgress | undefined;
 let started = 0;
 function duration(seconds:number) {
@@ -2058,7 +2059,7 @@ function chatPanel(): string {
     </header>
     <div id="chat-feed" class="chat-feed" role="log" aria-label="Project conversation"></div>
     ${canEdit() ? `<div class="conversation-bottom">
-      <div id="chat-progress" role="status"></div>
+      <div id="chat-progress" role="status"></div><div id="chat-console" hidden></div>
       <div id="chat-error" role="alert"></div>
       <div class="compose-frame">
         <div id="composer-chip-slot"></div>
@@ -2093,6 +2094,7 @@ function paintChatStatus() {
   send.disabled = chatFiles.preparing || active || unknown || previewRequired || !draftText.trim();
   const progress = document.getElementById("chat-progress")!;
   const error = document.getElementById("chat-error")!;
+  showRunConsole(document.getElementById("chat-console")!, active ? jobStage?.lines : undefined);
   progress.replaceChildren();
   if (active) {
     const p = jobStage;

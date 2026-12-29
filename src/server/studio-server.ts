@@ -175,7 +175,7 @@ interface PersistentTerminalSession {
 }
 
 import {engine,parseResearch} from "./agents/research.js";
-import {configureInsights,insights,trimInsights,insightNotice} from "./insights.js";
+import {configureInsights,insights,exampleInsights,trimInsights,insightNotice} from "./insights.js";
 import {schedules,saveSchedule,cancelSchedule,runDue} from "./loops/editorial-scheduler.js";
 export class StudioServer {
   private editorialTimer?:NodeJS.Timeout;
@@ -719,7 +719,7 @@ export class StudioServer {
       await requireAiAccount(id, this.options.toolsDir, this.options.timeMachine.options.appRepoDir, this.options.runtimeBackend);
     };
 
-    const importZip = express.raw({type:"application/zip",limit:"16mb",inflate:false});
+    const importZip = express.raw({type:"application/zip",limit:"32mb",inflate:false});
     this.app.post("/api/migration/source", importZip, async (req,res) => {
       res.set("Cache-Control","no-store");
       try {
@@ -841,7 +841,7 @@ export class StudioServer {
     });
     this.app.get("/api/insights",(req,res)=>{
       res.setHeader("Cache-Control", "no-store");
-      try { res.json(insights(this.options.eventsDb, Date.now(), req.query)); }
+      try { res.json(req.query.example==="1" ? exampleInsights(req.query) : insights(this.options.eventsDb, Date.now(), req.query)); }
       catch(err){ res.status(400).json({error:(err as Error).message}); }
     });
     this.app.put("/api/insights",(req,res)=>{
@@ -866,7 +866,7 @@ export class StudioServer {
       }) });
     });
 
-    this.app.post("/api/migration/build", express.raw({type:"multipart/form-data",limit:"17mb",inflate:false}));
+    this.app.post("/api/migration/build", express.raw({type:"multipart/form-data",limit:"33mb",inflate:false}));
     this.app.post(["/api/chat", "/api/migration/build"], async (req, res) => {
       const migration = req.path.toLowerCase().startsWith("/api/migration/");
       const draftOnly = migration || getReqUser(req).role === "editor";

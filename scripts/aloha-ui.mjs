@@ -455,20 +455,58 @@ try {
         if (!/^\/(?!\/)[a-zA-Z0-9_/-]{0,139}$/.test(check.path)) throw Error("Invalid migration path");
         const response = await page.goto(origin + check.path,{timeout:5500});
         if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
-        const missing = await page.evaluate(({schemas, robots, trap, menu}) => {
+        const missing = await page.evaluate(({schemas, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, inheritHeading=[], player}) => {
           const failures = [];
+          if (gate && (!document.querySelector('form input[inputmode="numeric"],form input[type="password"]') ||
+            document.querySelectorAll("h1").length>1 || document.querySelector("video,form textarea")))
+            failures.push("show only the server-side code gate before login");
           const blocks = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
-          const types = new Set();
+          const types = new Set(), nodes = [];
           for (const block of blocks) {
             if (!block.textContent.trim()) { failures.push("empty JSON-LD"); continue; }
             try {
               const root = JSON.parse(block.textContent);
               for (const item of [root, ...[root].flat(), ...[root?.["@graph"] ?? []].flat()])
-                for (const type of [item?.["@type"]].flat()) types.add(type);
+                { nodes.push(item); for (const type of [item?.["@type"]].flat()) types.add(type); }
             } catch { failures.push("invalid JSON-LD"); }
           }
           if (blocks.length < schemas.length) failures.push("expected " + schemas.length + " JSON-LD blocks");
           for (const schema of schemas) if (!types.has(schema)) failures.push("missing JSON-LD " + schema);
+          const site = nodes.find(o=>["WebSite","Article"].includes(o?.["@type"]));
+          const web = nodes.find(o=>o?.["@type"]==="WebPage");
+          const subjects = schemaShape.filter(k=>k.startsWith("about=")).map(k=>k.slice(6));
+          if (schemaShape.includes("headline=page title") && (!site?.headline || site.headline!==document.title))
+            failures.push("JSON-LD headline must match the title");
+          if (schemaShape.includes("image=URL string") && (typeof site?.image!=="string" || !/^https?:\/\//i.test(site.image)))
+            failures.push("JSON-LD image must be a URL string");
+          if (subjects.length && !nodes.some(n=>Array.isArray(n?.about) && subjects.every((v,i)=>n.about[i]===v)))
+            failures.push("restore ordered JSON-LD about list");
+          if (schemaShape.includes("WebPage.areaServed") && !web?.areaServed) failures.push("missing JSON-LD WebPage.areaServed");
+          if (schemaShape.includes("makesOffer=array") && !nodes.some(n=>Array.isArray(n?.makesOffer) && n.makesOffer.length))
+            failures.push("JSON-LD makesOffer must remain an array");
+          const footer = document.querySelector("footer");
+          for (const cls of footerSpacing) if (!footer?.classList.contains(cls))
+            failures.push("restore footer spacing " + cls);
+          const headings = [...document.querySelectorAll("h3")];
+          for (const label of inheritHeading) {
+            const h = headings.find(e=>e.textContent.trim()===label);
+            if (!h || getComputedStyle(h).color!==getComputedStyle(h.parentElement).color)
+              failures.push("restore inherited h3 color");
+          }
+          if (trapLabel) {
+            const trapInput = document.querySelector("form input:is([name=website],[name=honeypot],[name=botcheck],[name=company_url])");
+            if (![...trapInput?.labels??[]].some(l=>l.textContent.trim()===trapLabel)) failures.push("restore original spam trap label");
+            const timing = trapInput?.form?.querySelector("input[name=form_start]");
+            if (timing && !(trapInput.compareDocumentPosition(timing)&Node.DOCUMENT_POSITION_FOLLOWING))
+              failures.push("place original trap before form_start");
+          }
+          if (player) {
+            const box = document.querySelector("[data-aloha-player]");
+            const rect = box?.getBoundingClientRect();
+            if (!box?.querySelector("button") && !box?.matches("button")) failures.push("missing data-aloha-player load button");
+            if (!rect?.height || Math.abs(rect.width/rect.height-16/9)>.05) failures.push("retain 16:9 poster");
+            if (document.querySelector("iframe[src^='http'],iframe[src^='//']")) failures.push("external player loaded before consent");
+          }
           if (robots && !document.querySelector('meta[name="robots" i]')?.content.trim()) failures.push("missing robots metadata");
           if (trap && !document.querySelector('form input:is([name=website],[name=honeypot],[name=botcheck],[name=company_url])[tabindex="-1"]'))
             failures.push("missing offscreen spam trap");
@@ -477,6 +515,17 @@ try {
             failures.push("mobile menu button also visible at desktop width");
           return failures;
         },check);
+        if (check.scrollTable) {
+          await page.setViewportSize({width:375,height:800});
+          const kept = await page.evaluate(()=>[...document.querySelectorAll("table")].some(t=>{
+            const box=t.parentElement, cell=t.querySelector("th,td");
+            return box && cell && /^(auto|scroll)$/.test(getComputedStyle(box).overflowX) &&
+              getComputedStyle(t).tableLayout!=="fixed" && getComputedStyle(cell).wordBreak!=="break-all" &&
+              parseFloat(getComputedStyle(cell).fontSize)>=14 && document.documentElement.scrollWidth<=375;
+          }));
+          await page.setViewportSize({width:1366,height:844});
+          if (!kept) missing.push("restore locally scrollable mobile table, auto layout and normal cell type");
+        }
         if (missing.length) errors.push(check.path + " " + missing.join(", "));
       }
       if (errors.length) throw Error("Migration comparison failed. " + errors.join(". ").slice(0,850));

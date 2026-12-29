@@ -11,7 +11,7 @@ Start in a fresh Studio installation if you want to keep a separate project. Cho
 
 Use sites you own or have permission to migrate. Strip passwords, keys, member records and private content first. The reader is selective and cannot identify all sensitive information. It inspects files in memory without extracting them to the app or running installers.
 
-The ZIP limit is 16 MiB and 3,000 entries. Studio considers up to 32 supported text files, each up to 512 KiB and 4 MiB in total. Encrypted entries, links and unsafe paths are rejected. For a large site, start with the homepage, a representative detail page, navigation and the main stylesheet. Keep a second export for the next pass.
+The ZIP limit is 32 MiB and 3,000 entries. Studio considers up to 32 supported text files, each up to 512 KiB and 4 MiB in total. Encrypted entries, links and unsafe paths are rejected. For a large site, start with the homepage, a representative detail page, navigation and the main stylesheet. Keep a second export for the next pass.
 
 ## Keep the original design and media
 
@@ -66,7 +66,17 @@ With **Match the original site closely**, review the JSON-LD inventory, breadcru
 
 When a ZIP includes approved media and you keep the faithful reference unchanged, Studio can compare up to 16 recognised Astro routes with the rendered HTML. It checks the number and primary types of recognised JSON-LD blocks, the presence of requested robots metadata, a recognised spam field and duplicate desktop menu controls. The comparison uses the disposable test app with scripts disabled. Look for **PASS Migration comparison** and the route count at the start of the report summary. When a plan is required, a missing confirmation, empty JSON-LD or invalid JSON prevents a successful check. For older imports, verify that the rendered scripts contain JSON, even if the earlier report passed. Edited references and interview builds skip this extra comparison. Check unsupported templates, individual property values, alternate languages, image rights and visual details yourself. A passing check does not certify pixel equality.
 
+### Preserve layout and protected content
+
+For supported HTML and PHP projects, Studio can rebuild local CSS from a restricted set of presentation declarations. Review **Studio/Layout.css** in the media list. Imports, scripts, URL declarations, attribute selectors and unsupported rules are omitted. Check local font licences and missing background images. Do not include unrelated projects in your archive. PHP code and JavaScript are never run during inspection. Dynamic services still need implementation and review.
+
+For recognised source patterns the extra comparison can flag lost footer spacing classes, altered heading inheritance, a changed offscreen field label or order, and missing horizontal scrolling on a wide mobile table. It can also check the shape of headline, image, about, areaServed and makesOffer. These checks cover supported patterns, not every property. Approved external videos keep a local 16:9 load control. The connection waits for a visitor action even if the original embedded a player immediately.
+
+Remove databases, guest lists, real contact details, credentials, payment images and banking details **before** upload. For a recognised numeric access gate in **Only me**, you can select **Test a synthetic access code**. The generated example appears in the reviewed brief and is shared with the selected model and chat. This is a private rehearsal. The additional check looks for a gate on the initial page. Test wrong and correct codes, protected subpages and media separately. Replace the example and review authentication before publishing. Studio's private access setting remains a separate boundary.
+
 ## Follow a long build
+
+Expand **Live terminal** in the migration dialog or above the chat input. The panel follows the current run without starting a second shell. It keeps up to 80 recent activity changes in memory and shows UTC times. A provider using ACP can report tool categories, recognised entrypoints, plan progress and completion. Other adapters may show only stage changes. The panel omits shell arguments, raw output and model thoughts. Use the separate **Terminal** for your own commands. The live buffer closes at the end of the run.
 
 The dialog shows the current phase and elapsed time for as long as the job runs. **Run in background** closes the dialog. Reopen **Import site** in the same tab to resume tracking when session storage is available. Studio retries brief outages automatically. **Check status** queries the same job without starting another model run. **Forget this request** clears the local tracking ID only. Check **History** before starting another import.
 

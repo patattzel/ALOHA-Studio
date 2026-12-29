@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventsDb } from "../src/server/db/events-db.js";
 import {
+  exampleInsights,
   configureInsights,
   countPage,
   countStep,
@@ -227,6 +228,7 @@ test(
           const body = route.request().postDataJSON();
           configureInsights(db, body.paths, body, now);
         }
+        if (u.searchParams.get("example")==="1") return route.fulfill({json:exampleInsights(Object.fromEntries(u.searchParams),now)});
         return route.fulfill({ json: insights(db, now, Object.fromEntries(u.searchParams)) });
       }
       const css =
@@ -242,6 +244,16 @@ test(
     });
     await page.goto("http://studio.invalid/");
     await page.locator("#suggest").waitFor();
+    const before=insights(db,now);
+    await page.click("#iv-example");
+    await page.waitForSelector("#iv-back");
+    assert.equal(await page.locator("#iv-config,#suggest,#improve").count(),0);
+    await page.locator("[name=period]").selectOption("all");
+    await page.locator(".iv-plot button").nth(31).waitFor();
+    assert.match(await page.locator(".iv-flow").innerText(),/register/);
+    await page.click("#iv-back");
+    await page.waitForSelector("#suggest");
+    assert.deepEqual(insights(db,now),before);
     for (const width of [1440, 1024, 768, 320]) {
       await page.setViewportSize({ width, height: 940 });
       assert.equal(

@@ -44,6 +44,7 @@ type Submit = (text: string, task: Task) => void;
 export async function showInsights(el: HTMLElement, submit: Submit, current: () => boolean) {
   let revision = 0;
   async function load(params = "", period = "30", focus = "", body?: unknown) {
+    const example = new URLSearchParams(params).get("example")==="1";
     const n = ++revision;
     el.setAttribute("aria-busy", "true");
     const err = el.querySelector('[role="alert"]');
@@ -56,20 +57,25 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
       if (n !== revision || !current()) return;
       el.innerHTML =
         '<div class="iv-heading"><h2>Insights</h2><small>' +
-        (!r.enabled ? "Counting is off." : r.whole ? "Whole public site" : "Counting selected paths.") +
+        (example ? "Example data only" : !r.enabled ? "Counting is off." : r.whole ? "Whole public site" : "Counting selected paths.") +
         "</small></div>" +
         '<div role="alert"></div>' +
+        (example ? '<p role="status">Sample of 90 days. No real traffic is recorded here.</p><button id="iv-back" class="btn">Back to my site</button>' : "") +
         (body
           ? '<p role="status">Settings saved. Check your privacy notice. The writing agent now has the current configuration.</p>'
           : "") +
         (r.enabled
-          ? controls(r, period) + overview(r)
+          ? controls(r, period) + overview(r,example)
           : "<p>See which pages get attention and where readers stop. Counting starts only when you enable it.</p>") +
-        preferences(r) +
+        (example ? "" : preferences(r) + '<button type="button" id="iv-example" class="btn">Explore sample data</button>') +
         "<small>" +
         (r.changed ? "Last configured " + r.changed + ". " : "") +
         "Public pages only. Do Not Track and Global Privacy Control are respected. Hosting logs and backups are separate.</small>";
       const field = (k: string) => el.querySelector<HTMLInputElement>('[name="' + k + '"]')!;
+      if(example) {
+        el.querySelector<HTMLButtonElement>("#iv-back")!.onclick = () => void load();
+      } else {
+      el.querySelector<HTMLButtonElement>("#iv-example")!.onclick = () => void load("?example=1");
       const form = el.querySelector<HTMLFormElement>("#iv-config")!;
       const toggle = () => {
         el.querySelector<HTMLElement>("#iv-fields")!.hidden = field("coverage").value === "off";
@@ -108,6 +114,7 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
           return;
         void load("", "30", "saved", config);
       };
+      }
       if (r.enabled) {
         const refresh = () => {
           const period = field("period").value;
@@ -122,6 +129,7 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
             from,
             to: custom ? field("to").value : r.today,
           });
+          if (example) qs.set("example","1");
           void load("?" + qs, period, el.ownerDocument.activeElement === field("page") ? "page" : "period");
         };
         field("period").onchange = () => {

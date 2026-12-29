@@ -84,14 +84,21 @@ export class AgentOrchestrator {
   private migrationChecks?: AgentRunInput["migrationChecks"];
   currentMigrationChecks() { return this.migrationChecks; }
   private progress?: {
-    id:string; stage:string; repair?:{attempt:number;limit:number;reason:string}; written:boolean; activity:number; typical?:number; steps?:AcpActivity["steps"];
+    lines:{at:number;text:string}[]; id:string; stage:string; repair?:{attempt:number;limit:number;reason:string}; written:boolean; activity:number; typical?:number; steps?:AcpActivity["steps"];
   };
   getProgress(id:string) {
     const p = this.progress;
     if (!p || p.id !== id) return undefined;
-    return {stage:p.stage, repair:p.repair, written:p.written, quiet:Math.floor((Date.now()-p.activity)/1000), typical:p.typical, steps:p.steps};
+    return {lines:p.lines.slice(), stage:p.stage, repair:p.repair, written:p.written, quiet:Math.floor((Date.now()-p.activity)/1000), typical:p.typical, steps:p.steps};
+  }
+  private logActivity(label: string) {
+    const lines = this.progress?.lines;
+    if (!lines || lines.at(-1)?.text === label) return;
+    lines.push({at:Date.now(),text:label});
+    if (lines.length > 80) lines.shift();
   }
   checkStage(label: string) {
+    this.logActivity(label);
     if (this.progress) {
       this.progress.stage = label;
       this.progress.activity = Date.now();
@@ -99,6 +106,7 @@ export class AgentOrchestrator {
   }
   noteWrite() {
     if (this.progress) {
+      this.logActivity("Draft files changed");
       this.progress.written = true;
       this.progress.activity = Date.now();
     }
@@ -487,10 +495,11 @@ export class AgentOrchestrator {
       const acp = agentConfig.adapter === "antigravity" || agentConfig.adapter === "acp";
       files = prepareFiles(input.attachments ?? [], acp || agentConfig.adapter === "direct-llm" || agentConfig.adapter === "claude-code", this.deps.attachmentRoot);
       if (interactive && input.requestId) this.progress = {
-        id:input.requestId, stage:"Starting agent", written:false, activity:Date.now(),
+        lines:[{at:Date.now(),text:"Starting agent"}], id:input.requestId, stage:"Starting agent", written:false, activity:Date.now(),
         typical:this.deps.eventsDb.typicalSeconds?.(agentConfig.adapter,agentConfig.provider,chosenModel)
       };
       const stage = (label:string) => {
+        if (label!=="Agent working" && label!=="Working with files") this.logActivity(label);
         if (this.progress) {
           this.progress.stage = label;
           this.progress.activity = Date.now();
@@ -498,6 +507,8 @@ export class AgentOrchestrator {
       };
       const activity = (event:AcpActivity) => {
         if (event.steps && this.progress) this.progress.steps = event.steps;
+        if (event.kind === "tool") this.logActivity([event.action || "Tool",event.entry,event.status].filter(Boolean).join(" "));
+        if (event.steps) this.logActivity("Plan "+event.steps.done+"/"+event.steps.total);
         stage(event.kind === "tool" ? "Working with files" : event.kind === "message" ? "Writing a response" : "Agent working");
       };
       const stalled = async () => {

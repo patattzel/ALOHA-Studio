@@ -258,6 +258,11 @@ test("A stalled chat with valid changes saves a checked draft even in Instant Li
       assert.deepEqual(spec.referenceImages,["design"]);
       spec.onActivity!({kind:"tool"});
       assert.equal(platform.orchestrator.getProgress("chat:abc")?.stage,"Working with files");
+      for(let i=0;i<100;i++) spec.onActivity!({kind:"tool",action:i%2?"edit":"read",entry:"app.lua"});
+      const lines=platform.orchestrator.getProgress("chat:abc")!.lines;
+      assert.equal(lines.length,80);
+      assert.equal(lines.at(-1)!.text,"edit app.lua");
+      assert.equal(platform.orchestrator.getProgress("chat:def"),undefined);
       if (!called) writeFileSync(join(spec.cwd,"app.lua"),"\n-- a completed edit\n",{flag:"a"});
       called = true;
       return {exitCode:124,assistantText:"",rawLog:""};
@@ -300,4 +305,11 @@ test("The isolated launcher forwards plan counts and final answer over the same 
     await daemon.close();
     rmSync(root,{recursive:true,force:true});
   }
+});
+
+test("Live terminal only exposes recognised tool metadata", async () => {
+  const {toolActivity}=await import("../src/server/agents/acp-adapter.js");
+  assert.deepEqual(toolActivity({kind:"execute",status:"failed",title:"secret",rawInput:"secret",
+    locations:[{path:"/home/username/app.lua"}]}),{kind:"tool",action:"execute",status:"failed",entry:"app.lua"});
+  assert.deepEqual(toolActivity({kind:"secret",title:"secret",locations:[{path:"private.txt"}]}),{kind:"tool"});
 });

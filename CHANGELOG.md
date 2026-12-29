@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0] - 2026-12-29
+
+- Explore self-hosted Insights with whole-site coverage, exclusions, goals, ordered funnels, comparison dates, optional device and source groups and configurable retention. Counting starts off. Existing selections stay in place. Try sample data without enabling collection.
+- Give the agent current configuration facts for privacy notices. Send aggregate statistics for experiments or a draft improvement only on request.
+- Follow a running chat or migration in a read-only live terminal. See activity categories, recognised project files, checks and repairs.
+- Preserve mobile table scrolling, footer spacing, inherited headings, spam trap labels, in-place video consent and structured data shapes. Rebuild supported local CSS and handle ZIPs up to 32 MiB. Review protected pages with synthetic data only.
+
 ## [0.17.7] - 2026-12-29
 
 - Forward the server-generated migration plan to the Firefox checker through the isolated launcher.

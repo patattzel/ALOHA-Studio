@@ -2,7 +2,17 @@ import { STUDIO_VERSION } from "../version.js";
 import { spawn } from "node:child_process";
 import { isAbsolute, relative, resolve } from "node:path";
 
+export function toolActivity(update: Record<string,unknown>): AcpActivity {
+  const action = typeof update.kind === "string" && ["read","edit","delete","move","search","execute","fetch"].includes(update.kind) ? update.kind : undefined;
+  const status = update.status === "completed" || update.status === "failed" ? update.status : undefined;
+  // Only standard project entrypoints, never provider text, commands, arguments or output.
+  const file = Array.isArray(update.locations) && typeof update.locations[0]?.path === "string" ?
+    update.locations[0].path.split("/").pop() : undefined;
+  const entry = ["app.lua","layout.etlua","app.css","app.js","ui-checks.json","kernbox.sql","kernbox.lua"].includes(file) ? file : undefined;
+  return {kind:"tool", ...(action?{action}:{}), ...(status?{status}:{}), ...(entry?{entry}:{})};
+}
 export interface AcpActivity {
+  action?:string; status?:string; entry?:string;
   kind: "agent" | "tool" | "message" | "plan";
   steps?: {done:number; total:number};
 }
@@ -144,7 +154,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
             const content = update.content as { type?: string; text?: unknown } | undefined;
             const text = content?.type && content.type !== "text" ? undefined : content?.text ?? update.text;
             if (kind === "tool_call" || kind === "tool_call_update") {
-              activity({kind:"tool"});
+              activity(toolActivity(update));
               const title = typeof update.title === "string" ? update.title : text;
               if (typeof title === "string") opts.onUpdate?.({ kind: "tool", text: title });
             } else if (kind === "plan" && Array.isArray(update.entries) && update.entries.length) {

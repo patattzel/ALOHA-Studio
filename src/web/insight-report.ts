@@ -177,7 +177,7 @@ function idea(r: InsightReport) {
         " views). Test one navigation change at a time and compare equivalent periods."
     : "Wait for a page to reach five views before asking for recommendations.";
 }
-export function overview(r: InsightReport) {
+export function overview(r: InsightReport, example=false) {
   if (!r.enabled) return "";
   const goal = r.rows.find((v) => v.path === r.goal);
   return (
@@ -209,7 +209,7 @@ export function overview(r: InsightReport) {
     '<div class="iv-note"><b>What to check</b><p>' +
     esc(idea(r)) +
     "</p></div>" +
-    (r.rows.some((v) => v.total)
+    (!example && r.rows.some((v) => v.total)
       ? '<small>Send selected totals, up to 12 eligible page names, visible groups and complete funnel totals to your model. Changes stay in preview.</small><div class="pair"><button class="btn" id="suggest">Suggest changes</button><button class="btn btn-primary" id="improve">Improve draft</button></div>'
       : "") +
     "<p><small>Repeated requests count. Views are not people or sales. Totals below five are hidden. A partial day or a change in coverage can affect comparisons.</small></p>"

@@ -158,8 +158,8 @@ export function installMedia(root: string, files: MediaFile[]) {
       const { url, data } = file;
       if (
         file !== license &&
-        !("stylesheet" in file && file.stylesheet && file.source === "Studio/Tailwind.css" &&
-          url === "/static/migrated/utilities-" + createHash("sha256").update(data).digest("hex").slice(0, 24) + ".css") &&
+        !("stylesheet" in file && file.stylesheet && ["Studio/Tailwind.css","Studio/Layout.css"].includes(file.source) &&
+          url === "/static/migrated/" + (file.source==="Studio/Layout.css"?"layout-":"utilities-") + createHash("sha256").update(data).digest("hex").slice(0, 24) + ".css") &&
         (!/^\/static\/migrated\/[\w-]+-[a-f0-9]{24}\.[a-z0-9]+$/.test(url) || !mediaExtension.test(url))
       )
         throw Error("Invalid media path.");

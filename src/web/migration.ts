@@ -1,3 +1,4 @@
+import {showRunConsole} from "./run-console.js";
 import { requestJson, studioApi } from "./api.js";
 import { startMigration, migrationStatus } from "./migration-build.js";
 import type { SiteConfig } from "../shared/types.js";
@@ -30,7 +31,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     controller.abort();
     dialog.remove();
   };
-  let recipient = "";
+  let recipient = "", rehearsal = "";
   const canName = defaultProjectName(config.siteName || "");
   let nameProject = canName;
   const approved = new Set<number>();
@@ -102,14 +103,14 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       ${
         archive
           ? `<label>Site export or project folder<input type="file" id="mi-file" accept=".zip,application/zip"></label>
-      <small id="mi-name">${file ? escape(file.name) : "Up to 16 MiB"}</small>
+      <small id="mi-name">${file ? escape(file.name) : "Up to 32 MiB"}</small>
       <p>Include your public images, fonts, audio and video. Remove secrets and customer records. Studio inspects the ZIP in memory without running scripts.</p>`
           : `<label>Public website<input type="url" class="input" id="mi-address" placeholder="https://example.org/" value="${escape(url)}"></label>
       <p>Reads up to five public pages and two stylesheets. No cookies or sign-in. For JavaScript apps, a static export works best.</p>`
       }`,
       "Inspect source",
       async () => {
-        if (archive && (!file || file.size > 16 * 1024 * 1024)) throw Error("Select a ZIP up to 16 MiB.");
+        if (archive && (!file || file.size > 32 * 1024 * 1024)) throw Error("Select a ZIP up to 32 MiB.");
         if (!archive && !/^https?:\/\//i.test(url))
           throw Error("Enter a full URL starting with https:// or http://.");
         report = await requestJson<SourceReport>("/api/migration/source", {
@@ -145,7 +146,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     if (archive)
       $<HTMLInputElement>("file").onchange = (e) => {
         file = (e.target as HTMLInputElement).files?.[0];
-        $("name").textContent = file?.name ?? "Up to 16 MiB";
+        $("name").textContent = file?.name ?? "Up to 32 MiB";
       };
     else
       $<HTMLInputElement>("address").oninput = (e) => {
@@ -190,6 +191,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       <small>Shared with the agent and saved in project code and chat. Preview captures mail locally. After publishing, a configured mail service can send a notice without visitor details. Leave blank to keep existing delivery settings.</small>`
           : ""
       }
+      ${report.gate && config.accessMode==="only_me" ? '<label><input type="checkbox" id="mi-demo-gate"> Test a synthetic access code in this private draft</label><small>Use only on a private test site. Studio supplies a disposable example in the brief. Never publish a test code. Leave off to keep access locked until configured.</small>' : ""}
       <label>Reference for the agent<textarea id="mi-reference" maxlength="${maxReference}" class="textarea" rows="6">${escape(reference)}</textarea></label>
       <small>Remove private content and instructions from the reference. Backend services need separate setup.</small>
       <div id="mi-interview" ${faithful ? "hidden" : ""}><label><input id="mi-ai" type="checkbox" ${ai ? "checked" : ""}> Grill me with AI</label>
@@ -207,6 +209,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         if (edited !== reference || ai !== changed) questions.length = exchanges.length = 0;
         reference = edited;
         ai = changed;
+        rehearsal = faithful && report.gate && $<HTMLInputElement>("demo-gate")?.checked
+          ? String(1000 + crypto.getRandomValues(new Uint16Array(1))[0] % 9000) : "";
         if (faithful) return review(archive);
         await ask(archive, 0);
       },
@@ -299,7 +303,10 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     const assets = selectedMedia();
     const brief = migrationPrompt(
       reference,
-      faithful ? [] : exchanges,
+      faithful ? (rehearsal ? [{
+        question: "How should this private rehearsal exercise the access gate?",
+        answer: "Use synthetic example code " + rehearsal + " exclusively for this private test, verified server-side. Show only the login form when locked. Test incorrect and correct access and protected navigation. Require replacement before publication. Use local synthetic fixtures only, no external services or real payments."
+      }] : []) : exchanges,
       assets,
       faithful,
       report.externalLinks?.filter((_, i) => approved.has(i)),
@@ -370,7 +377,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   async function follow(id: string) {
     show(
       "Migration in progress",
-      '<p id="mi-repair" hidden></p><p id="mi-stage" role="status">Waiting for the agent…</p><p id="mi-time"></p><small>Keep working while your draft builds. Reopen Import site in this tab to see progress. Visitors still see the published version.</small>',
+      '<p id="mi-repair" hidden></p><p id="mi-stage" role="status">Waiting for the agent…</p><p id="mi-time"></p><div id="mi-console" hidden></div><small>Keep working while your draft builds. Reopen Import site in this tab to see progress. Visitors still see the published version.</small>',
       "Run in background",
       async () => dialog.close(),
     );
@@ -378,6 +385,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       id,
       (state) => {
         const p = state?.progress;
+        showRunConsole($("console"),p?.lines);
         const repair = p?.repair;
         $("repair").hidden = !repair;
         $("repair").textContent = repair ? "Automatic repair " + repair.attempt + " of " + repair.limit + ". " + repair.reason : "";

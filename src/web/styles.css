@@ -3495,3 +3495,9 @@ a:hover {
 .editorial .btn{min-height:38px;white-space:normal}
 .conversation-head #open-research{margin-left:auto}
 @media(max-width:480px){.conversation-head{gap:1px;padding-inline:8px}.conversation-head .btn{padding-inline:7px}.editorial .btn{min-height:44px}}
+
+.run-console { margin: .35rem 0 .6rem; min-width:0; font-size:13px; }
+.run-console summary { cursor:pointer; color:var(--ink); padding:6px 0; font-weight:600; }
+.run-console small { display:block; color:var(--ink-secondary); margin-bottom:6px; }
+.run-console pre { padding:12px; margin:0; border-radius:6px; background:#102422; color:#d3f6eb;
+  font:12px/1.55 ui-monospace,monospace; max-height:min(220px,24vh); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }

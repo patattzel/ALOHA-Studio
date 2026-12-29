@@ -27,7 +27,7 @@ export async function reviewScreenshots(
     "Viewport widths in order: " + images.map(i => i.width).join(", ") + "px.",
     ...(baseline.length ? ["The final " + baseline.length + " images are the last live version for comparison. Only flag usability defects in the new version. Look for unintended mobile regressions."] : []),
     "Report only visible usability failures: unintended clipping, overlap, unreadable text, unusable navigation, forms or touch controls.",
-    "Allow normal scrolling, responsive rearrangement and intentional design. Do not redesign.",
+    "A wide table may scroll horizontally inside its own container. Do not infer clipping from a cropped screenshot alone or demand narrower text. Allow normal scrolling, responsive rearrangement and intentional design. Do not redesign.",
     "Reply with exactly PASS, or FIX: followed by one short line naming the affected widths, elements and defect. If images are unavailable reply ERROR."
   ].join("\n");
   const verdict = await accountReply(account, images, runtime, toolsDir, reviews, prompt);

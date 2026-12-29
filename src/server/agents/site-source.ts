@@ -1,5 +1,5 @@
 import { schemaHints } from "./migration-schema.js";
-import { migrationStyles } from "./migration-styles.js";
+import { presentationStyles, migrationStyles } from "./migration-styles.js";
 import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
@@ -194,6 +194,9 @@ function extract(source: Source) {
   let schemas: string[] = [];
   const order: number[] = [];
   const refs = new Set<string>();
+  let trapLabel = "", scrollTable = false, gate = false;
+  const inheritHeading: string[] = [];
+  const footerSpacing: string[] = [];
   const mediaRef = (raw: string) => {
     const path = raw.split(/[?#]/, 1)[0].trim();
     if (refs.size < 24 && mediaExtension.test(path) && /^(?!\/\/)[\w./% -]{1,180}$/.test(path))
@@ -292,6 +295,8 @@ function extract(source: Source) {
       const route = name.match(/(?:^|\/)pages\/([\w/-]+)\.astro$/i);
       if (route) lines.unshift("Route /" + route[1].replace(/(^|\/)index$/, ""));
     }
+    const entry = name.match(/(?:^|\/)public\/(?:([\w/-]+)\/)?index\.(?:html?|php)$/i);
+    if (entry) lines.unshift("Route /" + (entry[1] ? entry[1]+"/" : ""));
     contactComponent = /<ContactForm\b/i.test(html);
     usesLayout = /<Layout\b/i.test(html);
     usesCrumbs = /<Breadcrumbs?\b/i.test(html);
@@ -328,7 +333,35 @@ function extract(source: Source) {
           "tagName" in c && c.tagName === "input" &&
           c.attrs.some(a => a.name === "tabindex" && a.value === "-1") &&
           c.attrs.some(a => a.name === "name" && /^(website|honeypot|botcheck|company_url)$/.test(a.value))))
-          lines.push("Spam trap: offscreen empty website field, tabindex -1, aria-hidden, autocomplete off");
+        {
+          const label = node.childNodes.find(c => "tagName" in c && c.tagName === "label" &&
+            c.attrs.some(a=>a.name==="for" && /^(website|honeypot|botcheck|company_url)$/.test(a.value)));
+          const text = label && "childNodes" in label && label.childNodes.find(c=>"value" in c);
+          if (text && "value" in text && /^[\p{L} .-]{1,60}$/u.test(text.value)) trapLabel = clean(text.value);
+          lines.push("Spam trap: offscreen empty website field, tabindex -1, aria-hidden, autocomplete off" + (trapLabel ? ", label " + trapLabel : ""));
+        }
+        if (tag === "input" && attr("type")==="hidden" && attr("name")==="form_start") lines.push("Hidden timing field form_start");
+        if (tag === "footer") footerSpacing.push(...visualClasses(attr("class")).split(" ").filter(t=>/^(pt|pb|mt|mb)-\d+$/.test(t)));
+        if (tag === "table" && "parentNode" in node && node.parentNode && "attrs" in node.parentNode &&
+          node.parentNode.attrs.some(a=>a.name==="class" && /\boverflow-x-(auto|scroll)\b/.test(a.value))) {
+          scrollTable = true;
+          lines.push("Wide table: preserve overflow-x:auto on its parent at phone widths, original cell padding and normal wrapping. Do not compress.");
+        }
+        if (tag === "h3" && /\btext-lg\b/.test(attr("class")) && !/\btext-(?:black|white|[a-z]+-)/.test(attr("class"))) {
+          const text = node.childNodes.find(c=>"value" in c);
+          if (text && "value" in text && /^[\p{L} .-]{1,60}$/u.test(text.value)) {
+            inheritHeading.push(clean(text.value));
+            lines.push("Inherit original text color for h3 " + clean(text.value));
+          }
+        }
+        if (tag === "input" && /^access_code(?:\[\])?$/.test(attr("name")) && attr("inputmode")==="numeric" && !gate) {
+          gate = true;
+          lines.push("Access gate: numeric code before protected content. Keep all following private sections out of logged-out HTML.");
+        }
+        if (tag === "video") lines.push("Local video " + ["autoplay","muted","loop","playsinline"].filter(k=>node.attrs.some(a=>a.name===k)).join(" "));
+        if (tag === "source") mediaRef(attr("src"));
+        if (tag === "a" && /^#[\w-]{1,80}$/.test(attr("href"))) lines.push("Anchor " + attr("href"));
+        if (/^(section|header|nav|main)$/.test(tag) && /^[a-z][\w-]{0,80}$/i.test(attr("id"))) lines.push("Section #" + attr("id"));
         if (tag === "span" && attr("aria-hidden") === "true" && node.childNodes.some(c =>
           "tagName" in c && c.tagName === "svg" && c.childNodes.some(v =>
             "tagName" in v && v.tagName === "path" && v.attrs.some(a => a.name === "d" && /^M9 5l7 7-7 7$/i.test(a.value)))))
@@ -375,7 +408,9 @@ function extract(source: Source) {
           for (const part of attr("srcset").split(",", 12)) mediaRef(part.trim().split(/\s+/)[0]);
         }
         if (layout.size < 96 && layoutTags.test(tag) && attr("type") !== "hidden") {
-          const classes = visualClasses(attr("class"));
+          const classes = /\.(?:html?|php)$/i.test(name)
+            ? attr("class").split(/\s+/).filter(c=>/^[a-z][\w-]{0,47}$/i.test(c)&&!/secret|token|password|credential|api-key/i.test(c)).slice(0,12).join(" ")
+            : visualClasses(attr("class"));
           if (classes) {
             const key = depth + ":" + tag + " " + classes;
             layout.add(key);
@@ -430,7 +465,7 @@ function extract(source: Source) {
     externalLinks,
     sheets,
     forms,
-    layout: [...layout], contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
+    layout: [...layout], gate, trapLabel, scrollTable, inheritHeading, footerSpacing, contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
     order,
     body: [
       ...lines,
@@ -472,13 +507,26 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       ...(p.usesCrumbs ? crumbs?.schemas ?? [] : []), ...p.schemas
     ];
     if (route !== "/404" && checks.length < 16 && route.length < 140 && !route.includes("//")) {
+      if (p.gate) {
+        checks.push({path:route,schemas:[],gate:true});
+        continue;
+      }
       const schemas = blocks.map(b => b.replace(/^JSON-LD block (?:@graph )?/, "")
         .replace(/^Article if og:type article, otherwise WebSite\..*/, p.body.includes("og:type: article") ? "Article" : "WebSite")
         .split(/[ ,|]/)[0]).filter(k => /^[A-Z][a-zA-Z0-9]{1,59}$/.test(k));
       const robots = Boolean((p.usesSeo || (p.usesLayout && layoutSeo)) && shared?.body.match(/^robots: /m));
       const trap = Boolean(hasTrap && rendersForm(p));
-      if (schemas.length || robots || trap || (menu && route === "/"))
-        checks.push({path: route, schemas, robots, trap, menu: menu && route === "/"});
+      const trapLabel = trap && useful.find(c=>c.trapLabel && (c===p || p.contactComponent))?.trapLabel;
+      const footerSpacing = p.footerSpacing.length ? p.footerSpacing : p.usesLayout && useful.find(c=>/\/Footer\.astro$/i.test(c.name))?.footerSpacing;
+      const player = p.externalLinks.some(l=>l.kind==="player");
+      const shape = blocks.flatMap(b=>b.split(" | ").filter(v=>/^(?:headline=page title|image=URL string|makesOffer=array|about=)/.test(v))).slice(0,20);
+      if (shape.some(v=>v.startsWith("about=")) && blocks.some(b=>b.startsWith("JSON-LD block @graph WebPage") && b.includes("areaServed=")))
+        shape.push("WebPage.areaServed");
+      if (schemas.length || robots || trap || (menu && route === "/") || p.scrollTable || player || (footerSpacing && footerSpacing.length) || p.inheritHeading.length)
+        checks.push({path: route, schemas, robots, trap, menu: menu && route === "/",
+          ...(trapLabel ? {trapLabel}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
+          ...(player ? {player}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
+          ...(p.inheritHeading.length ? {inheritHeading:p.inheritHeading.slice(0,8)}:{}), ...(shape.length ? {schemaShape:shape}:{})});
     }
     if (blocks.length) plan.push(route + " = " + blocks.map(b => b.split(" | ")[0].slice(14)
       .replace("Article if og:type article, otherwise WebSite. Nested ", p.body.includes("og:type: article") ? "Article with " : "WebSite with ")).join(" + "));
@@ -522,6 +570,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   return {
     title: useful.find((p) => p.title)?.title || fallback,
     files: useful.map((p) => p.name),
+    ...(useful.some(p=>p.gate)?{gate:true}:{}),
     ...(checks.length ? { checks } : {}),
     notes,
     reference: ref.slice(0, maxReference),
@@ -539,7 +588,7 @@ export async function inspectArchive(
   data: Buffer,
   collect?: (media: MediaFile[]) => void,
 ): Promise<SourceReport> {
-  if (!data.length || data.length > 16 * MiB) throw Error("Choose a ZIP of up to 16 MiB.");
+  if (!data.length || data.length > 32 * MiB) throw Error("Choose a ZIP of up to 32 MiB.");
   const zip = await fromBufferPromise(data, { strictFileNames: true, validateEntrySizes: true });
   try {
     if (zip.entryCount > 3000) throw Error("Too many ZIP entries (maximum 3,000).");
@@ -567,9 +616,10 @@ export async function inspectArchive(
       seen.add(name);
       if (
         excluded.test(name) ||
-        /(?:^|\/)(?:private|secrets?|credentials?|\.git|__tests__|sessions?)(?:\/|$)/i.test(name)
+        /(?:^|\/)(?:grundlagen|archives?|verwaltung\.php|admin_helpers\.php|private|secrets?|credentials?|\.git|__tests__|sessions?)(?:\/|$)/i.test(name)
       )
         continue;
+      if (/(?:^|\/)(?:qr[-_]?(?:rechnung|bill|payment)|payment[-_]?qr)\./i.test(name)) continue;
       if (mediaExtension.test(name)) {
         mediaCandidates++;
         if (e.uncompressedSize && e.uncompressedSize <= 8 * MiB) mediaEntries.push(e);
@@ -600,6 +650,7 @@ export async function inspectArchive(
       return data;
     }
     const pages: Page[] = [];
+    const sheets = new Map<string,string>();
     const astroComponents = new Set<string>();
     const hasAstroPages = entries.some((entry) => /(?:^|\/)pages\/.*\.astro$/i.test(entry.fileName));
     for (const entry of entries.slice(0, 32)) {
@@ -607,6 +658,7 @@ export async function inspectArchive(
       const bytes = await read(entry);
       if (bytes.includes(0)) continue;
       const text = bytes.toString("utf8");
+      if (/\.css$/i.test(entry.fileName) && sheets.size < 4 && entries.some(e => /\.(?:html?|php)$/i.test(e.fileName))) sheets.set(entry.fileName,text);
       if (hasAstroPages && /\.astro$/i.test(entry.fileName)) {
         for (const match of text.matchAll(/\bfrom\s*["'][^"'\n]{0,240}\/([\w-]+\.astro)["']/g))
           astroComponents.add(match[1]);
@@ -659,6 +711,20 @@ export async function inspectArchive(
       if (css && media.reduce((n, m) => n + m.size, css.size) <= mediaLimit) {
         media.push(css);
         result.notes.push("Studio compiled a local Tailwind stylesheet from recognised utilities. Check custom rules and breakpoints.");
+      }
+    }
+    if (!theme && sheets.size && media.length < 96) {
+      const used = new Set<string>();
+      for (const page of pages) for (const href of page.sheets) {
+        const file = href.split(/[?#]/,1)[0].replace(/^\.?\//,"");
+        if (!/^[\w./-]+\.css$/i.test(file) || file.includes("..")) continue;
+        const found = [...sheets.keys()].filter(k=>k===file || k.endsWith("/"+file));
+        if (found.length===1) used.add(found[0]);
+      }
+      const css = await presentationStyles([...used].map(k=>sheets.get(k)!));
+      if (css && media.reduce((n,m)=>n+m.size,css.size) <= mediaLimit) {
+        media.push(css);
+        result.notes.push("Rebuilt local presentation rules. External imports, URLs and active content are omitted.");
       }
     }
     if (media.length) result.media = media.map(({ data, ...asset }) => asset);

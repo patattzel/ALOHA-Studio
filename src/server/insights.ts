@@ -1,4 +1,4 @@
-import type { EventsDb } from "./db/events-db.js";
+import { EventsDb } from "./db/events-db.js";
 import type { IncomingHttpHeaders } from "node:http";
 import {
   dayMs,
@@ -377,4 +377,29 @@ export function insightNotice(db: EventsDb, isPublic: boolean) {
       : "No funnel storage or step requests.",
     "An administrator can explicitly send selected aggregate statistics and eligible public page paths to the configured AI provider to suggest improvements or edit a draft. Chat history and provider retention are separate.",
   ].join(" ");
+}
+
+// Same report and retention code as a real installation. No production handle,
+// tracking settings or sample events are kept beyond this request.
+export function exampleInsights(range:Partial<InsightRange>={}, now=Date.now()) {
+  const db = new EventsDb(":memory:");
+  try {
+    const paths = ["/", "/programme", "/register"];
+    configureInsights(db, [], {whole:true,retention:0,goal:paths[2],breakdowns:true,
+      exclusions:["/staff/*"],funnels:[paths]},now-89*dayMs);
+    const id=settings(db,utcDay(now)).funnels[0].id;
+    for(let i=0;i<90;i++) {
+      const date=utcDay(now-(89-i)*dayMs);
+      const base=32+Math.floor(i/5)+(i*17)%26;
+      paths.forEach((path,k)=>{
+        const n=Math.floor(base*[1,.63,.28][k]), mobile=Math.round(n*.57), direct=Math.floor(n*.62);
+        db.addViews(date,path,["views","step:"+id],n);
+        db.addViews(date,path,["source:Direct or unknown"], direct);
+        db.addViews(date,path,["source:Search"],n-direct);
+        db.addViews(date,path,["device:Mobile"],mobile);
+        db.addViews(date,path,["device:Desktop"],n-mobile);
+      });
+    }
+    return insights(db,now,range);
+  } finally { db.close(); }
 }

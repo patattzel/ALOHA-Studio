@@ -49,6 +49,8 @@ Connected CLI agents can call `aloha-agent research "violin making" en` or use t
 
 In Chat, open **Insights** as an administrator. Counting starts **off**. Open **Set up Insights** to review the defaults. Nothing is sent to an external analytics service.
 
+Choose **Explore sample data** to try a 90-day example, including a funnel and custom date filters. Studio builds a separate in-memory report. It does not read visitor counters, save settings, enable collection or send examples to an agent. Select **Back to my site** to return.
+
 ### Choose coverage
 
 **Whole public site** counts eligible pages without requiring a list. Enter exclusions one per line. Use `/thanks` for an exact path and `/team/*` for a section including its root. Exclude pages about sensitive subjects, personal profiles, search, payment and personalised pages before starting. Choose **Selected paths only** for sites that need a strict allowlist. Upgrades keep existing selections and the existing 30-day retention period.

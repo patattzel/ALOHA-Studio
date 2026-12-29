@@ -602,6 +602,8 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite","BreadcrumbList"],trap:true}]),
       /missing JSON-LD BreadcrumbList.*missing offscreen spam trap/);
     await assert.rejects(run({text:"Festival"},[{path:"/empty",schemas:["WebSite"]}]), /empty JSON-LD/);
+    await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite"],schemaShape:["headline=page title","image=URL string","about=Service","makesOffer=array"],scrollTable:true,footerSpacing:["pt-8"],trapLabel:"Website",player:true,inheritHeading:["E-Mail"]}]),
+      /headline.*image.*about.*makesOffer.*footer spacing.*h3 color.*trap label.*load button.*table/);
     await assert.rejects(run({ steps: [{ click: "button" }] }), /strict mode violation/);
     await assert.rejects(run({ steps: [{ text: "Hidden only" }] }), /Timeout.*exceeded/);
   } finally {
@@ -690,4 +692,48 @@ test("Migration proof is required and survives verbose touch diagnostics", async
   assert.equal(checkReason("Visual layout review failed. FIX: 768px broken words"), "Visual layout review failed at 768px.");
   assert.equal(checkReason("Migration comparison did not run."), "Source comparison did not run.");
   assert.ok(migrationPrompt("Site", [], [], true).includes("Verify that each rendered script parses as JSON"));
+});
+
+test("Faithful plans retain scroll, footer, player, labels and structured arrays",async()=>{
+  const extra = '<footer class="pt-16 pb-8"></footer><div class="overflow-x-auto"><table><tr><th>Offer</th></tr></table></div>'+
+    '<h3 class="text-lg">Office</h3><form><div aria-hidden="true"><label for="website">Your site</label><input name="website" tabindex="-1"></div></form>'+
+    '<iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"></iframe>'+
+    '<script type="application/ld+json">{"@graph":[{"@type":"WebPage","about":["First","Second"],"areaServed":"Here"},{"@type":"LocalBusiness","makesOffer":[{"@type":"Offer"}]}]}</script>';
+  const zip=fixture(logo,extra);
+  const report=await inspectArchive(zip);
+  const c=report.checks?.find(c=>c.path==="/about")!;
+  assert.equal(c.trapLabel,"Your site");
+  assert.deepEqual(c.footerSpacing,["pt-16","pb-8"]);
+  assert.deepEqual(c.inheritHeading,["Office"]);
+  assert.ok(c.scrollTable);
+  assert.ok(c.player);
+  assert.deepEqual(c.schemaShape,["about=First","about=Second","makesOffer=array","WebPage.areaServed"]);
+  const data=schemaHints('<script type="application/ld+json" set:html={JSON.stringify({"@type":"WebSite","headline":title,"image":imageUrl,"about":["Test"]})}></script>',"").join("");
+  assert.match(data,/headline=page title.*image=URL string.*about=Test/);
+});
+
+test("Local presentation rules omit external assets and active selectors",async()=>{
+  const {presentationStyles}=await import("../src/server/agents/migration-styles.js");
+  const css=await presentationStyles(['@import "bad"; @media (max-width:600px){.hero{padding:1rem;background:url(//bad);font-size:18px}} .hero[x]{color:red} .note{background:image-set("bad" 1x);color:blue}']);
+  assert.match(css!.data.toString(),/padding:1rem/);
+  assert.doesNotMatch(css!.data.toString(),/bad|import|url|red|image-set/);
+  const folder=mkdtempSync(join(tmpdir(),"layout-"));
+  try {installMedia(folder,[css!]);} finally {rmSync(folder,{recursive:true,force:true});}
+});
+
+test("A PHP gate generates an anonymous route check without forwarding PHP or PIN values",async()=>{
+  const zip=execFileSync("python3",["-c",`
+import zipfile,io,sys
+buf=io.BytesIO()
+with zipfile.ZipFile(buf,"w") as z:
+ z.writestr("site/public/index.php", '<?php $secret="0000"; ?><h1>Welcome</h1><form><input inputmode="numeric" name="access_code[]" value="1234"></form>')
+ z.writestr("site/grundlagen/index.html","Unrelated")
+ z.writestr("site/public/verwaltung.php","Admin page")
+ z.writestr("site/storage/list.csv","guest")
+sys.stdout.buffer.write(buf.getvalue())
+`]);
+  const r=await inspectArchive(zip);
+  assert.equal(r.gate,true);
+  assert.deepEqual(r.checks,[{path:"/",schemas:[],gate:true}]);
+  assert.doesNotMatch(r.reference,/0000|1234|Unrelated|Admin page|guest/);
 });
