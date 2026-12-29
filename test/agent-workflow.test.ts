@@ -22,6 +22,7 @@ test("Native CLI profiles preserve personal rules and linked files across update
     for (const path of profilePaths) {
       const body = readFileSync(join(home, path), "utf8");
       assert.equal(body.match(/aloha-context/g)?.length, 1);
+      assert.match(body, /ACP task use only native project file tools/);
       assert.match(body, /aloha-ui --quick/);
       assert.match(body, /aloha-ui --flow/);
       for (const tool of ["status","note","ack","remember","data"]) assert.ok(body.includes("aloha-agent " + tool));

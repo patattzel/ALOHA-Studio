@@ -198,6 +198,7 @@ test(
     const eventsDb = new EventsDb(":memory:");
     const prompts: string[] = [];
     let staged = false;
+    let suffix = "";
     const fake = createServer(async (req, res) => {
       let raw = "";
       for await (const chunk of req) raw += chunk;
@@ -206,7 +207,7 @@ test(
       prompts.push(raw);
       const answer = {
         summary: "Rebuilt homepage",
-        files: [{ path: "views/index.etlua", content: '<img alt="Petals" src="' + second.url + '">' },
+        files: [{ path: "views/index.etlua", content: '<img alt="Petals" src="' + second.url + '">' + suffix },
           { path: "views/layout.etlua", content: '<head><meta property="og:site_name" content="Petals"></head>' }],
       };
       res.setHeader("Content-Type", "application/json");
@@ -374,6 +375,15 @@ test(
         repairs.push(orchestrator.getProgress(id)?.repair);
         throw new CheckFailure("Offline checks failed. CHECK constraint failed: ok = 1");
       };
+      const empty = await orchestrator.enqueueRun({trigger:"user-prompt",migration:true,requestId:"migration:no-edits",
+        prompt:"Migrate a project",draftOnly:true,migrationMedia:[extra]});
+      assert.equal(empty.ok,false);
+      assert.match(empty.errorMessage!,/did not change any project files/);
+      assert.deepEqual(repairs,[]);
+      assert.equal(head(),before);
+      assert.ok(!existsSync(join(repo,extra.url)));
+      assert.ok(!(await timeMachine.hasWorkspaceChanges()));
+      suffix = "<p>Updated</p>";
       const kept = await orchestrator.enqueueRun({trigger:"user-prompt",migration:true,requestId:id,
         prompt:"Migrate a project",draftOnly:true,migrationMedia:[extra]});
       assert.equal(kept.ok,false);
