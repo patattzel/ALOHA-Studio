@@ -60,7 +60,7 @@ export function findOpenRestyBinary(): string {
   }
 }
 
-export function generateNginxConf(cfg: OpenRestyInstanceConfig): string {
+export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport = false): string {
   const appRoot = resolve(cfg.appRoot);
   const sdkDir = resolve(cfg.luaSdkDir);
   const luaPath = [
@@ -98,8 +98,12 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig): string {
       local orig_require = require
       local orig_loadstring = loadstring
       local orig_load = load
-      local cached_ffi = package.loaded.ffi
+      local cached_ffi = package.loaded.ffi or orig_require("ffi")
+      local cached_jit = package.loaded.jit
       package.loaded.ffi = nil
+      package.preload.ffi = nil
+      package.loaded.jit = nil
+      package.preload.jit = nil
 
       local function assert_trusted_debug_caller()
         local caller = dbg_getinfo and dbg_getinfo(3, "S")
@@ -168,7 +172,7 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig): string {
           if type(ld) == "string" then
             return orig_load(ld, sanitize_chunkname(ld, source), mode, env)
           end
-          return orig_load(ld, sanitize_chunkname(nil, source), mode, env)
+          return orig_load(ld, sanitize_chunkname(nil, source), "t", env)
         end
       end
 
@@ -185,11 +189,8 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig): string {
           if not src:find("^@/usr/local/openresty/") then
             error("Blocked in ALOHA Safe Mode: restricted module access is disabled: " .. mod_s)
           end
-          if mod_s == "ffi" then
-            cached_ffi = cached_ffi or orig_require("ffi")
-            package.loaded.ffi = nil
-            return cached_ffi
-          end
+          if mod_s == "ffi" then return cached_ffi end
+          if mod_s == "jit" then return cached_jit end
         end
         local res = orig_require(mod)
         package.loaded.ffi = nil
@@ -243,7 +244,7 @@ http {
   server_tokens off;
   client_max_body_size 10m;
 
-  access_log ${cfg.runtimeDir}/logs/access.log;
+  access_log off;
   client_body_temp_path ${cfg.runtimeDir}/client_body_temp;
   proxy_temp_path ${cfg.runtimeDir}/proxy_temp;
   fastcgi_temp_path ${cfg.runtimeDir}/fastcgi_temp;
@@ -259,7 +260,7 @@ http {
   }
 
   server {
-    listen unix:${cfg.socketPath};
+    listen ${standaloneExport ? "8080" : "unix:" + cfg.socketPath};
     charset utf-8;
 
     location /static/ {
@@ -390,7 +391,9 @@ export class OpenRestyManager extends EventEmitter {
       }
       if (!running) await clearStaleSocket(cfg.socketPath);
     }
-    if (running && prevConf === nextConf && previous?.siteName === cfg.siteName && previous.safeMode === cfg.safeMode) {
+    if (running && prevConf === nextConf && previous &&
+        (Object.keys(cfg) as Array<keyof OpenRestyInstanceConfig>).every(key => previous[key] === cfg[key]) &&
+        (Object.keys(previous) as Array<keyof OpenRestyInstanceConfig>).every(key => previous[key] === cfg[key])) {
       // With lua_code_cache off, Lapis/Lua changes take effect on the next request without HUP.
       if (cfg.codeCache === "on") {
         const oldWorkers = status.pid ? this.listChildPids(status.pid) : [];
@@ -439,12 +442,21 @@ export class OpenRestyManager extends EventEmitter {
     await this.startOrReload(cfg);
   }
 
+  async stop(id: RuntimeServiceSpec["id"]): Promise<void> {
+    await this.backend.stopService(id);
+    const cfg = this.configs.get(id);
+    if (cfg) this.logOffsets.delete(join(cfg.runtimeDir, "logs", "error.log"));
+    this.configs.delete(id);
+  }
+
   async stopAll(): Promise<void> {
+    await this.previewOperation?.catch(() => undefined);
+    this.configs.clear();
+    this.logOffsets.clear();
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    await this.previewOperation?.catch(() => undefined);
     await this.backend.shutdown();
   }
 
@@ -467,7 +479,12 @@ export class OpenRestyManager extends EventEmitter {
     if (anyCfg) {
       const errLog = join(anyCfg.runtimeDir, "logs", "error.log");
       if (existsSync(errLog)) {
-        errDetail = readFileSync(errLog, "utf8").slice(-800);
+        const fd = openSync(errLog, "r");
+        try {
+          const tail = Buffer.alloc(800);
+          const n = readSync(fd, tail, 0, tail.length, Math.max(0, statSync(errLog).size - tail.length));
+          errDetail = tail.toString("utf8", 0, n);
+        } finally { closeSync(fd); }
       }
     }
     throw new Error(`OpenResty socket ${socketPath} did not answer within ${timeoutMs}ms. ${errDetail}`);

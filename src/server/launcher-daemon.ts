@@ -1,10 +1,12 @@
 import { terminalJobsRunning } from "./runtime/terminal-activity.js";
 import net from "node:net";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { chmodSync, chownSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { detached, killGroup } from "./runtime/child-group.js";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { runAcpSession } from "./agents/acp-adapter.js";
 import type {
   RuntimeAcpSpec,
@@ -63,6 +65,8 @@ const ALLOWED_APP_ENV_VARS = new Set([
   "ALOHA_LIVE_ORIGIN",
   "CLOUDRON_POSTGRESQL_URL",
   "LAPIS_ENVIRONMENT",
+]);
+const ALLOWED_AGENT_ENV_VARS = new Set([
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_API_KEY",
   "OPENAI_BASE_URL",
@@ -119,21 +123,20 @@ function lookupId(cmd: "id" | "getent", args: string[], fallback: number): numbe
 
 export class LauncherDaemon {
   private server: net.Server | null = null;
+  private readonly connections = new Set<net.Socket>();
   private readonly services = new Map<string, ChildProcessWithoutNullStreams>();
   private readonly terminals = new Set<ChildProcessWithoutNullStreams>();
 
   constructor(readonly options: LauncherDaemonOptions) {}
 
   private assertValidSandboxIds(): void {
-    if (this.options.useSetpriv && (this.options.appUid <= 0 || this.options.appGid <= 0)) {
-      throw new Error(
-        `Refusing to execute app sandbox with invalid UID/GID (${this.options.appUid}:${this.options.appGid})`
-      );
-    }
-    if (this.options.useSetpriv && (this.options.agentUid <= 0 || this.options.agentGid <= 0)) {
-      throw new Error(
-        `Refusing to execute agent sandbox with invalid UID/GID (${this.options.agentUid}:${this.options.agentGid})`
-      );
+    if (!this.options.useSetpriv) return;
+    const { appUid, agentUid, testUid, appGid, agentGid, testGid, guidanceGid, cloudronGid } = this.options;
+    const users = [appUid, agentUid, testUid];
+    const groups = [appGid, agentGid, testGid, guidanceGid, cloudronGid];
+    if ([...groups,...users].some(id => !id || !Number.isSafeInteger(id) || id < 1 || id >= 0xffffffff) ||
+        new Set(users).size !== users.length || new Set(groups).size !== groups.length) {
+      throw Error("Invalid or overlapping sandbox UID/GID");
     }
   }
 
@@ -150,10 +153,10 @@ export class LauncherDaemon {
       return {
         bin: "setpriv",
         fullArgs: [
-          `--reuid=${role === "agent" ? this.options.agentUid : this.options.testUid ?? 2002}`,
-          `--regid=${role === "test" ? this.options.testGid ?? 2002 : this.options.agentGid}`,
+          `--reuid=${role === "agent" ? this.options.agentUid : this.options.testUid}`,
+          `--regid=${role === "test" ? this.options.testGid : this.options.agentGid}`,
           // Only agent processes may read Studio project memory. Preview shares the workspace group.
-          role === "agent" ? "--groups=" + (this.options.guidanceGid ?? 2003) : "--clear-groups",
+          role === "agent" ? "--groups=" + this.options.guidanceGid : "--clear-groups",
           "--no-new-privs",
           "--",
           command,
@@ -178,42 +181,13 @@ export class LauncherDaemon {
   private sanitizeAppEnv(env: Record<string, string>, role: "app" | "agent" = "app"): NodeJS.ProcessEnv {
     const allowed: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) {
-      if (typeof v === "string" && ALLOWED_APP_ENV_VARS.has(k)) {
+      if (typeof v === "string" && (role === "agent" ? ALLOWED_AGENT_ENV_VARS : ALLOWED_APP_ENV_VARS).has(k)) {
         allowed[k] = v;
       }
     }
     const runtimeBin = dirname(process.execPath);
     if (role === "agent") {
       const home = resolve(this.options.agentHome);
-      if (process.env.ALOHA_STANDALONE !== "1") try {
-        const agyCfgDir = `${home}/.gemini/antigravity-cli`;
-        const agyCfgFile = `${agyCfgDir}/settings.json`;
-        if (!existsSync(agyCfgFile)) {
-          mkdirSync(agyCfgDir, { recursive: true, mode: 0o700 });
-          writeFileSync(agyCfgFile, JSON.stringify({ agentMode: "accept-edits" }, null, 2) + "\n", {
-            encoding: "utf8",
-            mode: 0o600
-          });
-          if (this.options.useSetpriv) {
-            chownSync(`${home}/.gemini`, this.options.agentUid, this.options.agentGid);
-            chownSync(agyCfgDir, this.options.agentUid, this.options.agentGid);
-            chownSync(agyCfgFile, this.options.agentUid, this.options.agentGid);
-          }
-        }
-        const bashrcFile = `${home}/.bashrc`;
-        if (!existsSync(bashrcFile)) {
-          writeFileSync(
-            bashrcFile,
-            "export PS1='\\[\\e[38;5;43m\\]aloha\\[\\e[0m\\]:\\[\\e[38;5;249m\\]\\W\\[\\e[0m\\]\\$ '\n",
-            { encoding: "utf8", mode: 0o600 }
-          );
-          if (this.options.useSetpriv) {
-            chownSync(bashrcFile, this.options.agentUid, this.options.agentGid);
-          }
-        }
-      } catch {
-        // best-effort pre-seed; never block agent spawn
-      }
       allowed.HOME = home;
       allowed.XDG_CONFIG_HOME = `${home}/.config`;
       allowed.XDG_DATA_HOME = `${home}/.local/share`;
@@ -240,7 +214,7 @@ export class LauncherDaemon {
     this.services.delete(id);
     await new Promise<void>((resolvePromise) => {
       const timer = setTimeout(() => {
-        child.kill("SIGKILL");
+        killGroup(child);
         resolvePromise();
       }, 3000);
       child.once("exit", () => {
@@ -273,7 +247,7 @@ export class LauncherDaemon {
     const child = spawn(bin, fullArgs, {
       cwd: spec.cwd,
       env: this.sanitizeAppEnv(spec.env),
-      stdio: ["pipe", "pipe", "pipe"]
+      detached, stdio: ["pipe", "pipe", "pipe"]
     });
     child.stdout.on("data", () => undefined);
     child.stderr.on("data", () => undefined);
@@ -310,7 +284,7 @@ export class LauncherDaemon {
     });
   }
 
-  private async runTask(spec: RuntimeOneShotSpec): Promise<{
+  private async runTask(spec: RuntimeOneShotSpec, signal?: AbortSignal): Promise<{
     exitCode: number;
     stdout: string;
     stderr: string;
@@ -335,15 +309,20 @@ export class LauncherDaemon {
       const child = spawn(bin, fullArgs, {
         cwd: spec.cwd,
         env,
-        stdio: ["pipe", "pipe", "pipe"]
+        detached, stdio: ["pipe", "pipe", "pipe"]
       });
+      const abort = () => killGroup(child);
+      signal?.addEventListener("abort", abort, { once: true });
+      child.once("close", () => signal?.removeEventListener("abort", abort));
+      child.stdin.on("error", abort);
+      if (signal?.aborted) abort();
       let stdout = "";
       let stderr = "";
       let timedOut = false;
 
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGKILL");
+        killGroup(child);
       }, timeoutMs);
 
       child.stdout.on("data", (d: Buffer) => {
@@ -363,7 +342,6 @@ export class LauncherDaemon {
 
       if (spec.stdin !== undefined) {
         // A CLI may reject its flags and close stdin before all images arrive.
-        child.stdin.on("error", () => child.kill("SIGKILL"));
         child.stdin.write(spec.stdin);
       }
       child.stdin.end();
@@ -394,8 +372,9 @@ export class LauncherDaemon {
         },
         "agent"
       ),
-      stdio: ["pipe", "pipe", "pipe"]
+      detached, stdio: ["pipe", "pipe", "pipe"]
     });
+    child.stdin.on("error", () => socket.destroy());
     this.terminals.add(child);
     let ended = false;
 
@@ -467,15 +446,21 @@ export class LauncherDaemon {
 
     socket.on("close", () => {
       ended = true;
-      if (child.exitCode === null && !child.killed) {
+      if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
       }
     });
   }
 
-  private async handleMessage(msg: Record<string, unknown>, notify?: (event: unknown)=>void): Promise<Record<string, unknown>> {
+  private async handleMessage(msg: Record<string, unknown>, notify?: (event: unknown)=>void, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const op = msg.op;
-    if (op === "terminal_busy") return { ok: true, busy: terminalJobsRunning(this.terminals) };
+    if (op === "terminal_busy") return { ok: true, busy: await terminalJobsRunning(this.terminals) };
+    if (op === "prepare_workspace") {
+      const script = fileURLToPath(new URL("../../scripts/prepare-workspace.mjs", import.meta.url));
+      const { bin, fullArgs } = this.buildSpawnCommand(process.execPath, [script, resolve(this.options.allowedAppRoot, "repo")], "agent");
+      await promisify(execFile)(bin, fullArgs, { timeout: 15_000, env: { PATH: "/usr/bin:/bin" }, signal });
+      return { ok: true };
+    }
     if (op === "ping") {
       return { ok: true, pong: true };
     }
@@ -491,7 +476,7 @@ export class LauncherDaemon {
       const id = String(msg.id ?? "");
       const signal = String(msg.signal ?? "HUP");
       const child = this.services.get(id);
-      if (child && !child.killed && (signal === "HUP" || signal === "TERM" || signal === "QUIT")) {
+      if (child && child.exitCode === null && child.signalCode === null && (signal === "HUP" || signal === "TERM" || signal === "QUIT")) {
         child.kill(`SIG${signal}`);
       }
       return { ok: true };
@@ -501,12 +486,12 @@ export class LauncherDaemon {
       const child = this.services.get(id);
       return {
         ok: true,
-        running: Boolean(child && child.exitCode === null && !child.killed),
+        running: Boolean(child && child.exitCode === null && child.signalCode === null),
         pid: child?.pid ?? null
       };
     }
     if (op === "run_task") {
-      const res = await this.runTask(msg.spec as RuntimeOneShotSpec);
+      const res = await this.runTask(msg.spec as RuntimeOneShotSpec, signal);
       return { ok: true, ...res };
     }
     if (op === "run_acp") {
@@ -532,6 +517,7 @@ export class LauncherDaemon {
         referenceImages: spec.referenceImages,
         idleMs: spec.idleMs,
         onActivity: notify,
+        signal,
         timeoutMs: spec.timeoutMs
       });
       return { ok: true, ...res };
@@ -545,6 +531,13 @@ export class LauncherDaemon {
     rmSync(this.options.socketPath, { force: true });
 
     const server = net.createServer((socket) => {
+      const controller = new AbortController();
+      this.connections.add(socket);
+      socket.on("error", () => socket.destroy());
+      socket.once("close", () => {
+        this.connections.delete(socket);
+        controller.abort();
+      });
       let buffer = "";
       let streamingMode = false;
       const onInitialData = (chunk: Buffer) => {
@@ -561,6 +554,7 @@ export class LauncherDaemon {
         let parsed: Record<string, unknown>;
         try {
           parsed = JSON.parse(line) as Record<string, unknown>;
+          if (!parsed || typeof parsed !== "object") throw Error("Invalid request");
         } catch {
           socket.end(JSON.stringify({ ok: false, error: "Invalid JSON" }) + "\n");
           return;
@@ -568,17 +562,20 @@ export class LauncherDaemon {
         if (parsed.op === "open_terminal") {
           streamingMode = true;
           socket.off("data", onInitialData);
-          this.attachTerminalSession(socket, parsed.spec as RuntimeTerminalSpec);
+          try {
+            this.attachTerminalSession(socket, parsed.spec as RuntimeTerminalSpec);
+          } catch {
+            socket.end(JSON.stringify({ ok: false, error: "Invalid terminal request" }) + "\n");
+          }
           return;
         }
         socket.off("data", onInitialData);
-        socket.on("error", () => socket.destroy());
         let lastUpdate = 0;
         void this.handleMessage(parsed, activity => {
           if (socket.destroyed || (Date.now()-lastUpdate < 500 && (activity as {kind:string}).kind !== "plan")) return;
           lastUpdate = Date.now();
           socket.write(JSON.stringify({activity}) + "\n");
-        })
+        }, controller.signal)
           .then((res) => socket.end(JSON.stringify(res) + "\n"))
           .catch((err) => {
             socket.end(
@@ -604,6 +601,7 @@ export class LauncherDaemon {
   }
 
   async close(): Promise<void> {
+    for (const socket of this.connections) socket.destroy();
     if (this.server) {
       await new Promise<void>((resolvePromise) => this.server?.close(() => resolvePromise()));
       this.server = null;
@@ -625,19 +623,19 @@ export function createDefaultLauncherOptions(env: NodeJS.ProcessEnv = process.en
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
   const runDir = env.ALOHA_RUN_DIR || "/run/aloha";
   const dataDir = env.ALOHA_DATA_DIR || "/app/data";
-  const appUid = Number.parseInt(env.ALOHA_APP_UID || "", 10) || lookupId("id", ["-u", "aloha-app"], 2000);
-  const appGid = Number.parseInt(env.ALOHA_APP_GID || "", 10) || lookupId("id", ["-g", "aloha-app"], 2000);
+  const appUid = Number(env.ALOHA_APP_UID ?? lookupId("id", ["-u", "aloha-app"], 2000));
+  const appGid = Number(env.ALOHA_APP_GID ?? lookupId("id", ["-g", "aloha-app"], 2000));
   return {
     socketPath: env.ALOHA_LAUNCHER_SOCKET || `${runDir}/launcher.sock`,
     appUid,
     appGid,
-    testUid: Number(env.ALOHA_TEST_UID) || 2002,
-    testGid: Number(env.ALOHA_TEST_GID) || 2002,
-    guidanceGid: Number(env.ALOHA_GUIDANCE_GID) || 2003,
-    agentUid: Number.parseInt(env.ALOHA_AGENT_UID || "", 10) || lookupId("id", ["-u", "aloha-agent"], appUid),
-    agentGid: Number.parseInt(env.ALOHA_AGENT_GID || "", 10) || lookupId("id", ["-g", "aloha-agent"], appGid),
+    testUid: Number(env.ALOHA_TEST_UID ?? 2002),
+    testGid: Number(env.ALOHA_TEST_GID ?? 2002),
+    guidanceGid: Number(env.ALOHA_GUIDANCE_GID ?? 2003),
+    agentUid: Number(env.ALOHA_AGENT_UID ?? lookupId("id", ["-u", "aloha-agent"], 2001)),
+    agentGid: Number(env.ALOHA_AGENT_GID ?? lookupId("id", ["-g", "aloha-agent"], 2001)),
     agentHome: env.ALOHA_AGENT_HOME || `${dataDir}/agent-home`,
-    cloudronGid: Number.parseInt(env.ALOHA_CLOUDRON_GID || "", 10) || lookupId("id", ["-g", "cloudron"], 1000),
+    cloudronGid: Number(env.ALOHA_CLOUDRON_GID ?? lookupId("id", ["-g", "cloudron"], 1000)),
     useSetpriv: isRoot && env.ALOHA_DISABLE_SETPRIV !== "1",
     allowedAppRoot: `${dataDir}/app`,
     toolsRoot: `${dataDir}/tools`

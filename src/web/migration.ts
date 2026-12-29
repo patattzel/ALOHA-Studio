@@ -1,3 +1,4 @@
+import {tabPrefs} from "./preferences.js";
 import {showRunConsole} from "./run-console.js";
 import { requestJson, studioApi } from "./api.js";
 import { startMigration, migrationStatus } from "./migration-build.js";
@@ -60,10 +61,10 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     back?: () => void,
   ) {
     dialog.innerHTML = `<header><h2 id="migration-heading">${escape(label)}</h2>
-      <button id="mi-close" class="btn btn-ghost btn-sm" aria-label="Close migration">Close</button></header>
+      <button type="button" id="mi-close" class="btn btn-ghost btn-sm" aria-label="Close migration">Close</button></header>
       <section>${content}<div role="alert" id="mi-error"></div></section>
-      <footer>${back ? '<button class="btn" id="mi-back">Back</button>' : ""}
-      <button id="mi-next" class="btn btn-primary">${escape(action)}</button></footer>`;
+      <footer>${back ? '<button type="button" class="btn" id="mi-back">Back</button>' : ""}
+      <button type="button" id="mi-next" class="btn btn-primary">${escape(action)}</button></footer>`;
     $("close").onclick = () => dialog.close();
     if (back) $("back").onclick = back;
     const next = $("next");
@@ -98,8 +99,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     show(
       "Migrate a site",
       `<p>Rebuild a site you own or have permission to use. Review the source, choose a close match or answer questions, then approve a draft.</p>
-      <div class="ob-option-grid"><button id="mi-url" class="ob-option ${archive ? "" : "is-active"}">Clone from URL</button>
-      <button id="mi-zip" class="ob-option ${archive ? "is-active" : ""}">Import ZIP</button></div>
+      <div class="ob-option-grid"><button type="button" id="mi-url" class="ob-option ${archive ? "" : "is-active"}">Clone from URL</button>
+      <button type="button" id="mi-zip" class="ob-option ${archive ? "is-active" : ""}">Import ZIP</button></div>
       ${
         archive
           ? `<label>Site export or project folder<input type="file" id="mi-file" accept=".zip,application/zip"></label>
@@ -279,7 +280,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       `Question ${i + 1} of ${topics.length}`,
       `<small>${escape(warning || (ai ? "AI interview" : "Guided interview"))}</small>
       <label>${escape(item.question)}<textarea id="mi-answer" rows="4" class="textarea" maxlength="800" placeholder="Your decision…">${escape(exchanges[i]?.answer ?? "")}</textarea></label>
-      ${item.recommendation ? `<button id="mi-suggest" class="ob-option">Use suggestion, ${escape(item.recommendation)}</button>` : ""}`,
+      ${item.recommendation ? `<button type="button" id="mi-suggest" class="ob-option">Use suggestion, ${escape(item.recommendation)}</button>` : ""}`,
       last ? "Review brief" : "Next question",
       async () => {
         const answer = $<HTMLTextAreaElement>("answer").value.trim();
@@ -321,7 +322,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       ${recipient ? `<p>Contact notices after publishing, <strong>${escape(recipient)}</strong></p>` : ""}
       ${canName ? `<label><input type="checkbox" id="mi-project-name" ${nameProject ? "checked" : ""}> Use the agent’s site name for this project after checks pass. This can also update default sharing metadata.</label>` : ""}
       <label>Migration brief<textarea id="mi-brief" class="textarea" rows="10" readonly>${escape(brief)}</textarea></label>
-      <button class="btn btn-sm" id="mi-copy">Copy for another agent</button>
+      <button type="button" class="btn btn-sm" id="mi-copy">Copy for another agent</button>
       <label><input type="checkbox" id="mi-confirm"> I reviewed the source. ${switchMode ? "Switch this project to review before publishing and keep that setting." : "Keep the changes in preview."}</label>`,
       "Build draft",
       async () => {
@@ -338,7 +339,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         if (result === "completed") complete();
         else {
           try {
-            sessionStorage.setItem(sessionKey, requestId);
+            tabPrefs.setItem(sessionKey, requestId);
           } catch {
             /* storage disabled */
           }
@@ -364,7 +365,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   }
   function forget() {
     try {
-      sessionStorage.removeItem(sessionKey);
+      tabPrefs.removeItem(sessionKey);
     } catch {
       /* storage disabled */
     }
@@ -423,7 +424,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     }
     show(
       "Check migration",
-      '<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p><button class="btn" id="mi-reset">Forget this request</button>',
+      '<p>Completion is unconfirmed. Check this request again or open History before starting another build.</p><button type="button" class="btn" id="mi-reset">Forget this request</button>',
       "Check status",
       async () => {
         void follow(id);
@@ -436,7 +437,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   }
   let saved;
   try {
-    saved = sessionStorage.getItem(sessionKey);
+    saved = tabPrefs.getItem(sessionKey);
   } catch {
     /* storage disabled */
   }

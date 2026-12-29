@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.1] - 2026-12-29
+
+- Restrict editor access, separate draft scripts from Studio and tighten guest, mail and provider boundaries. Existing owners retain access. For new Cloudron installations configure an allowed owner or use an administrator group.
+- Protect draft workflows, improve restore and database handling, cap proxy traffic and release inactive runtime slots. Automatic healing starts off for new sites.
+- Load terminals on demand, improve keyboard navigation, preserve unsaved edits and recover from blocked browser storage.
+- Verify Linux tests and a read-only container before publishing a release. See the [operations guide](https://patattzel.github.io/ALOHA-Studio/operations.html).
+
 ## [0.18.0] - 2026-12-29
 
 - Explore self-hosted Insights with whole-site coverage, exclusions, goals, ordered funnels, comparison dates, optional device and source groups and configurable retention. Counting starts off. Existing selections stay in place. Try sample data without enabling collection.

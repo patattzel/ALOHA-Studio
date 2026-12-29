@@ -47,7 +47,7 @@ export class EventsDb {
   constructor(readonly dbPath: string) {
     mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(dbPath);
-    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.migrate();
@@ -211,10 +211,31 @@ export class EventsDb {
         description TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_invites ON invites(scope,created_at);
+      CREATE INDEX IF NOT EXISTS idx_chat_messages ON chat_messages(created_at);
+      CREATE INDEX IF NOT EXISTS idx_activity_cards ON activity_cards(timestamp);
+      CREATE INDEX IF NOT EXISTS idx_agent_runs ON agent_runs(started_at);
+      CREATE INDEX IF NOT EXISTS idx_budget_ledger ON budget_ledger(created_at,cost_usd);
+      CREATE INDEX IF NOT EXISTS idx_error_events ON error_events(last_seen_at);
+      CREATE INDEX IF NOT EXISTS idx_mail_logs ON mail_logs(created_at);
+      CREATE INDEX IF NOT EXISTS idx_cron_runs ON cron_runs(started_at);
     `);
   }
 
+  private readonly cache = new Map<string,unknown>();
+  private readonly logs = new Map<string,string>();
+  private flushTimer?:NodeJS.Timeout;
+  private readonly housekeeping=setInterval(()=>{
+    // Keep history, chat, invoices and drafts. Only retire operational diagnostics.
+    try{
+      this.db.exec("UPDATE agent_runs SET raw_log='' WHERE raw_log<>'' AND finished_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days'); DELETE FROM activity_cards WHERE timestamp<strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days'); DELETE FROM mail_logs WHERE created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days'); PRAGMA wal_checkpoint(PASSIVE)");
+    }catch{console.warn("Diagnostic retention deferred")}
+  },86400000).unref();
+
   close(): void {
+    clearInterval(this.housekeeping);
+    clearTimeout(this.flushTimer);
+    this.flushLogs();
     this.db.close();
   }
 
@@ -255,12 +276,15 @@ export class EventsDb {
   }
 
   getSetting<T>(key: string): T | null {
+    const cached=key==="site_config" || key==="page_counts_v1";
+    if(cached && this.cache.has(key))return structuredClone(this.cache.get(key)) as T|null;
     const row = this.db
       .prepare("SELECT value FROM kv_settings WHERE key = ?")
       .get(key) as { value: string } | undefined;
-    if (!row) return null;
     try {
-      return JSON.parse(row.value) as T;
+      const result = row ? JSON.parse(row.value) as T : null;
+      if(cached)this.cache.set(key,structuredClone(result));
+      return result;
     } catch {
       return null;
     }
@@ -275,6 +299,7 @@ export class EventsDb {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
       )
       .run(key, JSON.stringify(value), now);
+    this.cache.delete(key);
   }
 
   getSiteConfig(): SiteConfig | null {
@@ -439,16 +464,22 @@ export class EventsDb {
     return record;
   }
 
-  appendAgentRunLog(runId: string, chunk: string): void {
-    const row = this.db
-      .prepare("SELECT raw_log FROM agent_runs WHERE id = ?")
-      .get(runId) as { raw_log: string } | undefined;
-    if (!row) return;
-    const combined = (row.raw_log + chunk).slice(-32_000);
-    this.db.prepare("UPDATE agent_runs SET raw_log = ? WHERE id = ?").run(combined, runId);
+  appendAgentRunLog(runId:string,chunk:string):void {
+    this.logs.set(runId,((this.logs.get(runId)??"")+chunk).slice(-32000));
+    if(!this.flushTimer)this.flushTimer=setTimeout(()=>{
+      this.flushTimer=undefined;
+      try{this.flushLogs()}catch{console.warn("Agent diagnostics flush deferred")}
+    },100).unref();
+  }
+
+  private flushLogs(){
+    if(!this.logs.size)return;
+    const statement=this.db.prepare("UPDATE agent_runs SET raw_log=substr(raw_log || ?,-32000) WHERE id=?");
+    for(const [id,chunk] of this.logs){statement.run(chunk,id);this.logs.delete(id)}
   }
 
   finishAgentRun(runId: string, status: AgentRunRecord["status"], costUsd: number): void {
+    this.flushLogs();
     this.db
       .prepare("UPDATE agent_runs SET status = ?, cost_usd = ?, finished_at = ? WHERE id = ?")
       .run(status, costUsd, new Date().toISOString(), runId);
@@ -465,6 +496,7 @@ export class EventsDb {
   }
 
   listRecentAgentRuns(limit = 20): AgentRunRecord[] {
+    this.flushLogs();
     const rows = this.db
       .prepare(
         `SELECT id, adapter, provider, model, trigger, status, raw_log, cost_usd, started_at, finished_at
@@ -516,15 +548,16 @@ export class EventsDb {
     runCountToday: number;
   } {
     const dayPrefix = new Date().toISOString().slice(0, 10);
+    const tomorrow=new Date(Date.parse(dayPrefix)+86400000).toISOString().slice(0,10);
     const todayRow = this.db
-      .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM budget_ledger WHERE created_at LIKE ?")
-      .get(`${dayPrefix}%`) as { total: number };
+      .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM budget_ledger WHERE created_at >= ? AND created_at < ?")
+      .get(dayPrefix,tomorrow) as { total: number };
     const totalRow = this.db
       .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM budget_ledger")
       .get() as { total: number };
     const runsRow = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM agent_runs WHERE started_at LIKE ?")
-      .get(`${dayPrefix}%`) as { cnt: number };
+      .prepare("SELECT COUNT(*) AS cnt FROM agent_runs WHERE started_at >= ? AND started_at < ?")
+      .get(dayPrefix,tomorrow) as { cnt: number };
 
     return {
       todayUsd: Math.round((todayRow?.total ?? 0) * 10000) / 10000,
@@ -1292,6 +1325,11 @@ export class EventsDb {
       this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  getInviteById(id:string,scope:"studio"|"live") {
+    return this.db.prepare("SELECT id,expires_at AS expiresAt,revoked_at AS revokedAt FROM invites WHERE id=? AND scope=?")
+      .get(id,scope) as {id:string;expiresAt:string;revokedAt:string|null}|undefined;
   }
 
   listInvites(scope?: "studio" | "live"): InviteSummary[] {

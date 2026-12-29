@@ -7,7 +7,7 @@ export default defineConfig({
   build: {
     outDir: resolve(__dirname, "dist/web"),
     emptyOutDir: true,
-    sourcemap: true
+    sourcemap: false
   },
   server: {
     port: 5173,

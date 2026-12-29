@@ -1,3 +1,5 @@
+import {editorDocument,validTab} from "./security/studio-tab.js";
+import {getTrustedClientIp} from "./app-router.js";
 import { editLiteral } from "./inline-text.js";
 import { parseFiles } from "./agents/chat-files.js";
 import { defaultProjectName } from "../shared/migration.js";
@@ -195,12 +197,15 @@ export class StudioServer {
     this.cliManager = new CliManager({
       tools: options.toolsDir, runtime: options.runtimeBackend,
       cwd: resolve(options.timeMachine.options.appRepoDir, ".."),
-      busy: () => options.orchestrator.isBusy() || this.wsTerminals.size > 0 ||
+      busy: () => options.orchestrator.isBusy() || this.wsTerminals.size > 0 || Array.from(this.persistentTerminals.values()).some(t=>t.running) ||
         Array.from(this.agyLoginSessions.values()).some(session => !session.done)
     });
     this.app.disable("x-powered-by");
     this.app.use((req, res, next) => {
-      const p = req.path || "/";
+      const p = req.path.toLowerCase() || "/";
+      if(req.get("service-worker") || req.get("sec-fetch-dest")==="serviceworker"){
+        res.sendStatus(403);return;
+      }
       const isStudioRoute =
         p === "/_studio" ||
         p.startsWith("/_studio/") ||
@@ -208,11 +213,18 @@ export class StudioServer {
         p.startsWith("/auth/") ||
         p === "/health";
       if (isStudioRoute) {
+        res.setHeader("Cross-Origin-Opener-Policy","same-origin");
         res.setHeader("X-Frame-Options", "DENY");
         res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
         res.setHeader("Referrer-Policy", "no-referrer");
       }
       res.setHeader("X-Content-Type-Options", "nosniff");
+      next();
+    });
+    this.app.use(["/api","/auth"],(req,res,next)=>{
+      if((req.baseUrl.toLowerCase()==="/api" || req.method!=="GET") && !validTab(req)){
+        res.status(403).json({error:"Open Studio in a new tab or reload to reconnect."});return;
+      }
       next();
     });
     this.app.use("/api", express.json({ limit: "12mb" }));
@@ -251,8 +263,9 @@ export class StudioServer {
 
   private resolveStudioRole(user: StudioUser, claimOwnerIfUnset = true): StudioRole | null {
     if (user.authMode === "invite") {
+      if(!user.inviteId)return null;
       if (user.inviteId) {
-        const inv = this.options.eventsDb.listInvites("studio").find((i) => i.id === user.inviteId);
+        const inv = this.options.eventsDb.getInviteById(user.inviteId,"studio");
         if (!inv || inv.revokedAt || new Date(inv.expiresAt).getTime() <= Date.now()) {
           return null;
         }
@@ -296,7 +309,7 @@ export class StudioServer {
     }
 
     let ownerSub = this.options.eventsDb.getSetting<string>("studio_owner_sub");
-    if (!ownerSub && claimOwnerIfUnset) {
+    if (!ownerSub && claimOwnerIfUnset && user.groups?.some(g=>["admin","admins","owners"].includes(g.toLowerCase()))) {
       this.options.eventsDb.setSetting("studio_owner_sub", user.id);
       ownerSub = user.id;
     }
@@ -323,6 +336,7 @@ export class StudioServer {
 
   private requiredRoleForApi(method: string, path: string): StudioRole {
     const m = method.toUpperCase();
+    path=path.toLowerCase().replace(/\/+$/,"");
     // Admin-only routes (secrets, publishing, restore, CLI/terminal, settings, invites/roles, git sync, alerts, cleanup)
     if (
       /^\/onboarding\/?$/i.test(path) ||
@@ -536,7 +550,7 @@ export class StudioServer {
     });
 
     this.app.get("/auth/live-handoff", async (req, res) => {
-      const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
+      const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps?.(req));
       if (!user) {
         if (this.options.studioAuth.isOidcConfigured()) {
           res.redirect(`/auth/login?returnTo=${encodeURIComponent(sanitizeRelativePath(req.originalUrl))}`);
@@ -585,7 +599,7 @@ export class StudioServer {
         const { user, sessionToken } = await this.options.studioAuth.loginWithDevAuth({
           username: typeof req.body?.username === "string" ? req.body.username : undefined,
           password: typeof req.body?.password === "string" ? req.body.password : undefined
-        });
+        },getTrustedClientIp(req));
         const isHttps = this.options.studioAuth.detectHttps(req);
         res.append(
           "Set-Cookie",
@@ -604,6 +618,7 @@ export class StudioServer {
       }
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append("Set-Cookie", this.options.studioAuth.buildClearSessionCookieHeader(isHttps));
+      if(isHttps)res.append("Set-Cookie",this.options.studioAuth.buildClearSessionCookieHeader(false));
       res.json({ ok: true });
     });
 
@@ -644,7 +659,7 @@ export class StudioServer {
 
     // 3. Protect all /api/* endpoints behind authenticated, authorized Studio session + RBAC + CSRF guards
     this.app.use("/api", async (req, res, next) => {
-      const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
+      const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps?.(req));
       if (!user) {
         res.status(401).json({
           error: "Authentication required",
@@ -817,7 +832,7 @@ export class StudioServer {
                 commitSha: outcome.checkpoint?.sha ?? null
               });
               this.broadcast({ type: "chat", message: aMsg });
-            });
+            }).catch(()=>console.warn("Initial draft run interrupted"));
           runId = "queued";
         }
 
@@ -1355,10 +1370,10 @@ export class StudioServer {
       }
     });
 
-    this.app.post("/api/data/users", (req, res) => {
+    this.app.post("/api/data/users", async (req, res) => {
       try {
         const body = (req.body ?? {}) as Record<string, unknown>;
-        const user = this.options.dataInspector.createAppUser({
+        const user = await this.options.dataInspector.createAppUser({
           email: String(body.email ?? ""),
           displayName: String(body.display_name ?? body.displayName ?? ""),
           password: String(body.password ?? ""),
@@ -1371,7 +1386,7 @@ export class StudioServer {
       }
     });
 
-    this.app.patch("/api/data/users", (req, res) => {
+    this.app.patch("/api/data/users", async (req, res) => {
       try {
         const body = (req.body ?? {}) as Record<string, unknown>;
         const id = Number(body.id);
@@ -1379,7 +1394,7 @@ export class StudioServer {
           res.status(400).json({ error: "User id is required" });
           return;
         }
-        const user = this.options.dataInspector.updateAppUser(id, {
+        const user = await this.options.dataInspector.updateAppUser(id, {
           role: body.role === "admin" || body.role === "member" ? body.role : undefined,
           disabled: typeof body.disabled === "number" ? body.disabled !== 0 : typeof body.disabled === "boolean" ? body.disabled : undefined,
           displayName: typeof body.display_name === "string" ? body.display_name : undefined,
@@ -1392,7 +1407,7 @@ export class StudioServer {
       }
     });
 
-    this.app.delete("/api/data/users", (req, res) => {
+    this.app.delete("/api/data/users", async (req, res) => {
       try {
         const id = Number(req.body?.id ?? req.query.id);
         if (!Number.isFinite(id)) {
@@ -1538,7 +1553,7 @@ export class StudioServer {
         }
 
         if (typeof body.sitePassword === "string" && body.sitePassword.trim().length > 0) {
-          this.options.vault.setSecret("SITE_VISITOR_PASSWORD_HASH", hashScryptPassword(body.sitePassword));
+          this.options.vault.setSecret("SITE_VISITOR_PASSWORD_HASH", await hashScryptPassword(body.sitePassword));
         }
 
         // An OAuth status check can overlap a live switch. Preserve publication state.
@@ -1604,14 +1619,14 @@ export class StudioServer {
       }
     });
 
-    this.app.post("/api/ai-profile/export", (req, res) => {
+    this.app.post("/api/ai-profile/export", async (req, res) => {
       try {
         const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : "";
         const includeSecrets = req.body?.includeSecrets !== false;
         const config = this.options.getSiteConfig();
         const secrets = includeSecrets ? this.options.vault.getAllSecretsMap() : {};
         delete secrets.SITE_VISITOR_PASSWORD_HASH;
-        const encryptedProfile = exportEncryptedAiProfile(passphrase, {
+        const encryptedProfile = await exportEncryptedAiProfile(passphrase, {
           agentConfig: config.agentConfig,
           dailyBudgetUsd: config.dailyBudgetUsd,
           allowedInternalHosts: config.allowedInternalHosts,
@@ -1623,11 +1638,11 @@ export class StudioServer {
       }
     });
 
-    this.app.post("/api/ai-profile/import", (req, res) => {
+    this.app.post("/api/ai-profile/import", async (req, res) => {
       try {
         const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : "";
         const bundle = typeof req.body?.encryptedProfile === "string" ? req.body.encryptedProfile : "";
-        const payload = importEncryptedAiProfile(passphrase, bundle);
+        const payload = await importEncryptedAiProfile(passphrase, bundle);
         const cur = this.options.getSiteConfig();
         const { customCommand: _ignoredCustom, ...safeImportedAgent } = payload.agentConfig;
         const nextConfig: SiteConfig = {
@@ -1797,6 +1812,11 @@ export class StudioServer {
         );
         session.handle = handle;
         this.agyLoginSessions.set(sessionId, session);
+        setTimeout(()=>{
+          if(this.agyLoginSessions.get(sessionId)!==session)return;
+          this.agyLoginSessions.delete(sessionId);
+          session.handle.close();
+        },600000).unref();
 
         // Wait briefly (up to 3.5s) for agy login --no-browser to print the authorization URL
         const deadline = Date.now() + 3500;
@@ -2436,6 +2456,7 @@ export class StudioServer {
             `aloha_draft_aloha_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
           );
         } else if (previewDbPath && existsSync(previewDbPath)) {
+          const personaPassword=await hashScryptPassword(crypto.randomBytes(16).toString("hex"));
           const db = new DatabaseSync(previewDbPath);
           try {
             const hasUsers = db
@@ -2463,7 +2484,7 @@ export class StudioServer {
                   .prepare(
                     "INSERT INTO _aloha_users (email, display_name, password_hash, role, email_verified, disabled, created_at) VALUES (?, ?, ?, ?, 1, 0, ?)"
                   )
-                  .run(email, displayName, hashScryptPassword(crypto.randomBytes(16).toString("hex")), persona, nowIso);
+                  .run(email, displayName, personaPassword, persona, nowIso);
                 userId = Number(ins.lastInsertRowid);
               }
               const rawToken = crypto.randomBytes(32).toString("base64url");
@@ -2692,11 +2713,12 @@ export class StudioServer {
     // 9. Serve compiled Vite Studio frontend under /_studio (WordPress-style single-URL architecture)
     const webDir = resolve(this.options.webDistDir);
     if (existsSync(webDir)) {
-      this.app.use("/_studio", express.static(webDir));
-      this.app.get(/^\/_studio(?:\/.*)?$/, (_req, res, next) => {
+      this.app.get("/_studio",(req,res,next)=>{if(req.path==="/_studio"){res.redirect("/_studio/");return;}next()});
+      this.app.use("/_studio", express.static(webDir,{index:false,redirect:false}));
+      this.app.get(/^\/_studio(?:\/.*)?$/, (req, res, next) => {
         const indexHtml = join(webDir, "index.html");
         if (existsSync(indexHtml)) {
-          res.type("html").send(readFileSync(indexHtml, "utf8"));
+          editorDocument(req,res,readFileSync(indexHtml,"utf8"),this.options.studioAuth.detectHttps(req));
           return;
         }
         next();
@@ -2727,7 +2749,7 @@ export class StudioServer {
         }
         const indexHtml = join(webDir, "index.html");
         if (existsSync(indexHtml)) {
-          res.type("html").send(readFileSync(indexHtml, "utf8"));
+          editorDocument(req,res,readFileSync(indexHtml,"utf8"),this.options.studioAuth.detectHttps(req));
           return;
         }
         next();
@@ -2748,19 +2770,19 @@ export class StudioServer {
       const pathname = (req.url ?? "/").split("?")[0];
       if (pathname !== "/ws") {
         if (this.options.liveUpgradeHandler) {
-          void this.options.liveUpgradeHandler(req, socket, head);
+          void Promise.resolve().then(()=>this.options.liveUpgradeHandler!(req,socket,head)).catch(()=>socket.destroy());
           return;
         }
         socket.destroy();
         return;
       }
-      if (!this.isTrustedStudioOrigin(req.headers.origin, req)) {
+      if (!validTab(req,true) || !this.isTrustedStudioOrigin(req.headers.origin, req)) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
       }
       void this.options.studioAuth
-        .authenticateCookieHeader(req.headers.cookie)
+        .authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps?.(req))
         .then((user) => {
           const wsRole = user ? this.resolveStudioRole(user, false) : null;
           if (!user || !wsRole || !this.wss) {
@@ -2967,6 +2989,7 @@ export class StudioServer {
                       },
                       onExit: (exitCode) => {
                         session.running = false;
+                        if(this.persistentTerminals.get(session.id)===session)this.persistentTerminals.delete(session.id);
                         if (agent) {
                           session.scrollback = "";
                           session.lastUrl = null;
@@ -2983,6 +3006,7 @@ export class StudioServer {
                       },
                       onError: (err) => {
                         session.running = false;
+                        if(this.persistentTerminals.get(session.id)===session)this.persistentTerminals.delete(session.id);
                         for (const sub of session.subscribers) {
                           if (sub.readyState === WebSocket.OPEN) {
                             sub.send(JSON.stringify({ type: "terminal:error", sessionId: session.id, error: err.message }));

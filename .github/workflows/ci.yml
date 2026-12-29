@@ -1,5 +1,12 @@
 name: ALOHA Studio CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 permissions:
   contents: read
 
@@ -29,25 +36,25 @@ jobs:
             *) CODENAME="noble" ;;
           esac
           if [ "${ARCH}" = "arm64" ]; then
-            OR_REPO="http://openresty.org/package/arm64/ubuntu"
+            OR_REPO="https://openresty.org/package/arm64/ubuntu"
           else
-            OR_REPO="http://openresty.org/package/ubuntu"
+            OR_REPO="https://openresty.org/package/ubuntu"
           fi
           echo "deb [arch=${ARCH} signed-by=/usr/share/keyrings/openresty.gpg] ${OR_REPO} ${CODENAME} main" | sudo tee /etc/apt/sources.list.d/openresty.list >/dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openresty
           openresty -v
-          sudo luarocks --lua-version=5.1 install lapis
-          sudo luarocks --lua-version=5.1 install lsqlite3
-          sudo luarocks --lua-version=5.1 install etlua
-          sudo luarocks --lua-version=5.1 install pgmoon
+          sudo bash deploy/install-rocks.sh
 
       - run: npm ci
-      - run: node node_modules/playwright-core/cli.js install --with-deps firefox
+      - run: node node_modules/playwright-core/cli.js install --with-deps firefox webkit
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: node scripts/prepare-guest.mjs && bash scripts/build-kernbox-runtime.sh
       - run: npm test
+        env:
+          ALOHA_TEST_WEBKIT: "1"
       - run: npm run cloudron:verify
 
   container-smoke:
@@ -107,6 +114,11 @@ jobs:
 
           docker exec aloha-ci bash -c '
             set -euo pipefail
+            test ! -e /app/code/src
+            test ! -e /app/code/tsconfig.json
+            grep -q "lua_code_cache on;" /run/aloha/nginx-live/nginx.conf
+            grep -q "lua_code_cache off;" /run/aloha/nginx-preview/nginx.conf
+            test ! -s /run/aloha/nginx-live/logs/access.log
             pgrep -u aloha-app openresty >/dev/null || pgrep -u aloha-app -f nginx >/dev/null
             if setpriv --reuid=2000 --regid=2000 --clear-groups --no-new-privs cat /app/data/studio/events.db >/dev/null 2>&1; then
               echo "ERROR: aloha-app was able to read /app/data/studio/events.db" >&2
@@ -130,5 +142,8 @@ jobs:
             setpriv --reuid=2001 --regid=2001 --clear-groups test ! -r /app/data/app/data/app.db
             setpriv --reuid=2002 --regid=2002 --clear-groups test ! -r /app/data/app/data/app.db
             setpriv --reuid=2001 --regid=2001 --clear-groups --no-new-privs env HOME=/app/data/agent-home aloha-ui
+            setpriv --reuid=2001 --regid=2001 --clear-groups mkdir -m 2750 -p /app/data/app/repo/check-folder
+            setpriv --reuid=2001 --regid=2001 --clear-groups node /app/code/scripts/prepare-workspace.mjs /app/data/app/repo
+            setpriv --reuid="$(id -u cloudron)" --regid=2001 --clear-groups test -w /app/data/app/repo/check-folder
             echo "Verified OpenResty UID 2000 isolation!"
           '

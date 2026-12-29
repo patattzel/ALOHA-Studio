@@ -1,3 +1,4 @@
+import { STUDIO_VERSION } from "../version.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
@@ -13,7 +14,7 @@ export type Source = {
   date?: string;
 };
 const headers = {
-  "user-agent": "ALOHA-Studio/0.17.6 (https://github.com/patattzel/ALOHA-Studio)",
+  "user-agent": "ALOHA-Studio/" + STUDIO_VERSION + " (https://github.com/patattzel/ALOHA-Studio)",
   "accept-encoding": "identity",
 };
 const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim();
@@ -149,9 +150,9 @@ export function htmlText(html: string) {
 }
 // Optional rendering uses an empty browser with offline subrequests. No visitor
 // cookies, script downloads, workers, DNS or model tools are needed for inline JS.
-async function renderShell(html: string) {
+async function launchRenderer() {
   const { firefox } = await import("playwright-core");
-  const browser = await firefox.launch({
+  return firefox.launch({
     firefoxUserPrefs: {
       "media.peerconnection.enabled": false,
       "network.dns.disablePrefetch": true,
@@ -159,8 +160,12 @@ async function renderShell(html: string) {
     },
     env: { PATH: process.env.PATH ?? "", HOME: "/tmp", LANG: "C.UTF-8" },
   });
+}
+async function renderShell(html: string, shared?:()=>ReturnType<typeof launchRenderer>) {
+  const browser = await (shared ? shared() : launchRenderer());
+  let context: import("playwright-core").BrowserContext | undefined;
   try {
-    const context = await browser.newContext({
+    context = await browser.newContext({
       offline: true,
       serviceWorkers: "block",
       acceptDownloads: false,
@@ -177,7 +182,8 @@ async function renderShell(html: string) {
     );
     return await page.locator("body").innerText({ timeout: 2000 });
   } finally {
-    await browser.close();
+    await context?.close().catch(()=>{});
+    if (!shared) await browser.close();
   }
 }
 function excerpt(input: string, query: string) {
@@ -200,7 +206,7 @@ function excerpt(input: string, query: string) {
     .map((t) => t.s)
     .join(" […] ");
 }
-export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeFetch): Promise<Source> {
+export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeFetch, renderer?:()=>ReturnType<typeof launchRenderer>): Promise<Source> {
   let final = publicURL(url);
   const response = await fetchPage(final, {
     binary: true,
@@ -225,7 +231,7 @@ export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeF
     if (type.startsWith("text/plain")) text = html;
     else {
       ({ title, date, text } = htmlText(html));
-      if (r.render && text.length < 200 && html.length < 400000) text = await renderShell(html);
+      if (r.render && text.length < 200 && html.length < 400000) text = await renderShell(html,renderer);
     }
   }
   if (clean(text).length < 90) throw Error("Too little readable text");
@@ -252,18 +258,24 @@ export async function gather(r: Research, notify: (label: string) => void, fetch
     }
   }
   urls = [...new Set(urls)].slice(0, 6);
-  for (let i = 0; i < urls.length; i += r.render ? 1 : 2) {
-    const batch = urls.slice(i, i + (r.render ? 1 : 2));
-    notify("Reading sources " + Math.min(i + batch.length, urls.length) + " of " + urls.length);
-    const items = await Promise.all(
-      batch.map((u) =>
-        readPublic(u, r, fetchPage).catch(() => {
-          failures.push(u);
-          return null;
-        }),
-      ),
-    );
-    for (const s of items) if (s && !found.some((f) => f.hash === s.hash || f.url === s.url)) found.push(s);
+  let shared:ReturnType<typeof launchRenderer>|undefined;
+  const renderer = () => shared ??= launchRenderer();
+  try {
+    for (let i = 0; i < urls.length; i += r.render ? 1 : 2) {
+      const batch = urls.slice(i, i + (r.render ? 1 : 2));
+      notify("Reading sources " + Math.min(i + batch.length, urls.length) + " of " + urls.length);
+      const items = await Promise.all(
+        batch.map((u) =>
+          readPublic(u, r, fetchPage, renderer).catch(() => {
+            failures.push(u);
+            return null;
+          }),
+        ),
+      );
+      for (const s of items) if (s && !found.some((f) => f.hash === s.hash || f.url === s.url)) found.push(s);
+    }
+  } finally {
+    await shared?.then(browser=>browser.close()).catch(()=>{});
   }
   if (!found.length)
     throw Error(

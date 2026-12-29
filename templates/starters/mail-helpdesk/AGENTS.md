@@ -20,7 +20,7 @@ Use local paths and synthetic records. The preview has its own data. Release che
 You are modifying a live **ALOHA Stack** email-to-ticket helpdesk (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted in **ALOHA Studio** on Cloudron.
 
 ## File Map
-- `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, `code_cache = "off"`).
+- `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, cache off for preview and on for published releases).
 - `app.lua` — Helpdesk tables (`tickets`, `ticket_messages`), `aloha.auth` login/RBAC, `POST /_hooks/mail` inbound IMAP email webhook, and email replies via `aloha.mail.send`.
 - `views/layout.etlua`, `views/index.etlua`, `views/tickets.etlua` — Escaped `.etlua` UI Kit templates.
 - `static/css/{theme,base,components}.css` & `static/vendor/{htmx,alpine}.min.js`.

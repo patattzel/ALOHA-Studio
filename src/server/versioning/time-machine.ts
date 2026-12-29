@@ -9,12 +9,14 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   renameSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -26,6 +28,7 @@ import type {
   RestoreMode,
   ThemeTokens
 } from "../../shared/types.js";
+import { generateNginxConf } from "../runtime/openresty-manager.js";
 import { validateAppDirectory } from "../security/lua-gate.js";
 
 const execFileAsync = promisify(execFile);
@@ -67,6 +70,7 @@ export interface TimeMachineOptions {
     read(key: string): ChangeNote | null;
     write(key: string, note: ChangeNote): void;
   };
+  prepareWorkspace?: () => Promise<void>;
   checkRelease?: (dir: string, tree: string, draft?: boolean) => Promise<void>;
   onCheckChange?: () => void;
   onRejected?: (tree: string, reason: string, repairable: boolean) => void;
@@ -144,10 +148,15 @@ export class TimeMachine {
     publishMode: PublishMode;
   }): Promise<CheckpointSummary> {
     if (this.options.heldCommit?.()) throw Error("Release the live hold before changing starters.");
-    const starterDir = resolve(this.options.templatesDir, "starters", opts.starterId);
-    const chosenStarter = existsSync(starterDir)
-      ? starterDir
-      : resolve(this.options.templatesDir, "starters", "blank");
+    if (typeof opts.starterId !== "string" || !/^[a-z0-9_-]{1,64}$/i.test(opts.starterId)) {
+      throw Error("Invalid starter ID");
+    }
+    const starters = realpathSync(resolve(this.options.templatesDir, "starters"));
+    const chosenStarter = resolve(starters, opts.starterId);
+    if (!existsSync(chosenStarter) || realpathSync(chosenStarter) !== chosenStarter ||
+        dirname(chosenStarter) !== starters || !lstatSync(chosenStarter).isDirectory()) {
+      throw Error("Unknown starter ID");
+    }
 
     mkdirSync(this.options.appRepoDir, { recursive: true, mode: 0o2770 });
     mkdirSync(dirname(this.options.appDbPath), { recursive: true, mode: 0o2770 });
@@ -155,6 +164,7 @@ export class TimeMachine {
     mkdirSync(this.gitDir, { recursive: true, mode: 0o700 });
     mkdirSync(this.options.publishedDir, { recursive: true, mode: 0o2750 });
 
+    await this.options.prepareWorkspace?.();
     // Clean workspace files while preserving data/, uploads/, and Studio-owned gitDir history
     for (const entry of readdirSync(this.options.appRepoDir)) {
       if (entry === "data" || entry === "uploads") continue;
@@ -211,7 +221,7 @@ export class TimeMachine {
     }
 
     if (!existsSync(this.options.appDbPath)) {
-      await execFileAsync("sqlite3", [this.options.appDbPath, "PRAGMA journal_mode=WAL;"]);
+      await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, "PRAGMA journal_mode=WAL;"]);
       try {
         chmodSync(this.options.appDbPath, 0o660);
       } catch {
@@ -327,7 +337,7 @@ export class TimeMachine {
 
     try {
       const escapedTmp = rawTmp.replace(/'/g, "''");
-      await execFileAsync("sqlite3", [this.options.appDbPath, `VACUUM INTO '${escapedTmp}';`], {
+      await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${escapedTmp}';`], {
         timeout: 30_000
       });
       await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, rawTmp], { timeout: 30_000 });
@@ -370,10 +380,10 @@ export class TimeMachine {
     try {
       mkdirSync(dirname(previewDbPath), { recursive: true, mode: 0o2770 });
       const escaped = tmpCopy.replace(/'/g, "''");
-      await execFileAsync("sqlite3", [this.options.appDbPath, `VACUUM INTO '${escaped}';`], { timeout: 30_000 });
+      await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${escaped}';`], { timeout: 30_000 });
       const tableList = await execFileAsync(
         "sqlite3",
-        [tmpCopy, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"],
+        ["-cmd", ".timeout 5000", tmpCopy, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"],
         { timeout: 10_000 }
       );
       const tables = tableList.stdout
@@ -386,7 +396,7 @@ export class TimeMachine {
           ...tables.filter((t) => t !== "_aloha_migrations").map((t) => `DELETE FROM "${t.replace(/"/g, '""')}";`),
           "PRAGMA foreign_keys = ON;"
         ].join("\n");
-        await execFileAsync("sqlite3", [tmpCopy, stmts], { timeout: 15_000 });
+        await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", tmpCopy, stmts], { timeout: 15_000 });
       }
       chmodSync(tmpCopy, 0o660);
       rmSync(`${previewDbPath}-wal`, { force: true });
@@ -564,6 +574,8 @@ export class TimeMachine {
       await new Promise<void>((resolvePromise, rejectPromise) => {
         const tar = spawn("tar", ["-x", "-C", tmpDir]);
         tar.on("error", rejectPromise);
+        tar.stdin.on("error", rejectPromise);
+        tar.stderr.resume();
         tar.on("close", (code) =>
           code === 0 ? resolvePromise() : rejectPromise(new Error(`tar extract failed (${code})`))
         );
@@ -601,8 +613,10 @@ export class TimeMachine {
   async listCheckpoints(
     limit = 50,
     publishedCommitSha: string | null = null,
-    lastGoodCommitSha: string | null = null
+    lastGoodCommitSha: string | null = null,
+    from?: string
   ): Promise<CheckpointSummary[]> {
+    if (from && !/^[0-9a-f]{40}$/.test(from)) throw Error("Invalid revision");
     if (!existsSync(join(this.gitDir, "HEAD"))) return [];
     let rawLog = "";
     try {
@@ -611,7 +625,8 @@ export class TimeMachine {
         `-n`,
         String(limit),
         "--name-status", "--no-renames", "--root",
-        `--format=%x1e%H%x1f%h%x1f%s%x1f%aI%x1f%P%x1f%T%x1f%b%x1f`
+        `--format=%x1e%H%x1f%h%x1f%s%x1f%aI%x1f%P%x1f%T%x1f%b%x1f`,
+        ...(from ? [from] : [])
       ]);
     } catch {
       return [];
@@ -627,7 +642,7 @@ export class TimeMachine {
       const snapName = getTrailer("Snapshot-DB");
       const uploadsSnapName = getTrailer("Snapshot-Uploads");
       let snapshotBytes: number | null = null;
-      if (snapName) {
+      if (snapName && VALID_SNAPSHOT_NAME.test(snapName)) {
         const snapPath = join(this.options.snapshotsDir, snapName);
         if (existsSync(snapPath)) {
           snapshotBytes = statSync(snapPath).size;
@@ -702,9 +717,9 @@ export class TimeMachine {
     if (this.options.heldCommit?.() && opts.mode === "code_and_data") {
       throw Error("Release the live hold before restoring production data.");
     }
-    const resolvedSha = await this.git(["rev-parse", opts.sha]);
-    const checkpoints = await this.listCheckpoints(100);
-    const target = checkpoints.find((c) => c.sha === resolvedSha);
+    const resolvedSha = await this.git(["rev-parse", "--verify", opts.sha + "^{commit}"]);
+    await this.git(["merge-base", "--is-ancestor", resolvedSha, "HEAD"]);
+    const [target] = await this.listCheckpoints(1, null, null, resolvedSha);
     if (!target) {
       throw new Error(`Checkpoint ${opts.sha} not found`);
     }
@@ -717,7 +732,7 @@ export class TimeMachine {
       const upZstPath = resolve(snapRoot, target.snapshotUploads);
       if (!upZstPath.startsWith(snapRoot + "/") || !existsSync(upZstPath)) return;
       const tmpTar = join(snapRoot, `.uploads-restore-${Date.now()}.tar`);
-      const stageDir = join(dirname(this.options.uploadsDir), `.uploads-stage-${Date.now()}`);
+      const stageDir = join(snapRoot, `.uploads-stage-${Date.now()}`);
       try {
         await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpTar, upZstPath], { timeout: 30_000 });
         mkdirSync(stageDir, { recursive: true, mode: 0o2770 });
@@ -767,7 +782,7 @@ export class TimeMachine {
       const tmpRestoreDb = `${this.options.appDbPath}.restore.${Date.now()}`;
       try {
         await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpRestoreDb, zstPath], { timeout: 30_000 });
-        const integrity = await execFileAsync("sqlite3", [tmpRestoreDb, "PRAGMA integrity_check;"], {
+        const integrity = await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", tmpRestoreDb, "PRAGMA integrity_check;"], {
           timeout: 15_000
         });
         if (integrity.stdout.trim().toLowerCase() !== "ok") {
@@ -778,7 +793,7 @@ export class TimeMachine {
         }
         // Checkpoint the old WAL before replacing the file. A failed rename must
         // leave a complete database behind, even when storage is exhausted.
-        const checkpoint = await execFileAsync("sqlite3", [this.options.appDbPath, "PRAGMA wal_checkpoint(TRUNCATE);"], { timeout: 15000 });
+        const checkpoint = await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, "PRAGMA wal_checkpoint(TRUNCATE);"], { timeout: 15000 });
         if (!checkpoint.stdout.trim().startsWith("0|")) throw Error("Live database is busy");
         chmodSync(tmpRestoreDb, 0o660);
         rmSync(`${this.options.appDbPath}-wal`, { force: true });
@@ -790,27 +805,45 @@ export class TimeMachine {
       }
     };
 
-    // Remove untracked app code files so restored tree matches target commit cleanly (preserving .gitignore, data/, uploads/)
-    await this.git(["clean", "-fd", "-e", "data/", "-e", "uploads/", "-e", ".aloha-agents.log"]);
-    await this.git(["restore", "--source", resolvedSha, "--staged", "--worktree", "--", "."]);
-    this.setGroupWritableRecursive(this.options.appRepoDir);
-
-    const modeLabel = opts.mode === "code_and_data" ? "Full Code + DB" : "Design & Features Only";
-    return await this.createCheckpoint({
-      subject: `restore: ${modeLabel} -> ${target.shortSha} (${target.subject.slice(0, 48)})`,
-      agent: "time-machine",
-      model: "rollback",
-      trigger: opts.mode === "code_and_data" ? "restore-full" : "restore-code",
-      costUsd: 0,
-      safeMode: opts.safeMode,
-      publishMode: opts.publishMode,
-      forcePublish: opts.forcePublish,
-      afterChecks: opts.mode === "code_and_data" ? restoreData : undefined
-    });
+    await this.options.prepareWorkspace?.();
+    // Include uncommitted files in the pre-restore tree. Never run clean -fd
+    // before checks: it would permanently discard unsaved agent output.
+    const head = await this.git(["rev-parse", "HEAD"]);
+    const previous = await this.stageTree();
+    const desired = await this.git(["rev-parse", resolvedSha + "^{tree}"]);
+    const checkout = async (tree: string) => {
+      await this.git(["restore", "--source", tree, "--staged", "--worktree", "--", "."]);
+      this.setGroupWritableRecursive(this.options.appRepoDir);
+      if (await this.stageTree() !== tree) throw Error("Could not replace all draft files");
+    };
+    try {
+      await checkout(desired);
+      const modeLabel = opts.mode === "code_and_data" ? "Full Code + DB" : "Design & Features Only";
+      return await this.createCheckpoint({
+        subject: `restore: ${modeLabel} -> ${target.shortSha} (${target.subject.slice(0, 48)})`,
+        agent: "time-machine",
+        model: "rollback",
+        trigger: opts.mode === "code_and_data" ? "restore-full" : "restore-code",
+        costUsd: 0,
+        safeMode: opts.safeMode,
+        publishMode: opts.publishMode,
+        forcePublish: opts.forcePublish,
+        afterChecks: opts.mode === "code_and_data" ? restoreData : undefined
+      });
+    } catch (error) {
+      // A concurrent edit or a successful commit after which activation failed
+      // owns the current tree. Do not revert those writes.
+      if (!(error instanceof WorkspaceChanged) && (await this.git(["rev-parse", "HEAD"])) === head &&
+          (await this.stageTree()) === desired) {
+        await checkout(previous);
+      }
+      throw error;
+    }
   }
 
   async discardUncommittedChanges(): Promise<void> {
     if (!existsSync(join(this.gitDir, "HEAD"))) return;
+    await this.options.prepareWorkspace?.();
     await this.git(["reset", "--hard", "HEAD"]);
     await this.git(["clean", "-fd", "-e", "data/", "-e", "uploads/", "-e", ".aloha-agents.log"]);
   }
@@ -943,7 +976,7 @@ export class TimeMachine {
   }
 
   async exportStandaloneTarGz(siteName: string): Promise<Buffer> {
-    const stageDir = join(this.options.snapshotsDir, `.export-${Date.now()}`);
+    const stageDir = join(this.options.snapshotsDir, `.export-${crypto.randomUUID()}`);
     const bundleRoot = join(stageDir, "aloha-app");
     const outTar = join(stageDir, "export.tar.gz");
     mkdirSync(bundleRoot, { recursive: true, mode: 0o700 });
@@ -971,32 +1004,47 @@ export class TimeMachine {
       mkdirSync(join(bundleRoot, "data"), { recursive: true });
       if (existsSync(this.options.appDbPath)) {
         const exportDb = join(bundleRoot, "data", "app.db").replace(/'/g, "''");
-        await execFileAsync("sqlite3", [this.options.appDbPath, `VACUUM INTO '${exportDb}';`]);
+        await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${exportDb}';`]);
       }
 
+      // Do not depend on an app-supplied nginx.conf. Pass the deployment
+      // settings explicitly to the worker without embedding credentials.
+      const nginx = generateNginxConf({
+        id:"openresty-live", socketPath:"", runtimeDir:"/tmp/aloha", appRoot:"/app",
+        luaSdkDir:"/app/lua", dbPath:"/app/data/app.db", uploadsDir:"/app/uploads",
+        bridgeSocketPath:"", bridgeToken:"", cronToken:"", sessionSecret:"", siteName:"",
+        safeMode:true, codeCache:"on"
+      }, true);
+      writeFileSync(join(bundleRoot,"nginx.conf"),nginx,"utf8");
       writeFileSync(
         join(bundleRoot, "Dockerfile"),
         `FROM openresty/openresty:noble
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential lua5.1 liblua5.1-0-dev luarocks sqlite3 libsqlite3-dev libssl-dev && \\
-    luarocks --lua-version=5.1 install lapis && luarocks --lua-version=5.1 install lsqlite3 && luarocks --lua-version=5.1 install etlua && \\
+    luarocks --lua-version=5.1 install luafilesystem 1.8.0-1 && \\
+    luarocks --lua-version=5.1 install etlua 1.3.0-1 && \\
+    luarocks --lua-version=5.1 install pgmoon 1.18.0-1 && \\
+    luarocks --lua-version=5.1 install lapis 1.20.0-1 && \\
+    luarocks --lua-version=5.1 install lsqlite3 0.9.7-1 && \\
     rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY . /app
-ENV LAPIS_ENVIRONMENT=production ALOHA_DB_PATH=/app/data/app.db
+RUN mkdir -p /app/uploads && chmod -R a+rX /app && chown -R 65534:65534 /app/data /app/uploads
+ENV LAPIS_ENVIRONMENT=production ALOHA_DB_PATH=/app/data/app.db ALOHA_UPLOADS_DIR=/app/uploads ALOHA_SAFE_MODE=1
+USER 65534:65534
 EXPOSE 8080
-CMD ["lapis", "server", "production"]
+CMD test -n "$ALOHA_SESSION_SECRET" && test -n "$ALOHA_LIVE_ORIGIN" && mkdir -p /tmp/aloha/logs && exec openresty -p /tmp/aloha/ -c /app/nginx.conf
 `,
         "utf8"
       );
 
       writeFileSync(
         join(bundleRoot, "README.md"),
-        `# ${siteName} (Exported from ALOHA Studio)\n\nRun anywhere without vendor lock-in:\n\n\`\`\`sh\ndocker build -t aloha-app .\ndocker run -p 8080:8080 -e ALOHA_SESSION_SECRET=$(openssl rand -hex 32) aloha-app\n\`\`\`\n`,
+        `# ${siteName} (Exported from ALOHA Studio)\n\nThis archive contains the SQLite database. Keep it private. It excludes Studio accounts, secrets, uploads and bridge services such as email. Review the code before deployment and mount persistent volumes for /app/data and /app/uploads.\n\n\`\`\`sh\ndocker build -t aloha-app .\nexport ALOHA_SESSION_SECRET="$(openssl rand -hex 32)" # store once, reuse securely\nexport ALOHA_LIVE_ORIGIN=https://your-site.example\ndocker run -p 127.0.0.1:8080:8080 -e ALOHA_SESSION_SECRET -e ALOHA_LIVE_ORIGIN aloha-app\n\`\`\`\n`,
         "utf8"
       );
 
       await execFileAsync("tar", ["-czf", outTar, "-C", stageDir, "aloha-app"], { timeout: 30_000 });
-      return readFileSync(outTar);
+      return await readFile(outTar);
     } finally {
       rmSync(stageDir, { recursive: true, force: true });
     }

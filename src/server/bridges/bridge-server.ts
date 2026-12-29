@@ -2,21 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { promisify } from "node:util";
+import { scryptAsync } from "../security/scrypt.js";
 import { SsrfBlockedError, ssrfSafeFetch } from "../security/ssrf.js";
 import { MailService } from "./mail-service.js";
-
-const scryptAsync = promisify(
-  (
-    password: crypto.BinaryLike,
-    salt: crypto.BinaryLike,
-    keylen: number,
-    options: crypto.ScryptOptions,
-    callback: (err: Error | null, derivedKey: Buffer) => void
-  ) => {
-    crypto.scrypt(password, salt, keylen, options, callback);
-  }
-);
 
 const DEFAULT_BRIDGE_SOCKET = "/run/aloha/bridge.sock";
 const DEFAULT_SCRYPT_N = 16384;
@@ -41,6 +29,7 @@ export interface BridgeServerOptions {
   mailService?: MailService;
   allowedInternalHosts?: string[];
   getAllowedInternalHosts?: () => string[] | Promise<string[]>;
+  initialCronJobs?: Array<{name:string; schedule:string; path:string; createdAt:string}>;
   onCronRegister?: (job: CronJobRecord) => void | Promise<void>;
   onCronUnregister?: (name: string) => void | Promise<void>;
   resolveAppSecret?: (name: string, targetUrl: URL) => { ok: true; value: string } | { ok: false; error: string };
@@ -144,7 +133,7 @@ export class BridgeServer {
   private readonly resolveAppSecret?: (name: string, targetUrl: URL) => { ok: true; value: string } | { ok: false; error: string };
   private readonly hasAppSecret?: (name: string) => boolean;
 
-  private readonly rateLimitWindows = new Map<string, number[]>();
+  private readonly rateLimitWindows = new Map<string, { timestamps: number[]; expires: number }>();
   private readonly cronJobs = new Map<string, CronJobRecord>();
   private server: http.Server | null = null;
 
@@ -160,6 +149,9 @@ export class BridgeServer {
     this.mailService = options.mailService ?? new MailService();
     this.staticAllowedInternalHosts = options.allowedInternalHosts;
     this.getAllowedInternalHosts = options.getAllowedInternalHosts;
+    for (const job of options.initialCronJobs ?? []) {
+      this.cronJobs.set(job.name, {name:job.name, path:job.path, schedule:job.schedule, method:"POST", registeredAt:job.createdAt});
+    }
     this.onCronRegister = options.onCronRegister;
     this.onCronUnregister = options.onCronUnregister;
     this.resolveAppSecret = options.resolveAppSecret;
@@ -342,7 +334,7 @@ export class BridgeServer {
     body: Record<string, unknown>,
     res: http.ServerResponse
   ): Promise<void> {
-    if (typeof body.password !== "string" || typeof body.hash !== "string") {
+    if (typeof body.password !== "string" || body.password.length > 4096 || typeof body.hash !== "string" || body.hash.length > 512) {
       writeJson(res, 400, {
         ok: false,
         error: "password and hash strings are required"
@@ -372,7 +364,7 @@ export class BridgeServer {
       r < 1 ||
       r > 32 ||
       p < 1 ||
-      p > 16 ||
+      p > 16 || N * r * p > 524288 ||
       !/^[0-9a-fA-F]+$/.test(saltHex) ||
       !/^[0-9a-fA-F]+$/.test(hashHex) ||
       saltHex.length % 2 !== 0 ||
@@ -437,10 +429,11 @@ export class BridgeServer {
           : 60_000;
     const cost = typeof body.cost === "number" ? Math.floor(body.cost) : 1;
 
-    if (limit < 1 || windowMs < 1 || cost < 1) {
+    if (key.length > 256 || ![limit,windowMs,cost].every(Number.isSafeInteger) ||
+        limit < 1 || limit > 1000 || windowMs < 1 || windowMs > 86400000 || cost < 1 || cost > limit) {
       writeJson(res, 400, {
         ok: false,
-        error: "limit, windowMs, and cost must be positive numbers"
+        error: "Use 1–1000 units, cost within the limit and a window of up to one day"
       });
       return;
     }
@@ -449,26 +442,23 @@ export class BridgeServer {
     const cutoff = now - windowMs;
 
     if (!this.rateLimitWindows.has(key) && this.rateLimitWindows.size >= MAX_RATE_LIMIT_KEYS) {
-      for (const [existingKey, existingTimestamps] of this.rateLimitWindows.entries()) {
-        const active = existingTimestamps.filter((ts) => ts > cutoff);
-        if (active.length === 0) {
-          this.rateLimitWindows.delete(existingKey);
-        }
+      for (const [existingKey, bucket] of this.rateLimitWindows) {
+        if (bucket.expires <= now) this.rateLimitWindows.delete(existingKey);
       }
       if (this.rateLimitWindows.size >= MAX_RATE_LIMIT_KEYS) {
-        const oldestKey = this.rateLimitWindows.keys().next().value;
-        if (oldestKey) this.rateLimitWindows.delete(oldestKey);
+        writeJson(res, 200, {ok:true, allowed:false, remaining:0, limit, windowMs, retryAfterMs:1000});
+        return;
       }
     }
 
-    const existing = this.rateLimitWindows.get(key) ?? [];
+    const existing = this.rateLimitWindows.get(key)?.timestamps ?? [];
     const active = existing.filter((ts) => ts > cutoff);
 
     if (active.length + cost <= limit) {
       for (let i = 0; i < cost; i++) {
         active.push(now);
       }
-      this.rateLimitWindows.set(key, active);
+      this.rateLimitWindows.set(key, {timestamps:active, expires:active[active.length-1]+windowMs});
       writeJson(res, 200, {
         ok: true,
         allowed: true,
@@ -480,8 +470,8 @@ export class BridgeServer {
       return;
     }
 
-    this.rateLimitWindows.set(key, active);
-    const oldestActive = active[0] ?? now;
+    this.rateLimitWindows.set(key, {timestamps:active, expires:active[active.length-1]+windowMs});
+    const oldestActive = active[active.length + cost - limit - 1] ?? now;
     const retryAfterMs = Math.max(1, oldestActive + windowMs - now);
     writeJson(res, 200, {
       ok: true,
@@ -622,6 +612,15 @@ export class BridgeServer {
       return;
     }
 
+    if (new URL(urlRes.text).origin !== parsedUrl.origin) {
+      writeJson(res, 403, {ok:false, error:"Secret expansion changed the request origin"});
+      return;
+    }
+    if ((typeof body.maxBytes === "number" && body.maxBytes > 4 * 1024 * 1024) ||
+        (typeof body.timeoutMs === "number" && body.timeoutMs > 60_000)) {
+      writeJson(res, 400, {ok:false, error:"Maximum bridge fetch is 4 MiB and 60 seconds"});
+      return;
+    }
     let finalHeaders: Record<string, string> | undefined;
     if (rawHeaders) {
       finalHeaders = {};
@@ -711,10 +710,8 @@ export class BridgeServer {
       registeredAt: new Date().toISOString()
     };
 
+    await this.onCronRegister?.(job);
     this.cronJobs.set(name, job);
-    if (this.onCronRegister) {
-      await this.onCronRegister(job);
-    }
 
     writeJson(res, 200, { ok: true, job });
   }
@@ -728,10 +725,8 @@ export class BridgeServer {
       writeJson(res, 400, { ok: false, error: "cron job name must be a non-empty string" });
       return;
     }
+    await this.onCronUnregister?.(name);
     const deleted = this.cronJobs.delete(name);
-    if (this.onCronUnregister) {
-      await this.onCronUnregister(name);
-    }
     writeJson(res, 200, { ok: true, deleted });
   }
 }

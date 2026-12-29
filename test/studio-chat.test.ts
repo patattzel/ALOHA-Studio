@@ -68,14 +68,25 @@ test("Chat opens without a shell, attaches an element, resumes and never resends
     await page.click('[data-nav-tab="design"]');
     await page.fill("#chat-input", "Change the heading");
     await page.click("#toggle-terminal");
+    await page.waitForSelector("#btn-wb-isolate");
+    assert.equal(await page.locator("#workbench-xterm .xterm").count(), 0);
+    await page.click("#btn-wb-connect");
     await page.waitForSelector("#workbench-xterm .xterm");
     await page.click("#toggle-terminal");
     assert.equal(await page.inputValue("#chat-input"), "Change the heading");
     assert.match(await page.innerText("#chat-destination"), /Preview first/);
-    await page.click("#btn-click-to-edit");
-    await page.frameLocator("#preview-iframe").locator("body").evaluate(() => {
-      parent.postMessage({type:"aloha:element-selected",element:{label:"Title",selector:"h1",route:"/"}}, "*");
+    const preview = page.frameLocator("#preview-iframe").locator("body");
+    assert.doesNotMatch(await page.locator("#preview-iframe").getAttribute("sandbox") || "", /allow-same-origin/);
+    await preview.evaluate(() => {
+      window.addEventListener("message", e => {
+        if (e.source !== parent || e.data?.type !== "aloha:toggle-picker" || !e.data.enabled) return;
+        const element = {label:"Title",selector:"h1",route:"/"};
+        parent.postMessage({type:"aloha:element-selected",element:{...element,selector:"stale"}}, "*");
+        parent.postMessage({type:"aloha:element-selected",channel:"stale",element:{...element,selector:"stale"}}, "*");
+        parent.postMessage({type:"aloha:element-selected",channel:e.data.channel,element}, "*");
+      });
     });
+    await page.click("#btn-click-to-edit");
     await page.waitForSelector("#btn-clear-selected-el");
     // Lose the accepted response, then reload while the job is still held by the gate.
     // Firefox can fail a concurrent navigation if route.abort() is still in flight.

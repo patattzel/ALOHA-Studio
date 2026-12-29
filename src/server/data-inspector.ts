@@ -1,5 +1,6 @@
 import { existsSync, lstatSync } from "node:fs";
-import { randomBytes, scryptSync } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { scryptAsync } from "./security/scrypt.js";
 import { DatabaseSync } from "node:sqlite";
 import type { AppUserSummary, TableSchemaInfo } from "../shared/types.js";
 
@@ -7,12 +8,13 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-export function hashScryptPassword(password: string): string {
+export async function hashScryptPassword(password: string): Promise<string> {
+  if (typeof password !== "string" || password.length > 4096) throw Error("Invalid password length");
   const salt = randomBytes(16).toString("hex");
   const N = 16384;
   const r = 8;
   const p = 1;
-  const derived = scryptSync(password, Buffer.from(salt, "hex"), 64, { N, r, p });
+  const derived = await scryptAsync(password, Buffer.from(salt, "hex"), 64, { N, r, p });
   return `scrypt$${N}$${r}$${p}$${salt}$${derived.toString("hex")}`;
 }
 
@@ -333,12 +335,12 @@ export class DataInspector {
     });
   }
 
-  createAppUser(input: {
+  async createAppUser(input: {
     email: string;
     displayName: string;
     password: string;
     role: "admin" | "member";
-  }): AppUserSummary {
+  }): Promise<AppUserSummary> {
     const email = input.email.trim().toLowerCase();
     if (!email || !email.includes("@")) {
       throw new Error("Valid email address is required");
@@ -347,7 +349,7 @@ export class DataInspector {
       throw new Error("Password must be at least 8 characters");
     }
     const role = input.role === "admin" ? "admin" : "member";
-    const passwordHash = hashScryptPassword(input.password);
+    const passwordHash = await hashScryptPassword(input.password);
     const now = new Date().toISOString();
 
     return this.withDb((db) => {
@@ -372,10 +374,11 @@ export class DataInspector {
     });
   }
 
-  updateAppUser(
+  async updateAppUser(
     id: number,
     patch: { role?: "admin" | "member"; disabled?: boolean; displayName?: string; newPassword?: string }
-  ): AppUserSummary {
+  ): Promise<AppUserSummary> {
+    const passwordHash = patch.newPassword && patch.newPassword.length >= 8 ? await hashScryptPassword(patch.newPassword) : null;
     return this.withDb((db) => {
       const existing = db.prepare("SELECT id, role, disabled FROM _aloha_users WHERE id = ?").get(id) as
         | { id: number; role: string; disabled: number }
@@ -400,9 +403,9 @@ export class DataInspector {
           db.prepare("DELETE FROM _aloha_sessions WHERE user_id = ?").run(id);
         }
       }
-      if (patch.newPassword && patch.newPassword.length >= 8) {
+      if (passwordHash) {
         db.prepare("UPDATE _aloha_users SET password_hash = ? WHERE id = ?").run(
-          hashScryptPassword(patch.newPassword),
+          passwordHash,
           id
         );
         db.prepare("DELETE FROM _aloha_sessions WHERE user_id = ?").run(id);

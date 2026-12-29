@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import http from "node:http";
-import { SsrfBlockedError, validateOutboundUrl } from "./ssrf.js";
+import https from "node:https";
+import { once } from "node:events";
+import { pinnedOptions, SsrfBlockedError, validateOutboundUrl, type ValidatedOutboundUrl } from "./ssrf.js";
 
 export interface VaultReader {
   getSecret(name: string): string | null | Promise<string | null>;
@@ -82,12 +84,7 @@ const DEFAULT_FALLBACK_PRICING: ModelPricing = {
   outputPerMillion: 8.0
 };
 
-function estimateCostUsd(
-  provider: string,
-  model: string,
-  inputTokens: number,
-  outputTokens: number
-): number {
+function estimateCostUsd(provider: string, model: string, inputTokens: number, outputTokens: number): number {
   if (provider === "ollama") {
     return 0;
   }
@@ -121,11 +118,7 @@ function readRequestBody(req: http.IncomingMessage, maxBytes = 16 * 1024 * 1024)
   });
 }
 
-function writeJson(
-  res: http.ServerResponse,
-  statusCode: number,
-  body: Record<string, unknown>
-): void {
+function writeJson(res: http.ServerResponse, statusCode: number, body: Record<string, unknown>): void {
   const payload = JSON.stringify(body);
   res.statusCode = statusCode;
   res.setHeader("content-type", "application/json; charset=utf-8");
@@ -189,8 +182,7 @@ function extractUsageFromJsonObject(obj: unknown): ParsedUsage {
           ? u.completion_tokens
           : null;
     if (inTok !== null || outTok !== null) {
-      const cacheRead =
-        typeof u.cache_read_input_tokens === "number" ? u.cache_read_input_tokens : 0;
+      const cacheRead = typeof u.cache_read_input_tokens === "number" ? u.cache_read_input_tokens : 0;
       const cacheCreate =
         typeof u.cache_creation_input_tokens === "number" ? u.cache_creation_input_tokens : 0;
       return {
@@ -252,15 +244,13 @@ export class LlmProxyServer {
   private readonly upstreamBaseUrl: LlmProxyUpstreamUrls;
   private readonly getDynamicUpstreams?: () => LlmProxyUpstreamUrls;
   private readonly getAllowedInternalHosts?: () => string[];
-  private readonly getDailySpendUsd?: (
-    runId: string,
-    spec: RunTokenSpec
-  ) => number | Promise<number>;
+  private readonly getDailySpendUsd?: (runId: string, spec: RunTokenSpec) => number | Promise<number>;
   private readonly onUsageRecorded?: (event: LlmUsageEvent) => void | Promise<void>;
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly requestTimeoutMs: number;
 
+  private reservedUsd = 0;
   private readonly tokens = new Map<string, RunTokenSpec>();
   private readonly dailySpendByDate = new Map<string, number>();
   private server: http.Server | null = null;
@@ -376,44 +366,30 @@ export class LlmProxyServer {
     return false;
   }
 
-  private isAllowedInferencePath(routeKind: ProxyRouteKind, suffixPath: string): boolean {
-    const clean = suffixPath.replace(/\/+$/, "") || "/";
-    if (routeKind === "openai") {
-      return (
-        clean === "/v1/chat/completions" ||
-        clean === "/v1/completions" ||
-        clean === "/v1/responses" ||
-        clean.startsWith("/v1/responses/") ||
-        clean === "/v1/embeddings" ||
-        clean === "/v1/models" ||
-        clean.startsWith("/v1/models/") ||
-        clean === "/chat/completions" ||
-        clean === "/responses" ||
-        clean === "/models" ||
-        clean === "/api/chat" ||
-        clean === "/api/generate" ||
-        clean === "/api/tags" ||
-        clean === "/api/embeddings"
-      );
+  private isAllowedInferencePath(kind: ProxyRouteKind, path: string, method?: string): boolean {
+    if (method === "GET") {
+      if (kind === "openai" && (path === "/models" || path === "/api/tags")) return true;
+      if (kind === "gemini" && path === "/v1beta/models") return true;
+      return /^\/v1\/models(?:\/[\w.-]+)?$/.test(path);
     }
-    if (routeKind === "anthropic") {
-      return (
-        clean === "/v1/messages" ||
-        clean.startsWith("/v1/messages/") ||
-        clean === "/v1/complete" ||
-        clean === "/v1/models" ||
-        clean.startsWith("/v1/models/")
+    if (method !== "POST") return false;
+    if (kind === "anthropic")
+      return ["/v1/messages", "/v1/messages/count_tokens", "/v1/complete"].includes(path);
+    if (kind === "gemini")
+      return /^\/v1(?:beta)?\/models\/[\w.-]+:(?:generateContent|streamGenerateContent|countTokens)$/.test(
+        path
       );
-    }
-    if (routeKind === "gemini") {
-      return (
-        clean === "/v1beta/models" ||
-        clean.startsWith("/v1beta/models/") ||
-        clean === "/v1/models" ||
-        clean.startsWith("/v1/models/")
-      );
-    }
-    return false;
+    return [
+      "/v1/chat/completions",
+      "/v1/completions",
+      "/v1/responses",
+      "/v1/embeddings",
+      "/chat/completions",
+      "/responses",
+      "/api/chat",
+      "/api/generate",
+      "/api/embeddings"
+    ].includes(path);
   }
 
   private resolveRouteAndToken(
@@ -425,8 +401,7 @@ export class LlmProxyServer {
     if (pathname === "/anthropic" || pathname.startsWith("/anthropic/")) {
       const suffixPath = pathname.slice("/anthropic".length) || "/";
       const token =
-        extractHeaderString(req.headers["x-api-key"]) ??
-        extractBearer(req.headers["authorization"]);
+        extractHeaderString(req.headers["x-api-key"]) ?? extractBearer(req.headers["authorization"]);
       return { routeKind: "anthropic", suffixPath, token };
     }
 
@@ -463,125 +438,42 @@ export class LlmProxyServer {
     return null;
   }
 
-  private async resolveUpstreamTarget(
-    routeKind: ProxyRouteKind,
-    spec: RunTokenSpec,
-    suffixPath: string,
-    searchParams: URLSearchParams
-  ): Promise<{
-    targetUrl: string;
-    injectHeaderName?: string;
-    injectHeaderValue?: string;
-  }> {
-    const dynamicUpstreams = this.getDynamicUpstreams?.();
-    const allowedInternalHosts = this.getAllowedInternalHosts?.() ?? [];
-
-    if (routeKind === "anthropic") {
-      const dynamicBase = dynamicUpstreams?.anthropic?.trim();
-      if (dynamicBase) {
-        await validateOutboundUrl(dynamicBase, allowedInternalHosts);
-      }
-      const base = dynamicBase || this.upstreamBaseUrl.anthropic || DEFAULT_UPSTREAMS.anthropic;
-      const secret = await Promise.resolve(this.vault.getSecret("ANTHROPIC_API_KEY"));
-      if (!secret) {
-        throw new Error("Missing ANTHROPIC_API_KEY in Vault");
-      }
-      return {
-        targetUrl: joinUpstreamUrl(base, suffixPath, searchParams),
-        injectHeaderName: "x-api-key",
-        injectHeaderValue: secret
-      };
+  private async resolveUpstreamTarget(spec: RunTokenSpec, suffixPath: string, params: URLSearchParams) {
+    const provider = spec.provider.trim().toLowerCase() as keyof LlmProxyUpstreamUrls;
+    const dynamic = this.getDynamicUpstreams?.()[provider]?.trim();
+    const fixed =
+      this.upstreamBaseUrl[provider] ?? (provider === "custom" ? this.upstreamBaseUrl.openai : undefined);
+    const base =
+      dynamic || fixed || (provider === "custom" ? DEFAULT_UPSTREAMS.openai : DEFAULT_UPSTREAMS[provider]);
+    const query = new URLSearchParams();
+    for (const key of ["alt", "beta", "api-version", "pageSize", "pageToken"]) {
+      const value = params.get(key);
+      if (value) query.set(key, value);
     }
-
-    if (routeKind === "gemini") {
-      const dynamicBase = dynamicUpstreams?.gemini?.trim();
-      if (dynamicBase) {
-        await validateOutboundUrl(dynamicBase, allowedInternalHosts);
+    const target = joinUpstreamUrl(base, suffixPath, query);
+    // Only process-provided fixtures and the built-in local Ollama endpoint can
+    // use loopback implicitly. All site-configured endpoints need explicit policy.
+    const allowed = [...(this.getAllowedInternalHosts?.() ?? [])];
+    const url = new URL(target);
+    if (
+      !dynamic &&
+      (fixed || provider === "ollama") &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    )
+      allowed.push(url.host);
+    const validated = await validateOutboundUrl(target, allowed);
+    const headers: Record<string, string> = {};
+    if (provider !== "ollama") {
+      const keyName = provider.toUpperCase() + "_API_KEY";
+      const secret = await this.vault.getSecret(keyName);
+      if (!secret && provider !== "custom") throw Error("Missing " + keyName + " in Vault");
+      if (secret) {
+        if (provider === "anthropic") headers["x-api-key"] = secret;
+        else if (provider === "gemini") headers["x-goog-api-key"] = secret;
+        else headers.authorization = "Bearer " + secret;
       }
-      const base = dynamicBase || this.upstreamBaseUrl.gemini || DEFAULT_UPSTREAMS.gemini;
-      const secret = await Promise.resolve(this.vault.getSecret("GEMINI_API_KEY"));
-      if (!secret) {
-        throw new Error("Missing GEMINI_API_KEY in Vault");
-      }
-      const cleanParams = new URLSearchParams(searchParams);
-      cleanParams.delete("key");
-      return {
-        targetUrl: joinUpstreamUrl(base, suffixPath, cleanParams),
-        injectHeaderName: "x-goog-api-key",
-        injectHeaderValue: secret
-      };
     }
-
-    // /openai/* supports openai, openrouter, ollama, and custom OpenAI-compatible endpoints
-    const provider = spec.provider.trim().toLowerCase();
-    if (provider === "ollama") {
-      const dynamicBase = dynamicUpstreams?.ollama?.trim();
-      let base: string;
-      if (dynamicBase) {
-        await validateOutboundUrl(dynamicBase, allowedInternalHosts);
-        base = dynamicBase;
-      } else {
-        base = this.upstreamBaseUrl.ollama ?? DEFAULT_UPSTREAMS.ollama;
-      }
-      return {
-        targetUrl: joinUpstreamUrl(base, suffixPath, searchParams)
-      };
-    }
-
-    if (provider === "openrouter") {
-      const dynamicBase = dynamicUpstreams?.openrouter?.trim();
-      if (dynamicBase) {
-        await validateOutboundUrl(dynamicBase, allowedInternalHosts);
-      }
-      const base = dynamicBase || this.upstreamBaseUrl.openrouter || DEFAULT_UPSTREAMS.openrouter;
-      const secret = await Promise.resolve(this.vault.getSecret("OPENROUTER_API_KEY"));
-      if (!secret) {
-        throw new Error("Missing OPENROUTER_API_KEY in Vault");
-      }
-      return {
-        targetUrl: joinUpstreamUrl(base, suffixPath, searchParams),
-        injectHeaderName: "authorization",
-        injectHeaderValue: `Bearer ${secret}`
-      };
-    }
-
-    if (provider === "custom") {
-      const dynamicBase = dynamicUpstreams?.custom?.trim();
-      let base: string;
-      if (dynamicBase) {
-        await validateOutboundUrl(dynamicBase, allowedInternalHosts);
-        base = dynamicBase;
-      } else {
-        base =
-          this.upstreamBaseUrl.custom ??
-          this.upstreamBaseUrl.openai ??
-          DEFAULT_UPSTREAMS.openai;
-      }
-      const secret =
-        (await Promise.resolve(this.vault.getSecret("CUSTOM_API_KEY"))) ??
-        (await Promise.resolve(this.vault.getSecret("OPENAI_API_KEY")));
-      return {
-        targetUrl: joinUpstreamUrl(base, suffixPath, searchParams),
-        ...(secret
-          ? { injectHeaderName: "authorization", injectHeaderValue: `Bearer ${secret}` }
-          : {})
-      };
-    }
-
-    const dynamicBase = dynamicUpstreams?.openai?.trim();
-    if (dynamicBase) {
-      await validateOutboundUrl(dynamicBase, allowedInternalHosts);
-    }
-    const base = dynamicBase || this.upstreamBaseUrl.openai || DEFAULT_UPSTREAMS.openai;
-    const secret = await Promise.resolve(this.vault.getSecret("OPENAI_API_KEY"));
-    if (!secret) {
-      throw new Error("Missing OPENAI_API_KEY in Vault");
-    }
-    return {
-      targetUrl: joinUpstreamUrl(base, suffixPath, searchParams),
-      injectHeaderName: "authorization",
-      injectHeaderValue: `Bearer ${secret}`
-    };
+    return { validated, headers };
   }
 
   private async recordUsage(event: LlmUsageEvent): Promise<void> {
@@ -598,10 +490,7 @@ export class LlmProxyServer {
     }
   }
 
-  private async handleRequest(
-    req: http.IncomingMessage,
-    res: http.ServerResponse
-  ): Promise<void> {
+  private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const rawUrl = req.url ?? "/";
     const rawPath = rawUrl.split(/[?#]/)[0] ?? "/";
     for (const prefix of ["/anthropic", "/openai", "/gemini"]) {
@@ -626,7 +515,10 @@ export class LlmProxyServer {
       return;
     }
 
-    if (this.hasUnsafeSuffixPath(route.suffixPath) || !this.isAllowedInferencePath(route.routeKind, route.suffixPath)) {
+    if (
+      this.hasUnsafeSuffixPath(route.suffixPath) ||
+      !this.isAllowedInferencePath(route.routeKind, route.suffixPath, req.method)
+    ) {
       writeJson(res, 400, {
         error: { type: "invalid_path", message: "Disallowed or unsafe upstream proxy path" }
       });
@@ -659,178 +551,190 @@ export class LlmProxyServer {
       return;
     }
 
-    const currentDailySpend = this.getDailySpendUsd
-      ? await this.getDailySpendUsd(spec.runId, spec)
-      : (this.dailySpendByDate.get(getUtcDateKey()) ?? 0);
-
-    if (currentDailySpend >= spec.dailyCapUsd) {
-      writeJson(res, 429, {
-        error: {
-          type: "budget_exceeded",
-          message: `Daily AI spend cap ($${spec.dailyCapUsd.toFixed(2)}) reached ($${currentDailySpend.toFixed(4)} spent today)`
-        }
-      });
-      return;
-    }
-
-    const bodyBuffer = await readRequestBody(req);
-    let model = spec.model;
-    if (route.routeKind === "gemini") {
-      const modelMatch = route.suffixPath.match(/\/models\/([^/:]+)/);
-      if (modelMatch?.[1]) {
-        model = decodeURIComponent(modelMatch[1]);
-      }
-    }
-    if (bodyBuffer.length > 0) {
+    const model = spec.model;
+    const isPost = req.method === "POST";
+    let body: string | undefined;
+    let reserved = 0;
+    if (isPost) {
+      const bytes = await readRequestBody(req);
+      let parsed;
       try {
-        const parsedReq = JSON.parse(bodyBuffer.toString("utf8")) as { model?: unknown };
-        if (typeof parsedReq.model === "string" && parsedReq.model.trim().length > 0) {
-          model = parsedReq.model.trim();
-        }
+        parsed = JSON.parse(bytes.toString());
       } catch {
-        // Non-JSON or malformed request body; forward as-is
+        /* reject below */
       }
-    }
-
-    let upstreamTarget: Awaited<ReturnType<LlmProxyServer["resolveUpstreamTarget"]>>;
-    try {
-      upstreamTarget = await this.resolveUpstreamTarget(
-        route.routeKind,
-        spec,
-        route.suffixPath,
-        parsedUrl.searchParams
-      );
-    } catch (err) {
-      if (err instanceof SsrfBlockedError) {
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        writeJson(res, 400, { error: { type: "invalid_body", message: "Expected a JSON object" } });
+        return;
+      }
+      const gemini = route.routeKind === "gemini";
+      if (
+        !model ||
+        (gemini && route.suffixPath.split("/").pop()?.split(":")[0] !== model) ||
+        ((!gemini || Object.hasOwn(parsed, "model")) && parsed.model !== model) ||
+        Object.hasOwn(parsed, "models") ||
+        parsed.background === true
+      ) {
         writeJson(res, 403, {
-          error: { type: "ssrf_blocked", code: err.code, message: err.message }
+          error: { type: "model_mismatch", message: "Use the model selected for this run" }
         });
         return;
       }
-      const message = err instanceof Error ? err.message : "Missing provider configuration";
-      writeJson(res, 503, { error: { type: "configuration_error", message } });
-      return;
-    }
-
-    const forwardHeaders: Record<string, string> = {};
-    for (const [key, val] of Object.entries(req.headers)) {
-      if (val === undefined) continue;
-      const lower = key.toLowerCase();
-      if (
-        lower === "host" ||
-        lower === "connection" ||
-        lower === "keep-alive" ||
-        lower === "transfer-encoding" ||
-        lower === "content-length" ||
-        lower === "accept-encoding" ||
-        lower === "authorization" ||
-        lower === "x-api-key" ||
-        lower === "x-goog-api-key"
-      ) {
-        continue;
+      // Re-encode the validated object so providers cannot interpret duplicate keys differently.
+      body = JSON.stringify(parsed);
+      const limit =
+        parsed.max_output_tokens ??
+        parsed.max_completion_tokens ??
+        parsed.max_tokens ??
+        parsed.generationConfig?.maxOutputTokens ??
+        parsed.options?.num_predict ??
+        4096;
+      const copies = parsed.n ?? parsed.generationConfig?.candidateCount ?? 1;
+      if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(copies) || copies < 1) {
+        writeJson(res, 400, { error: { type: "invalid_limit", message: "Invalid output limit" } });
+        return;
       }
-      forwardHeaders[key] = Array.isArray(val) ? val.join(", ") : val;
-    }
-
-    if (upstreamTarget.injectHeaderName && upstreamTarget.injectHeaderValue !== undefined) {
-      forwardHeaders[upstreamTarget.injectHeaderName] = upstreamTarget.injectHeaderValue;
+      reserved = estimateCostUsd(spec.provider, model, Math.ceil(bytes.length / 4), limit * copies);
+      const spent = Math.max(
+        this.dailySpendByDate.get(getUtcDateKey()) ?? 0,
+        (await this.getDailySpendUsd?.(spec.runId, spec)) ?? 0
+      );
+      if (
+        !Number.isFinite(spent + reserved + spec.dailyCapUsd) ||
+        spent >= spec.dailyCapUsd ||
+        spent + this.reservedUsd + reserved > spec.dailyCapUsd
+      ) {
+        writeJson(res, 429, {
+          error: { type: "budget_exceeded", message: "Daily AI budget unavailable or already reserved" }
+        });
+        return;
+      }
+      this.reservedUsd += reserved;
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort(new Error("Upstream LLM request timed out"));
-    }, this.requestTimeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(new Error("Upstream LLM request timed out")),
+      this.requestTimeoutMs
+    );
     const onClientClose = () => {
-      if (!res.writableEnded) {
-        controller.abort(new Error("Client closed connection"));
-      }
+      if (!res.writableEnded) controller.abort();
     };
-    res.on("close", onClientClose);
-
+    res.once("close", onClientClose);
+    let upstream: http.IncomingMessage | undefined;
+    let billable = false;
+    let inputTokens = 0,
+      outputTokens = 0,
+      textChars = 0,
+      totalBytes = 0;
     try {
-      const method = (req.method ?? "POST").toUpperCase();
-      const upstreamRes = await fetch(upstreamTarget.targetUrl, {
-        method,
-        headers: forwardHeaders,
-        body: method !== "GET" && method !== "HEAD" && bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
-        redirect: "manual",
-        signal: controller.signal
+      let validated: ValidatedOutboundUrl;
+      let headers: Record<string, string>;
+      try {
+        ({ validated, headers } = await this.resolveUpstreamTarget(
+          spec,
+          route.suffixPath,
+          parsedUrl.searchParams
+        ));
+      } catch (err) {
+        if (err instanceof SsrfBlockedError)
+          writeJson(res, 403, { error: { type: "ssrf_blocked", code: err.code } });
+        else
+          writeJson(res, 503, {
+            error: { type: "configuration_error", message: "Check the upstream URL and provider key" }
+          });
+        return;
+      }
+      if (this.tokens.get(route.token) !== spec || res.destroyed) {
+        if (!res.destroyed) writeJson(res, 401, { error: { type: "revoked_token" } });
+        return;
+      }
+      for (const key of ["accept", "anthropic-version", "anthropic-beta"]) {
+        const value = extractHeaderString(req.headers[key]);
+        if (value) headers[key] = value;
+      }
+      if (body) {
+        headers["content-type"] = "application/json";
+        headers["content-length"] = String(Buffer.byteLength(body));
+      }
+      const client = validated.url.protocol === "https:" ? https : http;
+      upstream = await new Promise<http.IncomingMessage>((resolve, reject) => {
+        const request = client.request(
+          validated.url,
+          {
+            ...pinnedOptions(validated),
+            method: req.method,
+            headers,
+            signal: controller.signal
+          },
+          resolve
+        );
+        request.on("error", reject);
+        request.end(body);
       });
-
-      res.statusCode = upstreamRes.status;
-      upstreamRes.headers.forEach((value, key) => {
-        const lower = key.toLowerCase();
-        if (
-          lower === "transfer-encoding" ||
-          lower === "connection" ||
-          lower === "keep-alive" ||
-          lower === "content-encoding" ||
-          lower === "content-length"
-        ) {
-          return;
-        }
-        res.setHeader(key, value);
-      });
-
-      const contentType = (upstreamRes.headers.get("content-type") ?? "").toLowerCase();
-      const isStream = contentType.includes("text/event-stream");
-
-      if (isStream && upstreamRes.body) {
-        let explicitInputTokens = 0;
-        let explicitOutputTokens = 0;
-        let foundExplicitUsage = false;
-        let streamedBytes = 0;
-        let streamedTextChars = 0;
-        let sseBuffer = "";
-
-        const reader = upstreamRes.body.getReader();
-        const decoder = new TextDecoder();
-
+      const status = upstream.statusCode ?? 502;
+      if (status >= 300 && status < 400) throw new Error("Upstream redirects are not supported");
+      billable =
+        isPost &&
+        status >= 200 &&
+        status < 300 &&
+        !route.suffixPath.endsWith("count_tokens") &&
+        !route.suffixPath.endsWith(":countTokens");
+      const type = upstream.headers["content-type"] ?? "application/json";
+      const stream = type.toLowerCase().includes("text/event-stream");
+      const max = (stream ? 64 : 16) * 1024 * 1024;
+      if (Number(upstream.headers["content-length"]) > max) throw new Error("Upstream response too large");
+      res.statusCode = status;
+      res.setHeader("content-type", type);
+      res.setHeader("cache-control", "no-store");
+      if (upstream.headers["retry-after"]) res.setHeader("retry-after", upstream.headers["retry-after"]);
+      const usage = (value: string) => {
         try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!value) continue;
-
-            const chunkBuf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-            streamedBytes += chunkBuf.length;
-            res.write(chunkBuf);
-
-            sseBuffer += decoder.decode(chunkBuf, { stream: true });
-            const lines = sseBuffer.split(/\r?\n/);
-            sseBuffer = lines.pop() ?? "";
-            for (const line of lines) {
-              if (!line.startsWith("data:")) continue;
-              const dataStr = line.slice(5).trim();
-              if (!dataStr || dataStr === "[DONE]") continue;
-              try {
-                const evt = JSON.parse(dataStr) as unknown;
-                streamedTextChars += extractTextCharsFromSseEvent(evt);
-                const usage = extractUsageFromJsonObject(evt);
-                if (usage.foundExplicit) {
-                  foundExplicitUsage = true;
-                  if (usage.inputTokens > 0) explicitInputTokens = usage.inputTokens;
-                  if (usage.outputTokens > 0) explicitOutputTokens = usage.outputTokens;
-                }
-              } catch {
-                // Ignore partial/non-JSON SSE frames
-              }
-            }
-          }
-        } finally {
-          reader.releaseLock();
-          res.end();
+          const event = JSON.parse(value);
+          textChars += extractTextCharsFromSseEvent(event);
+          const parsed = extractUsageFromJsonObject(event?.response ?? event);
+          if (Number.isSafeInteger(parsed.inputTokens))
+            inputTokens = Math.max(inputTokens, parsed.inputTokens);
+          if (Number.isSafeInteger(parsed.outputTokens))
+            outputTokens = Math.max(outputTokens, parsed.outputTokens);
+        } catch {
+          /* Non-JSON frames use the byte estimate. */
         }
-
-        if (foundExplicitUsage || upstreamRes.ok) {
-          const inputTokens = foundExplicitUsage
-            ? explicitInputTokens
-            : Math.max(1, Math.ceil(bodyBuffer.length / 4));
-          const outputTokens = foundExplicitUsage
-            ? explicitOutputTokens
-            : Math.max(1, Math.ceil((streamedTextChars > 0 ? streamedTextChars : streamedBytes) / 4));
+      };
+      const chunks: Buffer[] = [];
+      const decoder = new TextDecoder();
+      let pending = "";
+      for await (const chunk of upstream) {
+        totalBytes += chunk.length;
+        if (totalBytes > max) throw new Error("Upstream response too large");
+        if (!stream) {
+          chunks.push(chunk);
+          continue;
+        }
+        if (!res.write(chunk)) await once(res, "drain", { signal: controller.signal });
+        pending += decoder.decode(chunk, { stream: true });
+        const lines = pending.split(/\r?\n/);
+        pending = lines.pop() ?? "";
+        if (pending.length > 2 * 1024 * 1024) throw new Error("Upstream event too large");
+        for (const line of lines) if (line.startsWith("data:")) usage(line.slice(5).trim());
+      }
+      if (stream) {
+        if (pending.startsWith("data:")) usage(pending.slice(5).trim());
+        res.end();
+      } else {
+        const result = Buffer.concat(chunks);
+        usage(result.toString());
+        res.end(result);
+      }
+    } finally {
+      upstream?.destroy();
+      res.off("close", onClientClose);
+      clearTimeout(timer);
+      try {
+        if (billable) {
+          inputTokens ||= Math.max(1, Math.ceil(Buffer.byteLength(body ?? "") / 4));
+          outputTokens ||= Math.max(1, Math.ceil((textChars || totalBytes) / 4));
           const costUsd = estimateCostUsd(spec.provider, model, inputTokens, outputTokens);
-
           await this.recordUsage({
             runId: spec.runId,
             provider: spec.provider,
@@ -840,40 +744,9 @@ export class LlmProxyServer {
             costUsd
           });
         }
-        return;
+      } finally {
+        this.reservedUsd = Math.max(0, this.reservedUsd - reserved);
       }
-
-      const resBuf = Buffer.from(await upstreamRes.arrayBuffer());
-      res.setHeader("content-length", resBuf.length);
-      res.end(resBuf);
-
-      if (contentType.includes("application/json") || resBuf.length > 0) {
-        try {
-          const parsedRes = JSON.parse(resBuf.toString("utf8")) as unknown;
-          const usage = extractUsageFromJsonObject(parsedRes);
-          if (usage.foundExplicit) {
-            const costUsd = estimateCostUsd(
-              spec.provider,
-              model,
-              usage.inputTokens,
-              usage.outputTokens
-            );
-            await this.recordUsage({
-              runId: spec.runId,
-              provider: spec.provider,
-              model,
-              inputTokens: usage.inputTokens,
-              outputTokens: usage.outputTokens,
-              costUsd
-            });
-          }
-        } catch {
-          // Non-JSON upstream response
-        }
-      }
-    } finally {
-      res.off("close", onClientClose);
-      clearTimeout(timer);
     }
   }
 }

@@ -19,7 +19,12 @@ permissions:
   contents: write
   packages: write
 
+concurrency: release-cloudron
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
   validate:
     runs-on: ubuntu-latest
     outputs:
@@ -56,7 +61,7 @@ jobs:
           echo "publish_state=${{ inputs.publish_state || 'published' }}" >> "${GITHUB_OUTPUT}"
 
   build-and-push:
-    needs: validate
+    needs: [validate, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
@@ -85,8 +90,8 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.validate.outputs.sha }}
             org.opencontainers.image.version=${{ needs.validate.outputs.version }}
-          cache-from: type=gha,scope=aloha-studio-release
-          cache-to: type=gha,scope=aloha-studio-release,mode=max
+          cache-from: type=gha,scope=aloha-studio-v1
+          cache-to: type=gha,scope=aloha-studio-v1,mode=max
 
       - name: Resolve immutable digest
         id: digest

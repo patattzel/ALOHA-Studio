@@ -1,6 +1,7 @@
 import {schemaReference} from "../table-transfer.js";
 import { schemaHints } from "./migration-schema.js";
 import { presentationStyles, migrationStyles } from "./migration-styles.js";
+import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
@@ -535,7 +536,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   const intro = (paths.length ? "Local paths " + paths.join(", ") + "\n" : "") +
     (plan.length ? "JSON-LD per route (+ separates blocks)\n" + plan.join("\n").slice(0, 4000) + "\n" : "");
   // Let longer pages use space left by short components, without starving later pages.
-  let remaining = maxReference - intro.length - useful.reduce((n, p) => n + p.name.length + 3, 0);
+  let remaining = Math.max(0, maxReference - intro.length - useful.reduce((n, p) => n + p.name.length + 3, 0));
   const sizes = new Map<Page, number>();
   const bySize = [...useful].sort((a, b) => a.body.length - b.body.length);
   bySize.forEach((page, i) => {
@@ -583,6 +584,20 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       ).values(),
     ].slice(0, 64),
   };
+}
+
+// Reuse only bounded, reconstructed presentation CSS between inspection and build.
+// Archive entries and user choices are still checked on each call.
+const styles = new Map<string, {expires:number; file:MediaFile}>();
+async function compiledStyles(key:string, compile:()=>Promise<MediaFile|undefined>) {
+  const cached = styles.get(key);
+  if (cached && cached.expires > Date.now()) return {...cached.file, data:Buffer.from(cached.file.data)};
+  const file = await compile();
+  if (file) {
+    while (styles.size >= 4) styles.delete(styles.keys().next().value!);
+    styles.set(key, {expires:Date.now()+10*60_000, file:{...file, data:Buffer.from(file.data)}});
+  }
+  return file;
 }
 
 export async function inspectArchive(
@@ -658,7 +673,8 @@ export async function inspectArchive(
     const astroComponents = new Set<string>();
     const hasAstroPages = entries.some((entry) => /(?:^|\/)pages\/.*\.astro$/i.test(entry.fileName));
     for (const entry of entries.slice(0, 32)) {
-      if ((total += entry.uncompressedSize) > 4 * MiB) break;
+      if (total + entry.uncompressedSize > 4 * MiB) continue;
+      total += entry.uncompressedSize;
       const bytes = await read(entry);
       if (bytes.includes(0)) continue;
       const text = bytes.toString("utf8");
@@ -715,8 +731,9 @@ export async function inspectArchive(
       if (inspected + inter.size <= mediaLimit) media.push(inter);
     }
     const theme = pages.find(p => themeFile.test(p.name));
+    const cssKey = () => createHash("sha256").update(data).digest("hex");
     if (theme && media.length < 96) {
-      const css = await migrationStyles(pages.flatMap(p => p.layout), theme.body);
+      const css = await compiledStyles(cssKey(), () => migrationStyles(pages.flatMap(p => p.layout), theme.body));
       if (css && media.reduce((n, m) => n + m.size, css.size) <= mediaLimit) {
         media.push(css);
         result.notes.push("Studio compiled a local Tailwind stylesheet from recognised utilities. Check custom rules and breakpoints.");
@@ -730,7 +747,7 @@ export async function inspectArchive(
         const found = [...sheets.keys()].filter(k=>k===file || k.endsWith("/"+file));
         if (found.length===1) used.add(found[0]);
       }
-      const css = await presentationStyles([...used].map(k=>sheets.get(k)!));
+      const css = await compiledStyles(cssKey(), () => presentationStyles([...used].map(k=>sheets.get(k)!)));
       if (css && media.reduce((n,m)=>n+m.size,css.size) <= mediaLimit) {
         media.push(css);
         result.notes.push("Rebuilt local presentation rules. External imports, URLs and active content are omitted.");

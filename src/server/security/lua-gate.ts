@@ -1,13 +1,13 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
+import { createHash } from "node:crypto";
 import type { LuaGateIssue, LuaGateResult } from "../../shared/types.js";
 
-const execFileAsync = promisify(execFile);
+const validSyntax = new Set<string>();
 
 const LUAJIT_BYTECODE_MAGIC = Buffer.from([0x1b, 0x4c, 0x4a]); // \x1bLJ
-const SKIPPED_DIRS = new Set([".git", "data", "uploads", "vendor"]);
+const SKIPPED_ROOTS = new Set([".git", "data", "uploads"]);
 const DEFAULT_LUAJIT_BIN = "luajit";
 
 export interface LuaGateOptions {
@@ -339,6 +339,26 @@ function tokenizeLua(source: string, initialLine = 1): LuaToken[] {
         const c = source[i];
         if (c === "\\") {
           const next = source[i + 1];
+          if (next === "z") {
+            i += 2;
+            while (i < source.length && /\s/.test(source[i])) {
+              if (source[i] === "\n") line++;
+              i++;
+            }
+            continue;
+          }
+          const hex = next === "x" && source.slice(i + 2, i + 4);
+          const decimal = source.slice(i + 1, i + 4).match(/^\d{1,3}/)?.[0];
+          if (hex && /^[\da-f]{2}$/i.test(hex)) {
+            val += String.fromCharCode(parseInt(hex, 16));
+            i += 4;
+            continue;
+          }
+          if (decimal) {
+            val += String.fromCharCode(parseInt(decimal, 10));
+            i += 1 + decimal.length;
+            continue;
+          }
           if (next === "\n") line++;
           val += next ?? "";
           i += 2;
@@ -474,6 +494,7 @@ const DANGEROUS_PACKAGE_MEMBERS = new Set([
   "loadlib",
   "loaders",
   "searchers",
+  "preload",
   "cpath"
 ]);
 
@@ -515,10 +536,10 @@ function dynamicSqlLine(
 function checkLuaTokensSafeMode(
   tokens: LuaToken[],
   relPath: string,
-  mapLine?: (luaLine: number) => number
+  mapLine?: (luaLine: number) => number,
+  concatVars = new Map<string, number>()
 ): LuaGateIssue[] {
   const issues: LuaGateIssue[] = [];
-  const concatVars = new Map<string, number>();
   const resolveLine = (l: number) => (mapLine ? mapLine(l) : l);
 
   for (let i = 0; i < tokens.length; i++) {
@@ -766,7 +787,7 @@ function checkLuaTokensSafeMode(
     }
 
     // 6. Raw SQL string concatenation in db.query(...) / db.select(...)
-    const dbMethod = matchMemberAccess(tokens, i, "db", new Set(["query", "select"]));
+    const dbMethod = matchMemberAccess(tokens, i, "db", new Set(["query", "select", "select_one", "scalar", "paginate"]));
     if (dbMethod) {
       const openIdx = tokens[i + 1]?.value === "[" ? i + 4 : i + 3;
       const openTok = tokens[openIdx];
@@ -869,7 +890,7 @@ function checkTemplateWarnings(relPath: string, content: string): LuaGateIssue[]
   }
 
   const checkStudioPathRef =
-    isTemplate || normalized.endsWith(".lua") || normalized.endsWith(".js");
+    isTemplate || normalized.endsWith(".lua") || /\.[cm]?js$/i.test(normalized);
   if (checkStudioPathRef) {
     const studioMatch = /\/_studio(?:\/|["'\s?]|$)/.exec(content);
     if (studioMatch && studioMatch.index !== undefined) {
@@ -921,31 +942,12 @@ function parseLuajitLineFromStderr(stderr: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-async function runLuajitSyntaxOnFile(
-  luajitBin: string,
-  absPath: string
-): Promise<{ ok: boolean; unavailable?: boolean; line?: number; message?: string }> {
-  try {
-    await execFileAsync(luajitBin, ["-bl", absPath, "/dev/null"], { timeout: 5000 });
-    return { ok: true };
-  } catch (err) {
-    const error = err as NodeJS.ErrnoException & { stderr?: string };
-    if (error.code === "ENOENT") {
-      return { ok: false, unavailable: true, message: `LuaJIT binary not found: ${luajitBin}` };
-    }
-    const stderr = (error.stderr ?? error.message ?? "Lua syntax error").trim();
-    return {
-      ok: false,
-      line: parseLuajitLineFromStderr(stderr),
-      message: stderr
-    };
-  }
-}
-
 async function runLuajitSyntaxOnStdin(
   luajitBin: string,
   luaSource: string
 ): Promise<{ ok: boolean; unavailable?: boolean; line?: number; message?: string }> {
+  const digest = createHash("sha256").update(luajitBin).update("\0").update(luaSource).digest("hex");
+  if (validSyntax.has(digest)) return { ok: true };
   return new Promise((resolve) => {
     let settled = false;
     let stderr = "";
@@ -982,6 +984,8 @@ async function runLuajitSyntaxOnStdin(
       settled = true;
       clearTimeout(timer);
       if (code === 0) {
+        if (validSyntax.size >= 1024) validSyntax.clear();
+        validSyntax.add(digest);
         resolve({ ok: true });
       } else {
         const cleanErr = stderr.trim() || `luajit exited with code ${code}`;
@@ -993,15 +997,15 @@ async function runLuajitSyntaxOnStdin(
       }
     });
 
-    proc.stdin?.end(luaSource, "utf8");
+    proc.stdin.on("error", () => proc.kill("SIGKILL"));
+    proc.stdin.end(luaSource, "utf8");
   });
 }
 
 async function validateFileBuffer(
   relPath: string,
   buf: Buffer,
-  options: LuaGateOptions,
-  absPath?: string
+  options: LuaGateOptions
 ): Promise<{ blocks: LuaGateIssue[]; warnings: LuaGateIssue[]; luajitMissing?: boolean }> {
   const blocks: LuaGateIssue[] = [];
   const warnings: LuaGateIssue[] = [];
@@ -1023,9 +1027,7 @@ async function validateFileBuffer(
   const content = buf.toString("utf8");
 
   if (normalizedRel.endsWith(".lua")) {
-    const syntax = absPath
-      ? await runLuajitSyntaxOnFile(luajitBin, absPath)
-      : await runLuajitSyntaxOnStdin(luajitBin, content);
+    const syntax = await runLuajitSyntaxOnStdin(luajitBin, content);
     if (!syntax.ok) {
       if (syntax.unavailable) {
         luajitMissing = true;
@@ -1087,6 +1089,7 @@ async function validateFileBuffer(
     }
 
     if (options.safeMode) {
+      const concatVars = new Map<string, number>();
       for (const chunk of compiled.chunks) {
         if (chunk.kind === "raw" && !hasTrustedHtmlAnnotation(content, chunk)) {
           blocks.push({
@@ -1100,13 +1103,18 @@ async function validateFileBuffer(
         }
         if (chunk.kind !== "text") {
           const tokens = tokenizeLua(chunk.content, chunk.startLine);
-          blocks.push(...checkLuaTokensSafeMode(tokens, normalizedRel));
+          blocks.push(...checkLuaTokensSafeMode(tokens, normalizedRel, undefined, concatVars));
         }
       }
     }
   }
 
-  warnings.push(...checkTemplateWarnings(normalizedRel, content));
+  for (const issue of checkTemplateWarnings(normalizedRel, content)) {
+    if (issue.code === "STUDIO_PATH_REF" && (/\.[cm]?js$/i.test(normalizedRel) ||
+        /<script\b[^>]*>[^]*?\/_studio(?:[/?]|["'\s])/i.test(content))) {
+      blocks.push({ ...issue, severity: "block" });
+    } else warnings.push(issue);
+  }
 
   return { blocks, warnings, luajitMissing };
 }
@@ -1133,7 +1141,7 @@ async function collectFilesRecursively(
       continue;
     }
     if (entry.isDirectory()) {
-      if (SKIPPED_DIRS.has(entry.name)) {
+      if (currentDir === rootDir && SKIPPED_ROOTS.has(entry.name)) {
         continue;
       }
       await collectFilesRecursively(rootDir, absPath, results, symlinkBlocks);
@@ -1200,8 +1208,19 @@ export async function validateAppDirectory(
     const batch = files.slice(i, i + CONCURRENCY);
     const batchResults = await Promise.all(
       batch.map(async ({ absPath, relPath }) => {
-        const buf = await fs.readFile(absPath);
-        return validateFileBuffer(relPath, buf, options, absPath);
+        // Lua loaders can only resolve sources. For binary assets check
+        // their signature, not arbitrary compressed bytes in the payload.
+        if (/\.(?:png|jpe?g|gif|ico|webp|avif|mp[34]|woff2?|otf|ttf|pdf)$/i.test(relPath)) {
+          const handle = await fs.open(absPath, "r");
+          try {
+            const head = Buffer.alloc(LUAJIT_BYTECODE_MAGIC.length);
+            await handle.read(head);
+            return validateFileBuffer(relPath, head, options);
+          } finally {
+            await handle.close();
+          }
+        }
+        return validateFileBuffer(relPath, await fs.readFile(absPath), options);
       })
     );
     for (const res of batchResults) {

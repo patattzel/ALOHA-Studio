@@ -125,19 +125,26 @@ function buildDefaultConfig(env: NodeJS.ProcessEnv, studioOrigin: string, liveOr
       builderModel: "gpt-4.1",
       guardModel: "gpt-4.1-mini",
       autoReviewEnabled: true,
-      autoHealEnabled: true
+      autoHealEnabled: false
     }
   };
 }
 
 export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): Promise<AlohaPlatformHandle> {
   const env = options.env ?? process.env;
-  const host = options.host ?? env.HOST ?? "0.0.0.0";
+  const cloudron = Boolean(env.CLOUDRON_APP_ORIGIN || env.CLOUDRON_OIDC_ISSUER || env.CLOUDRON);
+  const host = options.host ?? env.HOST ?? (cloudron ? "0.0.0.0" : "127.0.0.1");
   const requestedStudioPort = options.studioPort ?? Number.parseInt(env.PORT || "3000", 10);
   const requestedLivePort = options.livePort ?? Number.parseInt(env.LIVE_PORT || "3001", 10);
 
   const origin = standaloneOrigin(env,requestedStudioPort);
   if (origin && options.devAuth) throw Error("Standalone cannot use dev auth");
+  const explicitDevAuth = options.devAuth ?? (env.ALOHA_DEV_AUTH === "1" || env.ALOHA_DEV_AUTH === "true");
+  if (env.CLOUDRON_APP_ORIGIN && (!env.CLOUDRON_OIDC_ISSUER?.trim() || explicitDevAuth))
+    throw Error("Cloudron requires OIDC. Check the app's OpenID Connect add-on.");
+  if (!origin && !explicitDevAuth && !env.CLOUDRON_OIDC_ISSUER &&
+      (cloudron || !["localhost","127.0.0.1","::1"].includes(host)))
+    throw Error("Local bootstrap requires loopback or a configured standalone installation.");
   const dataDir = resolve(options.dataDir ?? env.ALOHA_DATA_DIR ?? "/app/data");
   const runDir = resolve(options.runDir ?? env.ALOHA_RUN_DIR ?? "/run/aloha");
   const studioDir = join(dataDir, "studio");
@@ -206,7 +213,6 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   let studioOriginResolved = siteConfig.studioOriginUrl;
   let liveOriginResolved = siteConfig.liveOriginUrl;
 
-  const explicitDevAuth = options.devAuth ?? (env.ALOHA_DEV_AUTH === "1" || env.ALOHA_DEV_AUTH === "true");
   let effectiveDevAuth = explicitDevAuth;
   let resolvedDevPassword = env.ALOHA_DEV_PASSWORD;
   if (!explicitDevAuth && !env.CLOUDRON_OIDC_ISSUER) {
@@ -306,6 +312,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
   const bridgeServer = new BridgeServer({
     socketPath: bridgeSocketPath,
+    initialCronJobs: eventsDb.listCronJobs(),
     bridgeToken,
     socketMode: 0o660,
     mailService,
@@ -362,6 +369,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     catch { console.warn("Project observations unavailable. Existing owner notes preserved."); }
   };
   const timeMachine = new TimeMachine({
+    prepareWorkspace: async () => { await runtimeBackend.prepareWorkspace?.(); },
     // Boot restores a previously accepted version even during a test infrastructure outage.
     checkRelease: async (root,tree,draft) => { if (active) await checkRelease(root,tree,draft); },
     notes: {
@@ -376,9 +384,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       return cfg.liveHeld ? cfg.publishedCommitSha : null;
     },
     activateRelease: async (tree, sha, hold) => {
+      const previous = active;
       const candidate = active === slots[0] ? slots[1] : slots[0];
       await appRouter?.waitUntilIdle(candidate.socketPath);
-      await runtimeBackend.stopService(candidate.id);
+      await openresty.stop(candidate.id);
       rmSync(candidate.socketPath, { force: true });
       rmSync(candidate.appRoot, { recursive: true, force: true });
       cpSync(tree, candidate.appRoot, { recursive: true });
@@ -406,8 +415,17 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
           }
         } catch { console.warn("Could not update quality baseline"); }
       } catch (err) {
-        await runtimeBackend.stopService(candidate.id);
+        await openresty.stop(candidate.id);
         throw err;
+      }
+      // Never turn a successful switch into a rollback on a drain timeout.
+      if (previous) {
+        try {
+          await appRouter?.waitUntilIdle(previous.socketPath);
+          if (active === candidate) await openresty.stop(previous.id);
+        } catch {
+          console.warn("Previous worker is still busy. Will drain again before reuse.");
+        }
       }
     },
     appRepoDir,
@@ -435,7 +453,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const runtimeBackend: RuntimeBackend = existsSync(launcherSocketPath)
     ? new SocketLauncherBackend(launcherSocketPath)
     : new LocalDirectRuntimeBackend(join(dataDir, "agent-home"));
-  if (origin && runtimeBackend.kind === "local-direct") throw Error("Standalone requires the privilege launcher");
+  if ((origin || cloudron) && runtimeBackend.kind === "local-direct")
+    throw Error("Installed deployments require the privilege launcher");
   if (runtimeBackend.kind === "local-direct") {
     installGuides(join(dataDir, "agent-home"));
     const bin = join(toolsDir, "bin");
@@ -524,7 +543,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
           throw new CheckFailure("Candidate failed against a copy of the live database schema. Live version unchanged.");
         }
       } finally {
-        try { await runtimeBackend.stopService("openresty-test"); }
+        try { await openresty.stop("openresty-test"); }
         finally { await migSandbox.bridge.stop(); }
       }
       const integrity = await execFileAsync("sqlite3", [migrationDb, "PRAGMA integrity_check;"], { timeout: 15_000 });
@@ -570,7 +589,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         checkProgress?.(baseline ? "Checking the previous version" : "Testing pages in Firefox at six widths");
         results.push(await checkUi(root, socketPath, record, baseline, revision));
       } finally {
-        try { await runtimeBackend.stopService("openresty-test"); }
+        try { await openresty.stop("openresty-test"); }
         finally { await test.bridge.stop(); }
       }
       if (!baseline) await verifyRevision(revision, record);
@@ -654,7 +673,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       sessionSecret: appSessionSecret,
       siteName: cfg.siteName,
       safeMode: cfg.safeMode,
-      codeCache: "off",
+      codeCache: slot.id === "openresty-preview" ? "off" : "on",
       postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
       liveOriginUrl: liveOriginResolved,
       ...isolated?.config
@@ -818,7 +837,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     });
     const liveStarted = await appRouter.start();
 
-    if (!origin && !env.LIVE_DOMAIN) {
+    if (!origin && !env.LIVE_DOMAIN && !env.CLOUDRON_APP_ORIGIN) {
       liveOriginResolved = `http://127.0.0.1:${liveStarted.port}`;
     }
 

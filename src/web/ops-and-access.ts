@@ -62,7 +62,7 @@ export async function mountOpsSubtab(
                   ${obs.postgresConfigured ? "<strong>PostgreSQL 18</strong> is attached (snapshots use <code class=\"mono\">pg_dump</code>; SQLite tools apply to SQLite mode)." : "Using <strong>SQLite WAL</strong> with automatic pre-publish live-schema migration checks."}
                 </p>
               </div>
-              <span class="pill ${obs.originIsolation.mode === "dual-origin" ? "pill-success" : "pill-accent"}">
+              <span class="pill pill-accent">
                 ${obs.originIsolation.mode === "dual-origin" ? "Dual-Origin" : "Single-URL"}
               </span>
             </div>
@@ -329,10 +329,10 @@ export function mountSiteOperationsCards(
 
       <details class="card card-pad ops-accordion" id="team-roles-panel">
         <summary class="card-title">Studio Team Roles &amp; Origin Security</summary>
-        <p class="card-desc">Grant Viewer or Editor access without sharing terminal or AI account credentials. Only Admins can use Terminal, Secrets, and Publish.</p>
+        <p class="card-desc">Only invite trusted authors. Editors can change the draft. Connected terminals use the site’s AI accounts and require an administrator.</p>
         <div class="ops-security-note">
-          <span class="pill ${iso?.mode === "dual-origin" ? "pill-success" : "pill-warning"}">
-            ${iso?.mode === "dual-origin" ? "Dual-Origin Isolated" : "Single-URL Mode"}
+          <span class="pill pill-accent">
+            ${iso?.mode === "dual-origin" ? "Two origins" : "Single-URL Mode"}
           </span>
           <span>${esc(iso?.note ?? "Studio runs on /_studio.")}</span>
         </div>

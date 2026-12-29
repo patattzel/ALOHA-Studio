@@ -49,7 +49,7 @@ def main() -> int:
     def forward_term(_signum, _frame):
         try:
             # Interactive bash ignores SIGTERM. Closing its PTY should hang it up.
-            os.kill(pid, signal.SIGHUP)
+            os.killpg(pid, signal.SIGHUP)
         except OSError:
             pass
 
@@ -62,12 +62,13 @@ def main() -> int:
     os.set_blocking(stdin_fd, False)
 
     stdin_open = True
+    pending = bytearray()
     while True:
         rlist = [master_fd]
-        if stdin_open:
+        if stdin_open and len(pending) < 65536:
             rlist.append(stdin_fd)
         try:
-            readable, _, _ = select.select(rlist, [], [], 0.25)
+            readable, writable, _ = select.select(rlist, [master_fd] if pending else [], [], 0.25)
         except InterruptedError:
             continue
 
@@ -82,6 +83,17 @@ def main() -> int:
                     break
                 if exc.errno != errno.EAGAIN:
                     raise
+
+        if master_fd in writable:
+            try:
+                written = os.write(master_fd, pending)
+                del pending[:written]
+            except BlockingIOError:
+                pass
+            except OSError as exc:
+                if exc.errno in (errno.EIO, errno.EBADF):
+                    break
+                raise
 
         if stdin_open and stdin_fd in readable:
             try:
@@ -99,7 +111,7 @@ def main() -> int:
                         payload = data[idx + 7 : end].decode("ascii", errors="ignore")
                         after = data[end + 1 :]
                         if before:
-                            os.write(master_fd, before)
+                            pending.extend(before)
                         parts = payload.split(";")
                         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                             set_winsize(master_fd, int(parts[1]), int(parts[0]))
@@ -109,7 +121,7 @@ def main() -> int:
                                 pass
                         data = after
                     if data:
-                        os.write(master_fd, data)
+                        pending.extend(data)
             except OSError as exc:
                 if exc.errno != errno.EAGAIN:
                     stdin_open = False

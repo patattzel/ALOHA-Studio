@@ -60,7 +60,7 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
         (example ? "Example data only" : !r.enabled ? "Counting is off." : r.whole ? "Whole public site" : "Counting selected paths.") +
         "</small></div>" +
         '<div role="alert"></div>' +
-        (example ? '<p role="status">Sample of 90 days. No real traffic is recorded here.</p><button id="iv-back" class="btn">Back to my site</button>' : "") +
+        (example ? '<p role="status">Sample of 90 days. No real traffic is recorded here.</p><button type="button" id="iv-back" class="btn">Back to my site</button>' : "") +
         (body
           ? '<p role="status">Settings saved. Check your privacy notice. The writing agent now has the current configuration.</p>'
           : "") +

@@ -1,3 +1,4 @@
+import { studioFetch } from "./tab.js";
 import type { GuestReview } from "../shared/guest-agents.js";
 import type {
   AccessMode,
@@ -29,7 +30,6 @@ import type {
   PublishMode,
   RestoreMode,
   SecretMetaSummary,
-  SelectedElementContext,
   SiteConfig,
   StudioBootstrapPayload,
   StudioRole,
@@ -82,24 +82,6 @@ export interface OnboardingResponse {
   runId?: string;
   config?: SiteConfig;
   bootstrap?: StudioBootstrapPayload;
-}
-
-export interface ChatRequest {
-  message: string;
-  selectedElement?: SelectedElementContext | null;
-}
-
-export interface ChatResponse {
-  ok?: boolean;
-  runId?: string;
-  userMessage?: ChatMessageRecord;
-  assistantMessage?: ChatMessageRecord;
-  message?: ChatMessageRecord;
-  cards?: ActivityCard[];
-  checkpoint?: CheckpointSummary;
-  health?: HealthStatus;
-  budget?: BudgetSummary;
-  config?: SiteConfig;
 }
 
 export interface AppearanceResponse {
@@ -299,7 +281,6 @@ export type StudioWsEvent =
   | { type: "mail"; mail: MailLogRecord }
   | { type: "run_start"; runId: string; label?: string }
   | { type: "run_end"; runId: string; status?: string; costUsd?: number; summary?: string }
-  | { type: "bootstrap"; bootstrap: StudioBootstrapPayload }
   | { type: "terminal:review"; sessionId:string; proposal:GuestReview; blocked:boolean }
   | { type: "terminal:review-error"; sessionId:string; error:string }
   | { type: "terminal:applied"; sessionId:string; count:number; closed:boolean }
@@ -362,7 +343,7 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
   if (init.body !== undefined && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(url, {
+  const res = await studioFetch(url, {
     credentials: "same-origin",
     ...init,
     headers
@@ -377,18 +358,15 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
     return {} as T;
   }
 
-  const ct = res.headers.get("content-type") ?? "";
-  if (!ct.includes("application/json")) {
-    const text = await res.text();
-    if (!text.trim()) return {} as T;
-    try {
-      return JSON.parse(text) as T;
-    } catch {
-      return { text } as unknown as T;
-    }
+  const ct = res.headers.get("content-type")?.split(";")[0].trim() || "";
+  if (!/^application\/(?:[\w.-]+\+)?json$/i.test(ct)) {
+    throw new ApiError("Studio returned an unexpected response. Check your sign-in and reload.", res.status, null);
   }
-
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError("Studio returned invalid JSON.", res.status, null);
+  }
 }
 
 export const studioApi = {
@@ -412,13 +390,6 @@ export const studioApi = {
 
   async completeOnboarding(payload: OnboardingRequest): Promise<OnboardingResponse> {
     return requestJson<OnboardingResponse>("/api/onboarding", {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async sendChat(payload: ChatRequest): Promise<ChatResponse> {
-    return requestJson<ChatResponse>("/api/chat", {
       method: "POST",
       body: JSON.stringify(payload)
     });
@@ -517,7 +488,7 @@ export const studioApi = {
   },
 
   async exportTableCsv(table: string): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch(`/api/data/tables/${encodeURIComponent(table)}/csv`, {
+    const res = await studioFetch(`/api/data/tables/${encodeURIComponent(table)}/csv`, {
       credentials: "same-origin"
     });
     if (!res.ok) {
@@ -663,54 +634,6 @@ export const studioApi = {
     });
   },
 
-  async agyStatus(): Promise<{ installed: boolean; authenticated: boolean; version: string | null; detail: string }> {
-    return requestJson("/api/cli/agy/status");
-  },
-
-  async agyLoginStart(): Promise<{
-    ok: boolean;
-    sessionId: string;
-    url: string | null;
-    output: string;
-    done: boolean;
-    exitCode: number | null;
-  }> {
-    return requestJson("/api/cli/agy/login/start", { method: "POST", body: JSON.stringify({}) });
-  },
-
-  async agyLoginPoll(sessionId: string): Promise<{
-    ok: boolean;
-    sessionId: string;
-    url: string | null;
-    output: string;
-    done: boolean;
-    exitCode: number | null;
-    authenticated: boolean;
-  }> {
-    return requestJson(`/api/cli/agy/login/poll?sessionId=${encodeURIComponent(sessionId)}`);
-  },
-
-  async agyLoginCode(
-    sessionId: string,
-    code: string
-  ): Promise<{
-    ok: boolean;
-    authenticated: boolean;
-    done: boolean;
-    exitCode: number | null;
-    output: string;
-    detail: string;
-  }> {
-    return requestJson("/api/cli/agy/login/code", {
-      method: "POST",
-      body: JSON.stringify({ sessionId, code })
-    });
-  },
-
-  async agyLogout(): Promise<{ ok: boolean; output: string }> {
-    return requestJson("/api/cli/agy/logout", { method: "POST", body: JSON.stringify({}) });
-  },
-
   async uploadWorkspaceImage(payload: {
     filename: string;
     mimeType: string;
@@ -773,7 +696,7 @@ export const studioApi = {
   },
 
   async getCheckpointDiff(sha: string): Promise<CheckpointDiffResponse> {
-    const res = await fetch(`/api/checkpoints/${encodeURIComponent(sha)}/diff`, {
+    const res = await studioFetch(`/api/checkpoints/${encodeURIComponent(sha)}/diff`, {
       credentials: "same-origin",
       headers: { Accept: "application/json, text/plain" }
     });
@@ -797,7 +720,7 @@ export const studioApi = {
   },
 
   async downloadStandaloneArchive(mode: "full" | "check"): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch(mode === "check" ? "/api/export?mode=check" : "/api/export", {
+    const res = await studioFetch(mode === "check" ? "/api/export?mode=check" : "/api/export", {
       credentials: "same-origin"
     });
     if (!res.ok) {
@@ -946,236 +869,4 @@ export const studioApi = {
   }
 };
 
-function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
-  if (!isRecord(raw) || typeof raw.type !== "string") return null;
-  const payload = isRecord(raw.payload) ? raw.payload : isRecord(raw.data) ? raw.data : raw;
-
-  switch (raw.type) {
-    case "approval_updated":
-      return {
-        type: "approval_updated",
-        approvals: Array.isArray(raw.approvals) ? (raw.approvals as PendingApprovalSummary[]) : []
-      };
-    case "cron_run":
-      return { type: "cron_run", run: (raw.run ?? payload) as CronRunSummary };
-    case "checks_changed":
-      return { type: "checks_changed" };
-    case "health":
-      return { type: "health", health: (raw.health ?? payload.health ?? payload) as HealthStatus };
-    case "card":
-    case "activity":
-      return { type: "card", card: (raw.card ?? payload.card ?? payload) as ActivityCard };
-    case "chat":
-    case "message":
-      return { type: "chat", message: (raw.message ?? payload.message ?? payload) as ChatMessageRecord };
-    case "cli":
-    case "cli_output":
-    case "log":
-      return {
-        type: "cli",
-        line: typeof raw.line === "string" ? raw.line : typeof payload.line === "string" ? payload.line : JSON.stringify(payload),
-        runId: typeof raw.runId === "string" ? raw.runId : typeof payload.runId === "string" ? payload.runId : undefined,
-        stream: raw.stream === "stderr" || payload.stream === "stderr" ? "stderr" : "stdout"
-      };
-    case "checkpoint":
-      return { type: "checkpoint", checkpoint: (raw.checkpoint ?? payload.checkpoint ?? payload) as CheckpointSummary };
-    case "budget":
-      return { type: "budget", budget: (raw.budget ?? payload.budget ?? payload) as BudgetSummary };
-    case "config":
-      return { type: "config", config: (raw.config ?? payload.config ?? payload) as SiteConfig };
-    case "theme":
-      return { type: "theme", theme: (raw.theme ?? payload.theme ?? payload) as ThemeTokens };
-    case "preview_reload":
-    case "reload":
-      return {
-        type: "preview_reload",
-        route: typeof raw.route === "string" ? raw.route : typeof payload.route === "string" ? payload.route : undefined
-      };
-    case "error_event":
-      return { type: "error_event", event: (raw.event ?? raw.error ?? payload.event ?? payload) as ErrorEventRecord };
-    case "mail":
-      return { type: "mail", mail: (raw.mail ?? payload.mail ?? payload) as MailLogRecord };
-    case "run_start":
-      return {
-        type: "run_start",
-        runId: String(raw.runId ?? payload.runId ?? ""),
-        label: typeof raw.label === "string" ? raw.label : typeof payload.label === "string" ? payload.label : undefined
-      };
-    case "run_end":
-      return {
-        type: "run_end",
-        runId: String(raw.runId ?? payload.runId ?? ""),
-        status: typeof raw.status === "string" ? raw.status : typeof payload.status === "string" ? payload.status : undefined,
-        costUsd: typeof raw.costUsd === "number" ? raw.costUsd : typeof payload.costUsd === "number" ? payload.costUsd : undefined,
-        summary: typeof raw.summary === "string" ? raw.summary : typeof payload.summary === "string" ? payload.summary : undefined
-      };
-    case "bootstrap":
-      return { type: "bootstrap", bootstrap: (raw.bootstrap ?? payload.bootstrap ?? payload) as StudioBootstrapPayload };
-    case "terminal:review":
-      return {type:"terminal:review",sessionId:String(raw.sessionId),proposal:raw.proposal as GuestReview,blocked:Boolean(raw.blocked)};
-    case "terminal:review-error":
-      return {type:"terminal:review-error",sessionId:String(raw.sessionId),error:String(raw.error)};
-    case "terminal:applied":
-      return {type:"terminal:applied",sessionId:String(raw.sessionId),count:Number(raw.count),closed:raw.closed === true};
-    case "terminal:started":
-      return {
-        type: "terminal:started",
-        preset: String(raw.preset ?? ""),
-        label: String(raw.label ?? "")
-      };
-    case "terminal:attached":
-      return {
-        type: "terminal:attached",
-        sessionId: String(raw.sessionId ?? "main"),
-        title: String(raw.title ?? "Shell"),
-        preset: String(raw.preset ?? "shell"),
-        running: Boolean(raw.running),
-        scrollback: String(raw.scrollback ?? ""),
-        url: typeof raw.url === "string" ? raw.url : null,
-        sessions: Array.isArray(raw.sessions) ? (raw.sessions as TerminalSessionSummary[]) : []
-      };
-    case "terminal:list":
-      return {
-        type: "terminal:list",
-        sessions: Array.isArray(raw.sessions) ? (raw.sessions as TerminalSessionSummary[]) : []
-      };
-    case "terminal:data":
-      return {
-        type: "terminal:data",
-        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
-        data: String(raw.data ?? "")
-      };
-    case "terminal:url":
-      return {
-        type: "terminal:url",
-        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
-        url: String(raw.url ?? "")
-      };
-    case "terminal:exit":
-      return {
-        type: "terminal:exit",
-        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
-        exitCode: typeof raw.exitCode === "number" ? raw.exitCode : 0
-      };
-    case "terminal:error":
-      return {
-        type: "terminal:error",
-        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
-        error: String(raw.error ?? "Terminal error")
-      };
-    default:
-      return null;
-  }
-}
-
-export class StudioSocketClient {
-  private ws: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
-  private closedManually = false;
-  private attempt = 0;
-  private readonly onEvent: (event: StudioWsEvent) => void;
-  private readonly onStateChange?: (state: StudioWsConnectionState) => void;
-
-  constructor(
-    onEvent: (event: StudioWsEvent) => void,
-    onStateChange?: (state: StudioWsConnectionState) => void
-  ) {
-    this.onEvent = onEvent;
-    this.onStateChange = onStateChange;
-  }
-
-  send(payload: Record<string, unknown>): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return false;
-    }
-    this.ws.send(JSON.stringify(payload));
-    return true;
-  }
-
-  connect(): void {
-    this.closedManually = false;
-    this.clearReconnectTimer();
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
-
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${window.location.host}/ws`;
-    this.onStateChange?.("connecting");
-
-    try {
-      const socket = new WebSocket(url);
-      this.ws = socket;
-
-      socket.addEventListener("open", () => {
-        this.attempt = 0;
-        this.onStateChange?.("open");
-      });
-
-      socket.addEventListener("message", (msg) => {
-        if (typeof msg.data !== "string") return;
-        try {
-          const parsed = JSON.parse(msg.data) as unknown;
-          const ev = normalizeWsEvent(parsed);
-          if (ev) {
-            this.onEvent(ev);
-          }
-        } catch {
-          // ignore malformed WS frames
-        }
-      });
-
-      socket.addEventListener("close", () => {
-        if (this.ws === socket) {
-          this.ws = null;
-        }
-        this.onStateChange?.("closed");
-        if (!this.closedManually) {
-          this.scheduleReconnect();
-        }
-      });
-
-      socket.addEventListener("error", () => {
-        // close listener handles reconnect scheduling
-      });
-    } catch {
-      this.onStateChange?.("closed");
-      if (!this.closedManually) {
-        this.scheduleReconnect();
-      }
-    }
-  }
-
-  disconnect(): void {
-    this.closedManually = true;
-    this.clearReconnectTimer();
-    if (this.ws) {
-      try {
-        this.ws.close(1000, "client disconnect");
-      } catch {
-        // ignore close error
-      }
-      this.ws = null;
-    }
-    this.onStateChange?.("closed");
-  }
-
-  private scheduleReconnect(): void {
-    this.clearReconnectTimer();
-    const baseMs = Math.min(15000, 1000 * 2 ** Math.min(this.attempt, 4));
-    const jitter = Math.round(Math.random() * 350);
-    this.attempt += 1;
-    this.reconnectTimer = window.setTimeout(() => {
-      if (!this.closedManually) {
-        this.connect();
-      }
-    }, baseMs + jitter);
-  }
-
-  private clearReconnectTimer(): void {
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-  }
-}
+export { StudioSocketClient } from "./socket.js";

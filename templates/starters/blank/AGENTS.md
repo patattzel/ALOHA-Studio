@@ -21,7 +21,7 @@ You are shaping a live **ALOHA Stack** web application (**A**gents, **L**apis/Lu
 Every edit to `.lua`, `.etlua`, or `static/` takes effect in preview immediately (`code_cache = "off"`).
 
 ## File Map
-- `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, `code_cache = "off"`).
+- `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, cache off for preview and on for published releases).
 - `app.lua` — Plain Lua Lapis routes and database setup (`aloha.db`, `aloha.errors`, `aloha.auth` CSRF).
 - `views/layout.etlua` — Shared HTML shell loading `/static/css/{theme,app}.css` and `/static/vendor/{htmx,alpine}.min.js`.
 - `views/index.etlua` — Main landing page.

@@ -1,3 +1,4 @@
+import { detached, killGroup } from "./child-group.js";
 import { terminalJobsRunning } from "./terminal-activity.js";
 import net from "node:net";
 import { existsSync, mkdirSync } from "node:fs";
@@ -73,6 +74,7 @@ export interface RuntimeBackend {
   readonly kind: "native-isolated" | "local-direct";
   ping(): Promise<boolean>;
   terminalBusy(): Promise<boolean>;
+  prepareWorkspace?(): Promise<void>;
   startService(spec: RuntimeServiceSpec): Promise<{ pid: number }>;
   stopService(id: RuntimeServiceSpec["id"]): Promise<void>;
   signalService(id: RuntimeServiceSpec["id"], signal: "HUP" | "TERM" | "QUIT"): Promise<void>;
@@ -147,11 +149,19 @@ export class SocketLauncherBackend implements RuntimeBackend {
           return;
         }
       });
+      sock.on("close", () => {
+        clearTimeout(timer);
+        reject(new Error("Launcher RPC closed before responding"));
+      });
       sock.on("error", (err) => {
         clearTimeout(timer);
         reject(err);
       });
     });
+  }
+
+  async prepareWorkspace(): Promise<void> {
+    await this.request({ op: "prepare_workspace" }, 20_000);
   }
 
   async ping(): Promise<boolean> {
@@ -333,7 +343,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
       env: { PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH, LUA_PATH: process.env.LUA_PATH, LUA_CPATH: process.env.LUA_CPATH, ...spec.env },
-      stdio: ["pipe", "pipe", "pipe"]
+      detached, stdio: ["pipe", "pipe", "pipe"]
     });
     child.stdout.on("data", () => undefined);
     child.stderr.on("data", () => undefined);
@@ -376,7 +386,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
     this.services.delete(id);
     await new Promise<void>((resolve) => {
       const timeout = setTimeout(() => {
-        existing.kill("SIGKILL");
+        killGroup(existing);
         resolve();
       }, 3000);
       existing.once("exit", () => {
@@ -389,14 +399,14 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
 
   async signalService(id: RuntimeServiceSpec["id"], signal: "HUP" | "TERM" | "QUIT"): Promise<void> {
     const existing = this.services.get(id);
-    if (!existing || existing.killed) return;
+    if (!existing || existing.exitCode !== null || existing.signalCode !== null) return;
     existing.kill(`SIG${signal}`);
   }
 
   async getServiceStatus(id: RuntimeServiceSpec["id"]): Promise<{ running: boolean; pid: number | null }> {
     const existing = this.services.get(id);
     return {
-      running: Boolean(existing && existing.exitCode === null && !existing.killed),
+      running: Boolean(existing && existing.exitCode === null && existing.signalCode === null),
       pid: existing?.pid ?? null
     };
   }
@@ -415,7 +425,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
           ...spec.env,
           PATH: dirname(process.execPath) + ":" + (spec.env.PATH || "/usr/local/bin:/usr/bin:/bin")
         },
-        stdio: ["pipe", "pipe", "pipe"]
+        detached, stdio: ["pipe", "pipe", "pipe"]
       });
 
       let stdout = "";
@@ -424,7 +434,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
 
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGKILL");
+        killGroup(child);
       }, timeoutMs);
 
       child.stdout.on("data", (chunk: Buffer) => {
@@ -448,7 +458,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
 
       if (spec.stdin !== undefined) {
         // A CLI may reject its flags and close stdin before all images arrive.
-        child.stdin.on("error", () => child.kill("SIGKILL"));
+        child.stdin.on("error", () => killGroup(child));
         child.stdin.write(spec.stdin);
       }
       child.stdin.end();
@@ -488,8 +498,9 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
         ...spec.env,
         PATH: (spec.env.PATH || process.env.PATH || "/usr/local/bin:/usr/bin:/bin") + ":" + dirname(process.execPath)
       },
-      stdio: ["pipe", "pipe", "pipe"]
+      detached, stdio: ["pipe", "pipe", "pipe"]
     });
+    child.stdin.on("error", () => child.kill("SIGTERM"));
     const terminals = this.terminals;
     terminals.add(child);
     let closed = false;

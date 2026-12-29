@@ -1,7 +1,7 @@
 {
   "name": "aloha-studio",
-  "version": "0.18.0",
-  "description": "ALOHA Studio for Cloudron 10+ — Build, host, and self-heal zero-build OpenResty/Lapis/HTMX/Alpine.js web apps with your favorite AI CLI",
+  "version": "0.18.1",
+  "description": "Self-hosted ALOHA Studio for Cloudron, Docker Compose and Ubuntu. Build and review Lapis websites with an AI agent.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,7 +11,7 @@
     "type": "git",
     "url": "git+https://github.com/patattzel/ALOHA-Studio.git"
   },
-  "homepage": "https://github.com/patattzel/ALOHA-Studio#readme",
+  "homepage": "https://patattzel.github.io/ALOHA-Studio/",
   "bugs": {
     "url": "https://github.com/patattzel/ALOHA-Studio/issues"
   },
@@ -27,16 +27,14 @@
     "test": "node --no-warnings=ExperimentalWarning --import tsx --test test/*.test.ts",
     "cloudron:versions": "node scripts/cloudron-versions.mjs",
     "cloudron:verify": "node scripts/cloudron-versions.mjs --verify",
-    "cloudron:changelog": "node scripts/cloudron-versions.mjs --changelog"
+    "cloudron:changelog": "node scripts/cloudron-versions.mjs --changelog",
+    "lint": "biome lint --only=correctness/noUnreachable --only=suspicious/noDuplicateObjectKeys --only=suspicious/noDuplicateParameters --only=correctness/noInvalidConstructorSuper --only=suspicious/noDuplicateCase --only=correctness/noUnsafeFinally src/server src/shared src/web/*.ts"
   },
   "dependencies": {
     "@resvg/resvg-js": "2.6.2",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "express": "^5.1.0",
     "ipaddr.js": "2.3.0",
     "jose": "^6.0.10",
-    "markdown-it": "15.2.2",
     "parse5": "^8.1.1",
     "playwright-core": "1.66.0",
     "postcss": "8.5.35",
@@ -46,11 +44,15 @@
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@types/express": "^5.0.1",
     "@types/markdown-it": "14.2.0",
     "@types/node": "^22.15.0",
     "@types/ws": "^8.18.1",
     "@types/yauzl": "^3.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "markdown-it": "15.2.2",
     "pdfjs-dist": "6.5.438",
     "tsx": "^4.19.3",
     "typescript": "^5.8.3",

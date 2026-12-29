@@ -8,8 +8,8 @@
   --surface-hover: #f9f6f0;
   --ink: #1c1917;
   --ink-secondary: #44403c;
-  --ink-muted: #78716c;
-  --ink-faint: #a8a29e;
+  --ink-muted: #59534e;
+  --ink-faint: #665f5a;
   --border: #e5dfd4;
   --border-strong: #d4cbbd;
 
@@ -56,7 +56,7 @@ html[data-studio-theme="dark"] {
   --ink: #f5f2ec;
   --ink-secondary: #d6d0c4;
   --ink-muted: #9e9689;
-  --ink-faint: #70695e;
+  --ink-faint: #a39b90;
   --border: #2e2a24;
   --border-strong: #3f3931;
 
@@ -1072,31 +1072,6 @@ a:hover {
 
 .chip-clear-btn:hover {
   background: rgba(15, 118, 110, 0.14);
-}
-
-.composer-form {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.composer-input {
-  flex: 1;
-  min-height: 44px;
-  max-height: 140px;
-  resize: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  padding: 9px 11px;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.composer-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  background: var(--surface);
 }
 
 .composer-hint {
@@ -2368,61 +2343,6 @@ a:hover {
   padding: 2px 0;
 }
 
-/* ==================== ANTIGRAVITY CLI HERO & KERNBOX TERMINAL ==================== */
-.agy-hero-card {
-  border: 1px solid var(--accent-border);
-  background: linear-gradient(135deg, var(--surface) 0%, var(--accent-soft) 100%);
-  border-radius: var(--radius-md);
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.agy-hero-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.agy-hero-title {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-}
-
-.agy-hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.agy-oauth-url-box {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.agy-oauth-url-text {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ink);
-  word-break: break-all;
-  flex: 1 1 260px;
-}
-
 .modal-dialog.is-terminal {
   width: min(900px, calc(100vw - 24px));
   height: min(640px, calc(100dvh - 32px));
@@ -3501,3 +3421,31 @@ a:hover {
 .run-console small { display:block; color:var(--ink-secondary); margin-bottom:6px; }
 .run-console pre { padding:12px; margin:0; border-radius:6px; background:#102422; color:#d3f6eb;
   font:12px/1.55 ui-monospace,monospace; max-height:min(220px,24vh); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+.studio-layer {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  color: inherit;
+}
+.studio-layer::backdrop { background: transparent; }
+.wb-tab-close { background: transparent; border: 0; color: #d6d0c4; cursor: pointer; }
+.terminal-choice { padding: 10px 16px; overflow-y: auto; font-size: 14px; line-height: 1.45; }
+.terminal-choice p { margin: 6px 0 10px; color: #d6d0c4; }
+#terminal-panel:not(.choosing) :is(.terminal-choice, #btn-wb-connect),
+#terminal-panel.choosing :is(.workbench-tabs,.workbench-keys-bar,#workbench-xterm) { display: none; }
+#terminal-panel.choosing #btn-wb-isolate { background: #86e6d7; color: #072521; font-weight: 600; }
+#terminal-panel.choosing .workbench-actions { flex-wrap: wrap; }
+#terminal-panel.choosing :is(.wb-chip, #btn-wb-connect) { min-height: 44px; justify-content: center; }
+.route-input:focus, .code-editor:focus, .text-edit textarea:focus, :is(button,a,input,textarea,select,summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.workbench-pane :focus-visible { outline-color: #86e6d7; }

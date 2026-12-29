@@ -180,6 +180,8 @@ class SmtpSocketSession {
   private closed = false;
   private fatalError: Error | null = null;
   private pendingLines: string[] = [];
+  private greeting?: {code:number; lines:string[]};
+  private receivedGreeting = false;
 
   constructor(socket: net.Socket | tls.TLSSocket) {
     this.socket = socket;
@@ -190,6 +192,7 @@ class SmtpSocketSession {
     sock.setEncoding("utf8");
     sock.on("data", (chunk: string) => {
       this.buffer += chunk;
+      if (this.buffer.length > 128 * 1024) return void sock.destroy(Error("SMTP response too large"));
       this.processBuffer();
     });
     sock.on("error", (err: Error) => {
@@ -225,26 +228,28 @@ class SmtpSocketSession {
       this.buffer = this.buffer.slice(idx + 1);
       this.pendingLines.push(line);
 
-      const match = line.match(/^(\d{3})([ -])(.*)$/);
-      if (match && match[2] === " ") {
-        const code = Number.parseInt(match[1], 10);
-        const lines = this.pendingLines;
-        this.pendingLines = [];
-        const waiter = this.lineWaiters.shift();
-        waiter?.resolve({ code, lines });
-      } else if (/^\d{3}$/.test(line)) {
-        const code = Number.parseInt(line, 10);
-        const lines = this.pendingLines;
-        this.pendingLines = [];
-        const waiter = this.lineWaiters.shift();
-        waiter?.resolve({ code, lines });
-      }
+      if (this.pendingLines.length > 100 || line.length > 8192)
+        return void this.socket.destroy(Error("SMTP response too large"));
+      const match = line.match(/^(\d{3})(?: |$)/);
+      if (!match) continue;
+      const response = {code:Number(match[1]), lines:this.pendingLines};
+      this.pendingLines = [];
+      const waiter = this.lineWaiters.shift();
+      if (waiter) waiter.resolve(response);
+      else if (!this.receivedGreeting) this.greeting = response;
+      else return void this.socket.destroy(Error("Unexpected SMTP response"));
+      this.receivedGreeting = true;
     }
   }
 
   public readResponse(): Promise<{ code: number; lines: string[] }> {
     if (this.fatalError) {
       return Promise.reject(this.fatalError);
+    }
+    if (this.greeting) {
+      const reply = this.greeting;
+      this.greeting = undefined;
+      return Promise.resolve(reply);
     }
     if (this.closed) {
       return Promise.reject(new Error("SMTP socket already closed"));
@@ -262,7 +267,8 @@ class SmtpSocketSession {
     this.socket.write(`${line}\r\n`);
     const resp = await respPromise;
     if (!expectedCodes.includes(resp.code)) {
-      throw new Error(`SMTP command "${line.split(" ")[0]}" failed (${resp.code}): ${resp.lines.join(" | ")}`);
+      // AUTH LOGIN credentials are sent as bare lines. Never log request or server text.
+      throw new Error("SMTP command failed (" + resp.code + ")");
     }
     return resp;
   }
@@ -272,7 +278,7 @@ class SmtpSocketSession {
     this.socket.write(dataWithTerminator);
     const resp = await respPromise;
     if (resp.code !== 250) {
-      throw new Error(`SMTP DATA failed (${resp.code}): ${resp.lines.join(" | ")}`);
+      throw new Error("SMTP DATA failed (" + resp.code + ")");
     }
     return resp;
   }
@@ -313,7 +319,6 @@ class SmtpSocketSession {
 class ImapSocketSession {
   private readonly socket: net.Socket | tls.TLSSocket;
   private rawBuffer = Buffer.alloc(0);
-  private readonly lineQueue: string[] = [];
   private readonly waiters: Array<{
     resolve: (chunk: Buffer | string) => void;
     reject: (err: Error) => void;
@@ -325,6 +330,8 @@ class ImapSocketSession {
     this.socket = socket;
     socket.on("data", (chunk: Buffer | string) => {
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      if (this.rawBuffer.length + buf.length > 16 * 1024 * 1024)
+        return void socket.destroy(Error("IMAP response too large"));
       this.rawBuffer = Buffer.concat([this.rawBuffer, buf]);
       this.flushWaiters();
     });
@@ -391,28 +398,34 @@ class ImapSocketSession {
     return line;
   }
 
-  public async command(cmd: string): Promise<{ lines: string[]; literals: string[] }> {
+  public async command(cmd: string): Promise<{ lines: string[]; literals: Map<string,string> }> {
     const tag = `A${String(this.tagCounter++).padStart(4, "0")}`;
     this.socket.write(`${tag} ${cmd}\r\n`);
 
     const lines: string[] = [];
-    const literals: string[] = [];
+    const literals = new Map<string,string>();
+    let size = 0;
 
     while (true) {
       const line = await this.readLine();
+      size += line.length;
+      if (lines.length >= 10000 || size > 16*1024*1024) throw Error("IMAP response too large");
       lines.push(line);
 
       const litMatch = line.match(/\{(\d+)\}$/);
       if (litMatch) {
         const litLen = Number.parseInt(litMatch[1], 10);
+        size += litLen;
+        if (size > 16*1024*1024) throw Error("IMAP message too large");
         const litData = await this.readExactBytes(litLen);
-        literals.push(litData);
+        const field = line.match(/BODY\[(HEADER(?:\.FIELDS)?|TEXT)[^\]]*\]\s+\{\d+\}$/i)?.[1];
+        if (field) literals.set(field.toUpperCase().split(".")[0],litData);
         continue;
       }
 
       if (line.startsWith(`${tag} `)) {
         if (!line.startsWith(`${tag} OK`)) {
-          throw new Error(`IMAP command "${cmd.split(" ")[0]}" failed: ${line}`);
+          throw new Error("IMAP command failed");
         }
         return { lines, literals };
       }
@@ -426,7 +439,6 @@ class ImapSocketSession {
     } catch {
       // Ignore cleanup errors
     }
-    void this.lineQueue;
   }
 }
 
@@ -754,6 +766,7 @@ export class MailService {
                 method: "POST",
                 headers,
                 body: bodyJson,
+                redirect:"error",
                 signal: AbortSignal.timeout(10_000)
               });
               const text = await res.text();
@@ -770,9 +783,13 @@ export class MailService {
                 },
                 (res) => {
                   const chunks: Buffer[] = [];
-                  res.on("data", (c: Buffer | string) =>
-                    chunks.push(typeof c === "string" ? Buffer.from(c) : c)
-                  );
+                  let size = 0;
+                  res.on("error", reject);
+                  res.on("data", (c: Buffer | string) => {
+                    size += Buffer.byteLength(c);
+                    if (size > 1024 * 1024) return void res.destroy(Error("Webhook reply too large"));
+                    chunks.push(typeof c === "string" ? Buffer.from(c) : c);
+                  });
                   res.on("end", () => {
                     resolve({
                       statusCode: res.statusCode ?? 500,
@@ -878,6 +895,7 @@ export class MailService {
     });
 
     const imap = new ImapSocketSession(rawSocket);
+    rawSocket.setTimeout(this.smtpTimeoutMs, () => rawSocket.destroy(Error("IMAP command timed out")));
     const messages: InboundMailPayload[] = [];
 
     try {
@@ -886,7 +904,7 @@ export class MailService {
         `LOGIN ${quoteImapString(this.imapUsername!)} ${quoteImapString(this.imapPassword!)}`
       );
       await imap.command("SELECT INBOX");
-      const searchRes = await imap.command("SEARCH UNSEEN");
+      const searchRes = await imap.command("UID SEARCH UNSEEN");
       const searchLine = searchRes.lines.find((l) => l.startsWith("* SEARCH"));
       const seqIds = searchLine
         ? searchLine
@@ -896,12 +914,13 @@ export class MailService {
             .filter((s) => /^\d+$/.test(s))
         : [];
 
-      for (const seq of seqIds) {
+      for (const seq of seqIds.slice(0, 50)) {
         const fetchRes = await imap.command(
-          `FETCH ${seq} (BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] BODY.PEEK[TEXT])`
+          `UID FETCH ${seq} (BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] BODY.PEEK[TEXT])`
         );
-        const headerRaw = fetchRes.literals[0] ?? "";
-        const bodyText = fetchRes.literals[1] ?? "";
+        const headerRaw = fetchRes.literals.get("HEADER");
+        const bodyText = fetchRes.literals.get("TEXT");
+        if (headerRaw === undefined || bodyText === undefined) continue;
         const parsedHeaders = parseRfc822Headers(headerRaw);
 
         const msg: InboundMailPayload = {
@@ -914,8 +933,6 @@ export class MailService {
           headers: parsedHeaders
         };
 
-        await imap.command(`STORE ${seq} +FLAGS (\\Seen)`);
-
         await this.emitLog({
           id: `imap_${crypto.randomBytes(6).toString("hex")}`,
           direction: "inbound",
@@ -927,15 +944,14 @@ export class MailService {
           createdAt: msg.receivedAt!
         });
 
-        if (appSocketPath) {
-          await this.dispatchInboundWebhook(appSocketPath, msg);
-        }
-
+        if (appSocketPath && !(await this.dispatchInboundWebhook(appSocketPath, msg)).ok) continue;
+        await imap.command(`UID STORE ${seq} +FLAGS (\\Seen)`);
         messages.push(msg);
       }
 
       await imap.command("LOGOUT").catch(() => {});
     } finally {
+      rawSocket.setTimeout(0);
       imap.close();
     }
 

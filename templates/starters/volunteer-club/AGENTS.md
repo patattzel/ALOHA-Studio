@@ -20,7 +20,7 @@ Use local paths and synthetic records. The preview has its own data. Release che
 You are modifying a live **ALOHA Stack** volunteer shift planner (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted in **ALOHA Studio** on Cloudron.
 
 ## File Map
-- `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, `code_cache = "off"`).
+- `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, cache off for preview and on for published releases).
 - `app.lua` — Shift & volunteer signup schema (`shifts`, `signups`), live HTMX endpoints, confirmation email via `aloha.mail.send`, and formula-safe CSV export (`/export.csv`).
 - `views/layout.etlua` & `views/index.etlua` — UI Kit templates with `<% content_for("inner") %>`, `hx-headers` CSRF token, and `data-aloha="..."` labels.
 - `static/css/{theme,base,components}.css` & `static/vendor/{htmx,alpine}.min.js`.

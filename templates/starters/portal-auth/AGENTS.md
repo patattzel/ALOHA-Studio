@@ -24,7 +24,7 @@ Every saved `.lua`, `.etlua`, or `static/` file is visible in preview on the nex
 
 ## 1. Architecture & File Map
 
-- `config.lua` — Lapis 1.20 configuration (`ALOHA_DB_PATH` SQLite WAL default, or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, `code_cache = "off"`).
+- `config.lua` — Lapis 1.20 configuration (`ALOHA_DB_PATH` SQLite WAL default, or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, cache off for preview and on for published releases).
 - `app.lua` — Plain Lua Lapis application (`lapis.Application()`), database schema initialization (`ensure_app_schema`), routes, JSON webhooks (`/_hooks/mail`, `/_cron/daily-digest`), and `aloha.*` SDK wiring.
 - `views/layout.etlua` — Shared HTML shell loading `/static/css/{theme,base,components}.css` and `/static/vendor/{htmx,alpine}.min.js`.
 - `views/*.etlua` & `views/partials/*.etlua` — Escaped `.etlua` templates and HTMX fragments.

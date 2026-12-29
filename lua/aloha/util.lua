@@ -46,13 +46,14 @@ function M.utc_now_iso(ts)
   return os.date("!%Y-%m-%dT%H:%M:%SZ", ts)
 end
 
+local hex_chars = {}
+for byte = 0, 255 do hex_chars[string.char(byte)] = string.format("%02x", byte) end
+
 function M.to_hex(bin)
   if type(bin) ~= "string" then
     return ""
   end
-  return (bin:gsub(".", function(c)
-    return string.format("%02x", string.byte(c))
-  end))
+  return (bin:gsub(".", hex_chars))
 end
 
 function M.from_hex(hex)
@@ -114,9 +115,11 @@ function M.base64url_decode(str)
   return M.base64_decode(b64)
 end
 
+local ok_resty, resty_sha256 = pcall(require, "resty.sha256")
+local ok_str, resty_string = pcall(require, "resty.string")
+
 function M.sha256_bin(input)
   local str = tostring(input or "")
-  local ok_resty, resty_sha256 = pcall(require, "resty.sha256")
   if ok_resty and resty_sha256 then
     local sha = resty_sha256:new()
     if sha and sha:update(str) then
@@ -132,21 +135,9 @@ function M.sha256_bin(input)
 end
 
 function M.sha256_hex(input)
-  local str = tostring(input or "")
-  local ok_resty, resty_sha256 = pcall(require, "resty.sha256")
-  local ok_str, resty_string = pcall(require, "resty.string")
-  if ok_resty and resty_sha256 and ok_str and resty_string and resty_string.to_hex then
-    local sha = resty_sha256:new()
-    if sha and sha:update(str) then
-      local digest = sha:final()
-      if digest then
-        return resty_string.to_hex(digest)
-      end
-    end
-  end
-  local digest_mod = require("openssl.digest")
-  local ctx = digest_mod.new("sha256")
-  return M.to_hex(ctx:final(str))
+  local digest = M.sha256_bin(input)
+  if ok_str and resty_string and resty_string.to_hex then return resty_string.to_hex(digest) end
+  return M.to_hex(digest)
 end
 
 function M.hmac_sha256_bin(secret, message)
@@ -276,36 +267,13 @@ function M.client_ip(req_or_self)
   return "127.0.0.1"
 end
 
-function M.external_base_url(req_or_self)
-  local env_origin = os.getenv("ALOHA_LIVE_ORIGIN")
-  if type(env_origin) == "string" then
-    env_origin = M.trim(env_origin):gsub("/+$", "")
-    if env_origin ~= "" then
-      return env_origin
-    end
+function M.external_base_url()
+  -- Never construct password-reset links from request headers.
+  local origin = M.trim(os.getenv("ALOHA_LIVE_ORIGIN")):gsub("/+$", "")
+  if not origin:match("^https?://[A-Za-z0-9%.%-:%[%]]+$") then
+    error("Configure ALOHA_LIVE_ORIGIN before sending login links")
   end
-
-  local req = req_or_self and (req_or_self.req or req_or_self)
-  local headers = req and req.headers
-  local proto = M.header_value(headers, "x-aloha-external-proto")
-    or (req and req.scheme)
-    or (ngx and ngx.var and ngx.var.scheme)
-    or "http"
-  proto = tostring(proto):match("^%s*([^,%s]+)") or "http"
-  proto = proto:lower()
-  if proto ~= "http" and proto ~= "https" then
-    proto = "http"
-  end
-
-  local raw_host = M.header_value(headers, "host")
-    or (req and req.parsed_url and req.parsed_url.host)
-    or (ngx and ngx.var and ngx.var.http_host)
-    or "localhost"
-  local host = "localhost"
-  if type(raw_host) == "string" and raw_host:match("^[A-Za-z0-9%.%-:%[%]]+$") then
-    host = raw_host
-  end
-  return proto .. "://" .. host
+  return origin
 end
 
 return M

@@ -104,6 +104,14 @@ export function checkInGuest(directory: string, command: string) {
   return runGuest({kind:"check", files:sourceFiles(directory), script:command});
 }
 
+// Node accounts for the current process's memory constraints, including
+// Linux cgroups. Reserve space for the worker's JS heap and host overhead.
+export function assertGuestCapacity(memoryMiB: number, available = process.availableMemory()) {
+  const minimum = memoryMiB + 160;
+  if (available < minimum * 1024 * 1024)
+    throw Error("Not enough memory for this guest. Free at least " + minimum + " MiB or raise the app memory limit.");
+}
+
 export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers,
     idleMs = 300_000, tool?: {name:GuestAgent; cache:string; privacy?:string}): Promise<TerminalHandle> {
   if (terminalActive) throw Error("A guest is already running. Close the other guest tab first.");
@@ -112,10 +120,12 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
   let child, files;
   try {
     if (tool) {
+      assertGuestCapacity(guestAgents[tool.name].memory);
       const dir = await prepareGuestTool(tool.cache,tool.name);
       agent = {...guestAgents[tool.name], name:tool.name, dir};
     }
     files = sourceFiles(spec.cwd);
+    if (agent) assertGuestCapacity(agent.memory);
     child = launch(agent?.dir);
   } catch (error) {
     terminalActive = false;

@@ -54,6 +54,10 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.tap("#mob-btn-chat");
       await inside("#chat-input, #toggle-terminal, #chat-send-btn");
       await page.tap("#toggle-terminal");
+      if (await page.isVisible("#btn-wb-connect")) {
+        await inside("#btn-wb-isolate, #btn-wb-sandbox, #btn-wb-connect");
+        await page.tap("#btn-wb-connect");
+      }
       await inside(".nav-tab, .wb-key-btn, .wb-chip, #workbench-xterm, #btn-publish");
       assert.equal(await page.locator("#workbench-pane").evaluate(el => el.clientWidth), width);
       await page.tap("#mob-btn-preview");
