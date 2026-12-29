@@ -34,6 +34,13 @@ export function buildPreviewIframeUrl(baseUrl: string, route: string, previewTok
 // An opaque frame has no addressable targetOrigin. Only send the picker and
 // theme controls. Never send a session, account, URL or preview credential.
 const channels = new WeakMap<HTMLIFrameElement, string>();
+// The WindowProxy stays the same across navigation. Invalidate queued
+// replies from the previous page before the new document has loaded.
+export function navigatePreview(frame: HTMLIFrameElement, url: string) {
+  channels.delete(frame);
+  frame.src = url;
+}
+
 export function initPreview(frame: HTMLIFrameElement) {
   const channel = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
   channels.set(frame, channel);

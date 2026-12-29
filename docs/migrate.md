@@ -124,4 +124,4 @@ Missing tables are created in preview. Existing schemas must match. Repeated ide
 
 ### When the agent leaves the starter unchanged
 
-Connected Antigravity uses its project file tools in chat. Terminal commands from older guides are for interactive sessions. Studio runs its own checks. When a new import starts on a clean draft and the agent leaves only the supplied media, Studio stops before running repairs or saving a version. Check the account connection and retry. If a previous attempt left an unfinished draft, review it and save or restore the desired starting version first.
+Connected Antigravity uses its project file tools in chat. Terminal commands from older guides are for interactive sessions. Studio runs its own checks. To inspect the result, use the preview route field to move between the imported pages. When a new import starts on a clean draft and the agent leaves only the supplied media, Studio stops before running repairs or saving a version. Check the account connection and retry. If a previous attempt left an unfinished draft, review it and save or restore the desired starting version first.
