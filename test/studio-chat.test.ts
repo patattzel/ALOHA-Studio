@@ -175,6 +175,7 @@ test("Editor chat is draft-only, viewer access is read-only and only admins can 
       body: JSON.stringify({requestId:"example",message:"Test"})
     });
     assert.equal((await send()).status,403);
+    assert.equal((await fetch(api+"preview/text",{method:"PUT",headers:{"Content-Type":"application/json"},body:"{}"})).status,403);
     role = "editor";
     assert.equal((await send("onboarding")).status,403);
     assert.equal((await send()).status,409);

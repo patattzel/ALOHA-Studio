@@ -23,7 +23,7 @@ export function renderReport(root: HTMLElement, r: Report, esc: Escape) {
   const choices = r.images.map((i) => i.width);
   root.innerHTML = `
     <header><strong class="${r.passed ? "qa-pass" : "qa-fail"}">${r.passed ? "Checks passed" : "Checks failed"}</strong>
-      <span>${esc(new Date(r.date).toLocaleString())} · ${esc(r.tree.slice(0, 7))}</span></header>
+      <span>${esc(new Date(r.date).toLocaleString())}, ${esc(r.tree.slice(0, 7))}</span></header>
     ${!r.passed ? `<details><summary>Technical details</summary><pre>${esc(r.summary)}</pre></details>` : ""}
     <div class="qa-stats">
       <span><b>${r.pages.length}</b>Page checks</span>
@@ -36,12 +36,12 @@ export function renderReport(root: HTMLElement, r: Report, esc: Escape) {
     <div data-comparison></div>`
         : ""
     }
-    <details ${r.warnings.length ? "open" : ""}><summary>Review notes · ${r.warnings.length}</summary>
+    <details ${r.warnings.length ? "open" : ""}><summary>Review notes, ${r.warnings.length}</summary>
       <ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
       <p>Large visual changes are advisory. The percentage estimates changed areas using a 32 × 32 grid.</p></details>
     <details><summary>Test plan &amp; timings</summary>
       <ul>${r.plan.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>
-      ${r.pages.map((p) => `<div class="qa-row"><span>${esc(p.path)} · ${p.width}px</span><span>${p.ms} ms · ${Math.round(p.bytes / 1024)} KiB</span></div>`).join("")}
+      ${r.pages.map((p) => `<div class="qa-row"><span>${esc(p.path)}, ${p.width}px</span><span>${p.ms} ms, ${Math.round(p.bytes / 1024)} KiB</span></div>`).join("")}
       <p>Local Firefox measurements on fresh SQLite data. Timings vary by server load.</p>
       <pre>${esc(r.summary)}</pre></details>
     <button type="button" class="btn" data-download>Download report</button>`;
@@ -52,14 +52,14 @@ export function renderReport(root: HTMLElement, r: Report, esc: Escape) {
     const images = [r.before, r.images].map((set, i) => {
       const img = set.find((c) => c.width === width);
       if (!img || !/^[A-Za-z0-9+/=]+$/.test(img.data)) return "";
-      const name = i ? "Checked draft" : "Live baseline · " + esc(r.comparedTo.slice(0, 7));
+      const name = i ? "Checked draft" : "Live baseline, " + esc(r.comparedTo.slice(0, 7));
       return `<figure><figcaption>${name}</figcaption><img alt="${name} at ${width}px" src="data:image/jpeg;base64,${img.data}"></figure>`;
     });
     const toggle = images.every(Boolean) ? `<div class="qa-toggle" aria-label="Compare screenshots">
       <button type="button" aria-pressed="false">Live</button>
       <button type="button" aria-pressed="true">Draft</button></div>` : "";
     comparison.innerHTML = `${toggle}<div class="qa-images">${images.join("")}</div>
-      <p>${delta ? delta.changed + "% visual change · " : ""}${width}px · Synthetic data</p>`;
+      <p>${delta ? delta.changed + "% visual change, " : ""}${width}px, Synthetic data</p>`;
     const buttons = comparison.querySelectorAll<HTMLButtonElement>(".qa-toggle button");
     buttons.forEach((button, index) => button.onclick = () => {
       comparison.classList.toggle("show-live", index === 0);
@@ -92,7 +92,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
     try {
       const { preferences: p, facts, calls, notebook } = await requestJson<ProjectState>(base);
       editor.innerHTML = `<p>Studio shares these notes with the AI you choose. Your instructions take priority. Keep private data and passwords out.</p>
-        <details><summary>Agent notebook · ${notebook.length}</summary>
+        <details><summary>Agent notebook, ${notebook.length}</summary>
           <p>Shared across local CLI sessions. Agents can update these observations without changing your notes.</p>
           ${notebook.map(n=>`<div class="guide-step-card"><strong>${esc(n.key)}</strong>
             <p>${esc(n.text)}</p><small>${esc(new Date(n.updated).toLocaleString())} ${esc(n.version ?? "")}</small>
@@ -101,9 +101,9 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
         ${topics
           .map(
             (key, i) => `<details ${i === 0 ? "open" : ""}><summary>${labels[i]}</summary>
-          <label class="field"><span>${key}.md · Your notes</span>
+          <label class="field"><span>${key}.md, Your notes</span>
           <textarea class="input" rows="3" maxlength="2000" name="${key}">${esc(p.notes[key])}</textarea></label>
-          <p>Observed · ${esc(facts[key] || "No checked changes yet.")}</p></details>`
+          <p>Observed, ${esc(facts[key] || "No checked changes yet.")}</p></details>`
           )
           .join("")}
         <div class="qa-row">
@@ -121,7 +121,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
           try {
             const result = await requestJson<ProjectState>(base+"/notebook/"+encodeURIComponent(n.key),
               {method:"DELETE",body:JSON.stringify({revision:n.revision})});
-            button.closest("details")!.querySelector("summary")!.textContent = "Agent notebook · " + result.notebook.length;
+            button.closest("details")!.querySelector("summary")!.textContent = "Agent notebook, " + result.notebook.length;
             button.closest(".guide-step-card")?.remove();
           } catch(e) { button.textContent = message(e); }
         };
@@ -161,7 +161,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
     try {
       const state = await requestJson<ProjectState & { mcpRepair: boolean }>(base);
       if (!mcp.open) return;
-      access.innerHTML = `<p>Streamable HTTP · Bearer token</p><code>${esc(location.origin)}/_studio/mcp</code>
+      access.innerHTML = `<p>Streamable HTTP, Bearer token</p><code>${esc(location.origin)}/_studio/mcp</code>
         <p>Clients can read project notes and reports, and run checks. Reviews may use your AI account and send test screenshots. Keep the token private.</p>
         <label><input type="checkbox" ${state.mcpRepair ? "checked" : ""}> Allow AI repairs while the live version is held</label>
         <div class="qa-widths"><button type="button" class="btn" data-enable>${state.mcp ? "Replace" : "Create"} token</button>

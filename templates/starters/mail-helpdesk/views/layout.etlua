@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title><%= page_title and (page_title .. " · ") or "" %><%= site_name or "ALOHA Helpdesk" %></title>
+  <title><%= page_title and (page_title .. " | ") or "" %><%= site_name or "ALOHA Helpdesk" %></title>
   <link rel="stylesheet" href="/static/css/theme.css" />
   <link rel="stylesheet" href="/static/css/base.css" />
   <link rel="stylesheet" href="/static/css/components.css" />
@@ -43,7 +43,7 @@
 
   <footer data-aloha="Site Footer">
     <div class="aloha-shell aloha-between">
-      <span><%= site_name or "ALOHA Helpdesk" %> · Powered by ALOHA Studio &amp; Cloudron Mail</span>
+      <span><%= site_name or "ALOHA Helpdesk" %> &amp; Cloudron Mail</span>
       <% if current_user then %>
         <span>Agent: <strong><%= current_user.display_name ~= "" and current_user.display_name or current_user.email %></strong></span>
       <% else %>

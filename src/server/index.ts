@@ -548,7 +548,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       rmSync(socketPath, { force: true });
       for (const dir of [root, data]) rmSync(dir, { recursive: true, force: true });
     };
-    const results = ["OpenResty · fresh SQLite"];
+    const results = ["OpenResty, fresh SQLite"];
     clear();
     try {
       try { Object.assign(record, planFor(tree)); }

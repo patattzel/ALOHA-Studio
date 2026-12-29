@@ -56,7 +56,7 @@ app:post("/ops", function(self)
     end
     if #b.tickets >= 200 then return fail("Demo-Limit erreicht.") end
     table.insert(b.tickets, {title=title,zone=z,priority=priority,at=b.minutes})
-    note = b.zones[z].." · "..title
+    note = b.zones[z]..", "..title
   elseif item and not item.done and p.action == "assign" and not item.crew then
     local crew = number(p.crew)
     if not b.crews[crew] then return fail("Bitte Team wählen.") end
@@ -64,10 +64,10 @@ app:post("/ops", function(self)
       if not t.done and t.crew == crew then return fail("Team bereits im Einsatz.") end
     end
     item.crew = crew
-    note = b.crews[crew].." übernimmt · "..item.title
+    note = b.crews[crew].." übernimmt, "..item.title
   elseif item and not item.done and item.crew and p.action == "close" then
     item.done = true
-    note = "Erledigt · "..item.title
+    note = "Erledigt: "..item.title
   else
     return fail("Aktion nicht verfügbar.")
   end

@@ -161,9 +161,9 @@
 
           <div class="aloha-card-body">
             <p class="aloha-muted">
-              <strong><%= sh.shift_date %></strong> · <%= sh.time_slot %>
+              <strong><%= sh.shift_date %></strong>, <%= sh.time_slot %>
               <% if sh.location and sh.location ~= "" then %>
-                · <%= sh.location %>
+               , <%= sh.location %>
               <% end %>
             </p>
 
@@ -175,7 +175,7 @@
                     <span>
                       <strong><%= sg.volunteer_name %></strong>
                       <% if sg.notes and sg.notes ~= "" then %>
-                        <span class="aloha-help"> · <%= sg.notes %></span>
+                        <span class="aloha-help">, <%= sg.notes %></span>
                       <% end %>
                     </span>
                     <% if current_user and current_user.role == "admin" then %>

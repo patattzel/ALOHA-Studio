@@ -131,7 +131,7 @@ export class Kernbox {
       const Failure = result.stdout.includes("ALOHA_READY") ? CheckFailure : Error;
       throw new Failure("Offline checks failed. " + log.slice(-1400));
     }
-    return "Unkernel · LuaJIT and SQLite passed";
+    return "Unkernel, LuaJIT and SQLite passed";
   }
 
   async run(root: string, db: string) {

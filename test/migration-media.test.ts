@@ -76,9 +76,9 @@ test("Astro and Tailwind references keep local media and reject changed and unsa
   const zip = fixture();
   const report = await inspectArchive(zip);
   assert.match(report.reference, /bg-floral \/petals.png/);
-  assert.match(report.reference, /Navigation · Team → \/about/);
-  assert.match(report.reference, /FAQ · When\? Spring/);
-  assert.match(report.reference, /banner title · Flower shop/);
+  assert.match(report.reference, /Navigation: Team → \/about/);
+  assert.match(report.reference, /FAQ: When\? Spring/);
+  assert.match(report.reference, /banner title: Flower shop/);
   assert.match(report.reference, /mint #badbad/);
   assert.match(report.reference, /\/about/);
   assert.doesNotMatch(JSON.stringify(report), /M0 0h20|never execute|secret.svg|fake.png|bad.svg|iVBORw0K/);

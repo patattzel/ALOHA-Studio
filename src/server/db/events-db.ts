@@ -644,7 +644,7 @@ export class EventsDb {
       const result = this.db.prepare("UPDATE error_events SET circuit_state='acknowledged' WHERE fingerprint=? AND last_seen_at=? AND circuit_state='open'")
         .run(fingerprint, lastSeen);
       if (!result.changes) throw Error("Issue changed or protected. Refresh status first.");
-      const card = this.addActivityCard({runId:fingerprint,kind:"review",title:"Agent acknowledged an error",detail:fingerprint + " · " + evidence});
+      const card = this.addActivityCard({runId:fingerprint,kind:"review",title:"Agent acknowledged an error",detail:fingerprint + ", " + evidence});
       this.db.exec("COMMIT");
       return card;
     } catch (err) {

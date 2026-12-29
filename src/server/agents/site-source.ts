@@ -145,7 +145,7 @@ function extract(source: Source) {
                 s,
               ) && !/url\s*\(/i.test(s),
           );
-        if (layout.length) styles.push(pair[1] + " · " + layout.join(", "));
+        if (layout.length) styles.push(pair[1] + ": " + layout.join(", "));
         if (++count === 24) break;
       }
     }
@@ -170,21 +170,21 @@ function extract(source: Source) {
       const header = html.match(/^\s*---\s*\n([\s\S]*?)\n---[ \t]*\r?\n/);
       if (header) {
         title = clean(header[1].match(/\bconst\s+title\s*=\s*["']([^"'\n]{1,160})["']/)?.[1] || "");
-        if (title) lines.push("Title · " + title);
+        if (title) lines.push("Title: " + title);
         // Read only literal, public presentation fields. Do not execute modules or
         // expose arbitrary variables and server-side settings to the builder.
         const description = header[1].match(/\bconst\s+description\s*=\s*(["'])([^\n]{1,320}?)\1/)?.[2];
-        if (description) lines.push("Description · " + clean(description));
+        if (description) lines.push("Description: " + clean(description));
         const nav = header[1].match(/\bconst\s+navItems\s*=\s*\[([^\]]{1,5000})\]/)?.[1] || "";
         for (const item of nav.matchAll(
           /label:\s*["']([^"'\n]{1,100})["'],\s*href:\s*["'](\/(?!\/)[\w/-]{0,120})["']/g,
         )) {
           links.add(item[2]);
-          lines.push("Navigation · " + clean(item[1]) + " → " + item[2]);
+          lines.push("Navigation: " + clean(item[1]) + " → " + item[2]);
         }
         const faq = header[1].match(/\bconst\s+faqs\s*=\s*\[([^\]]{1,10000})\]/)?.[1] || "";
         for (const item of faq.matchAll(/question:\s*"([^"\n]{1,320})",\s*answer:\s*"([^"\n]{1,1600})"/g))
-          lines.push("FAQ · " + clean(item[1]) + " " + clean(item[2]));
+          lines.push("FAQ: " + clean(item[1]) + " " + clean(item[2]));
         html = html.slice(header[0].length);
       }
       const route = name.match(/(?:^|\/)pages\/([\w/-]+)\.astro$/i);
@@ -208,7 +208,7 @@ function extract(source: Source) {
         if (parent === "title") title ||= content;
         if (parent === "h1") heading ||= content;
         if (lines.length < 500)
-          lines.push(/^(h[1-6]|button|label|a|title)$/.test(parent) ? parent + " · " + content : content);
+          lines.push(/^(h[1-6]|button|label|a|title)$/.test(parent) ? parent + ": " + content : content);
       }
       if (!("childNodes" in node)) continue;
       const tag = "tagName" in node ? node.tagName : "";
@@ -224,7 +224,7 @@ function extract(source: Source) {
           for (const key of ["title", "subtitle", "text", "buttontext", "url"]) {
             const value = attr(key);
             if (value && !/[{}]/.test(value))
-              lines.push(tag + " " + key + " · " + clean(value).slice(0, 250));
+              lines.push(tag + " " + key + ": " + clean(value).slice(0, 250));
           }
         }
         if (tag === "link" && /\bicon\b/i.test(attr("rel"))) mediaRef(attr("href"));
@@ -253,7 +253,7 @@ function extract(source: Source) {
         if (["header", "nav", "section", "article", "main", "footer"].includes(tag) && lines.length < 300)
           lines.push("[" + tag + "]");
         if (tag === "input" && !["hidden", "password"].includes(attr("type")))
-          lines.push("Field · " + clean(attr("type") || "text").slice(0, 25));
+          lines.push("Field: " + clean(attr("type") || "text").slice(0, 25));
         if (tag === "select")
           lines.push("Select" + (node.attrs.some((a) => a.name === "required") ? " required" : ""));
         if (tag === "option")
@@ -268,7 +268,7 @@ function extract(source: Source) {
         if (tag === "img") {
           const name = attr("src").split(/[?#]/, 1)[0].split("/").pop() ?? "";
           const file = /^[\w.-]{1,90}\.(?:png|jpe?g|webp|gif|svg|avif)$/i.test(name) ? name : "";
-          lines.push("Image · " + file + " " + clean(attr("alt")).slice(0, 140));
+          lines.push("Image: " + file + " " + clean(attr("alt")).slice(0, 140));
         }
         if (tag === "a" && externalLinks.length < 64) {
           const pair = anchorLink(attr("href"), node);

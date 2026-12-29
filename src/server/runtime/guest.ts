@@ -155,11 +155,11 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
         ready = true;
         clearTimeout(boot);
         idle = setTimeout(() => stop("Session expired. Temporary files discarded."), idleMs);
-        if (agent) handlers.onData(agent.label + " · Debian · " + agent.memory + " MiB · temporary home and draft copy\r\n" +
+        if (agent) handlers.onData(agent.label + ", Debian, " + agent.memory + " MiB, temporary home and draft copy\r\n" +
           "Sign in here: " + agent.login + "\r\n" +
           "Run " + agent.name + "-auto and describe your task. The agent chooses focused or full editing.\r\n" +
-          "Run: " + agent.name + "   ·   Review changes before leaving. 15 min input timeout.\r\n");
-        else handlers.onData("Offline · Alpine Linux · 64 MiB · LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
+          "Run: " + agent.name + ". Review changes before leaving. 15 min input timeout.\r\n");
+        else handlers.onData("Offline, Alpine Linux, 64 MiB, LuaJIT + SQLite\r\nTemporary draft copy. No network. Changes disappear on exit or after 5 min without input.\r\n");
         resolve({
           baseline: agent ? new Map(files) : undefined,
           review: !agent ? undefined : () => new Promise<Buffer>((accept,fail) => {

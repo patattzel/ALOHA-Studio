@@ -81,8 +81,8 @@
               data-aloha="Ticket List Row"
             >
               <div>
-                <div><strong>#<%= t.id %> · <%= t.subject %></strong></div>
-                <div class="aloha-help"><%= t.requester_name ~= "" and t.requester_name or t.requester_email %> · <%= t.requester_email %></div>
+                <div><strong>#<%= t.id %>, <%= t.subject %></strong></div>
+                <div class="aloha-help"><%= t.requester_name ~= "" and t.requester_name or t.requester_email %>, <%= t.requester_email %></div>
               </div>
               <span class="aloha-badge <%= t.status == 'open' and 'aloha-badge-warning' or (t.status == 'resolved' and 'aloha-badge-success' or 'aloha-badge-accent') %>">
                 <%= t.status %>

@@ -89,7 +89,7 @@ function newTicket(z) {
 }
 function detail(id) {
   const t=b.tickets[id-1], free=b.crews.map((c,i)=>available(i+1)?c:null);
-  modal(t.title,`<p>${zone(t.zone)} · ${clock(t.at)} · ${priorities[t.priority]}</p>
+  modal(t.title,`<p>${zone(t.zone)}, ${clock(t.at)}, ${priorities[t.priority]}</p>
   <form><input type="hidden" name="ticket" value="${id}">
   ${t.crew?`<input type="hidden" name="action" value="close"><p>Team ${b.crews[t.crew-1]} im Einsatz</p><button class="primary">Einsatz abschliessen</button>`:
   free.some(Boolean)?`<input type="hidden" name="action" value="assign"><label>Verfügbares Team<select name="crew">${options(free)}</select></label><button class="primary">Team zuweisen</button>`:"Alle Teams im Einsatz"}</form>`);
@@ -112,7 +112,7 @@ document.addEventListener("click",e=>{
   if("export" in d) exportLog();
   if(d.zone) {
     const z=+d.zone, act=slots.find(([a,m])=>a===z&&b.minutes>=m&&b.minutes<m+60);
-    modal(zone(z),`${act?"<p>Auf der Bühne · "+act[2]+"</p>":""}<p>Offene Meldungen · ${active().filter(t=>t.zone===z).length}</p><button class="primary" data-new="${z}">Hier melden</button>`);
+    modal(zone(z),`${act?"<p>Auf der Bühne, "+act[2]+"</p>":""}<p>Offene Meldungen, ${active().filter(t=>t.zone===z).length}</p><button class="primary" data-new="${z}">Hier melden</button>`);
   }
 });
 dialog.addEventListener("submit",e=>{e.preventDefault();sync(Object.fromEntries(new FormData(e.target)))});

@@ -16,6 +16,8 @@ Use Safe Preview while you learn. If automatic publishing is active, choose **Ho
 
 On desktop the draft appears beside Chat. On a phone tap **Preview** and return with **Chat**. Choose **Connect an AI account** or configure a provider in **Site & Access**. Typing an example or selecting an element from the preview prepares a message. You can remove the selection before sending.
 
+For a quick correction, choose **Edit text** in Preview, select a unique static heading or paragraph and choose **Save text**. This saves a checked draft without using a model. Open **SEO** to [inspect the title, description and social preview](./design-system.md#check-search-and-sharing).
+
 Read the line below the message box. **Safe Preview** keeps changes in the draft until you publish. **Instant Live** publishes successful changes after checks unless you have held the live version. Changing the audience leaves the publishing setting alone. Try sending this request in Chat.
 
 > Mark full shifts with the word “Full”. Keep the shift visible and explain why it cannot be booked.

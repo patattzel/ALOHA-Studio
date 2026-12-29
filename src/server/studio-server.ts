@@ -1,3 +1,4 @@
+import { editLiteral } from "./inline-text.js";
 import { parseFiles } from "./agents/chat-files.js";
 import { inspectArchive, inspectSite, readMigrationBuild } from "./agents/site-source.js";
 import { interviewQuestion } from "./agents/interview.js";
@@ -913,7 +914,7 @@ export class StudioServer {
           // The browser can resume its own thread even if navigation loses the POST reply.
           ...(deferred && !migration ? {id:jobId} : {}),
           role: "user",
-          content: messageText + (attachments.length ? "\n\n📎 " + attachments.map(f=>f.name).join(" · ") : ""),
+          content: messageText + (attachments.length ? "\n\n📎 " + attachments.map(f=>f.name).join(", ") : ""),
           selectedElement
         });
         this.broadcast({ type: "chat", message: userMessage });
@@ -991,7 +992,7 @@ export class StudioServer {
         const card = this.options.eventsDb.addActivityCard({
           runId: checkpoint.shortSha,
           kind: "checkpoint",
-          title: `Updated appearance (${theme.preset}) · $0.00`,
+          title: `Updated appearance (${theme.preset})`,
           detail: `Saved to static/css/theme.css without an LLM call`
         });
         this.broadcast({ type: "card", card });
@@ -1174,7 +1175,7 @@ export class StudioServer {
           this.options.dataReview.remove(name,revision,confirm));
         this.options.reviewData();
         const card = this.options.eventsDb.addActivityCard({runId:"cleanup",kind:"status",title:"Owner removed table " + name,
-          detail:result.rows + " rows · " + result.snapshot});
+          detail:result.rows + " rows, " + result.snapshot});
         this.broadcast({type:"card",card});
         res.json(result);
       } catch (err) { res.status(409).json({error:err instanceof Error ? err.message : "Review the data again."}); }
@@ -1835,6 +1836,26 @@ export class StudioServer {
         res.json({ path: relPath, content });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.put("/api/preview/text", async (req,res) => {
+      const {sha,tag,before,after}=req.body ?? {};
+      try {
+        const checkpoint = await this.options.orchestrator.withWorkspaceLock(async () => {
+          const tm=this.options.timeMachine;
+          if(typeof sha!=="string" || !/^[a-f0-9]{40}$/.test(sha) || !await tm.isCleanCheckpoint(sha))
+            throw Error("The draft has changed. Reload the preview and select the text again.");
+          const change=editLiteral(tm,tag,before,after);
+          const config=this.options.getSiteConfig();
+          return tm.writeRepoFileChecked({...change,safeMode:config.safeMode,publishMode:"safe",
+            subject:"Edit text in "+change.relPath, trigger:"manual-edit"});
+        });
+        this.broadcast({type:"checkpoint",checkpoint});
+        this.broadcast({type:"preview_reload"});
+        res.json({ok:true,checkpoint});
+      } catch(err) {
+        res.status(409).json({error:err instanceof Error ? err.message:"Text could not be saved."});
       }
     });
 
@@ -2814,7 +2835,7 @@ export class StudioServer {
                 const session: PersistentTerminalSession = {
                   id: requestedId,
                   guestOwner: agent || preset === "sandbox" ? owner : undefined,
-                  title: agent ? "Isolated · " + agent : preset === "sandbox" ? "Offline" : title || (requestedId === "main" ? "Shell" : resolved.label),
+                  title: agent ? "Isolated, " + agent : preset === "sandbox" ? "Offline" : title || (requestedId === "main" ? "Shell" : resolved.label),
                   preset,
                   handle: { write() {}, resize() {}, close() {} },
                   scrollback: "",

@@ -30,7 +30,7 @@ export function planFor(root: string) {
       if (typeof p?.path !== "string") throw new CheckFailure("Invalid journey path");
       flows.push(digest(JSON.stringify(p)));
       plan.push(
-        p.path.slice(0, 120) + " · " + (p.steps?.length || 0) + " steps" + (p.click ? " and click" : "")
+        p.path.slice(0, 120) + ", " + (p.steps?.length || 0) + " steps" + (p.click ? " and click" : "")
       );
     }
   } else {
@@ -116,7 +116,7 @@ export class Quality {
       if (!text.trim() || text.length > 480 || brief(text,480).includes("[redacted]") || brief(text,480).includes("[email]"))
         throw Error("Keep notes under 480 characters without credentials or personal data");
       next.unshift({key, text:brief(text,480), updated:new Date().toISOString(), revision:randomUUID(),
-        version:this.state().facts.PROJECT.match(/· ([0-9a-f]{7})$/)?.[1] ?? null});
+        version:this.state().facts.PROJECT.match(/[·,] ([0-9a-f]{7})$/)?.[1] ?? null});
     }
     this.db.setSetting("quality.notebook",next);
     return next;
@@ -142,8 +142,8 @@ export class Quality {
     const paths = [...app.matchAll(/:(get|post|put|delete|patch)\s*\(\s*["'](\/[^"'\n]{0,80})["']/gi)]
       .slice(0, 18)
       .map((m) => m[1].toUpperCase() + " " + m[2]);
-    facts.PROJECT = (this.db.getSiteConfig()?.siteName ?? "App") + " · " + sha.slice(0, 7);
-    facts.ARCHITECTURE = "Lapis / OpenResty · " + paths.join(", ");
+    facts.PROJECT = (this.db.getSiteConfig()?.siteName ?? "App") + ", " + sha.slice(0, 7);
+    facts.ARCHITECTURE = "Lapis / OpenResty, " + paths.join(", ");
     const colors = [...new Set(textFile(root, "static/css/app.css").match(/#[a-f0-9]{6}\b/gi))].slice(0, 8);
     facts.DESIGN = colors.length
       ? "App palette " + colors.join(", ")
@@ -213,7 +213,7 @@ export class Quality {
   compare(report: Report, evidence: Evidence, enforce = true) {
     const { pages, images } = evidence;
     Object.assign(report, { pages, images });
-    report.warnings = [...new Set(pages.flatMap((p) => p.warnings.map((w) => p.path + " · " + w)))].slice(
+    report.warnings = [...new Set(pages.flatMap((p) => p.warnings.map((w) => p.path + ", " + w)))].slice(
       0,
       20
     );

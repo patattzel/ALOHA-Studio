@@ -22,7 +22,7 @@
 
 ## Typefaces
 
-[Inter](https://github.com/rsms/inter) by The Inter Project Authors. The optional Latin variable font comes from @fontsource-variable/inter 6.0.1 under the [SIL Open Font License 1.1](vendor/inter/OFL.txt). Keep the license with redistributed copies.
+[Inter](https://github.com/rsms/inter) by The Inter Project Authors. The optional Latin variable font comes from @fontsource-variable/inter 6.0.1 under the [SIL Open Font License 1.1](vendor/inter/OFL.txt). Keep the license with redistributed copies. Studio uses a Latin TrueType instance at weight 650 for locally generated social cards, derived from the same file with FontTools.
 
 ## Core Runtime & Web Stack
 

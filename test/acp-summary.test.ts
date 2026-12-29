@@ -66,10 +66,10 @@ test("Site health shows the review outcome while the log retains the actual answ
     const [cp] = await platform.timeMachine.listCheckpoints();
     await platform.selfHeal.runPostCommitAutoReview({ ...cp, trigger: "terminal" });
     const health = await platform.selfHeal.getHealthStatus();
-    assert.equal(health.detail, "AI review completed without edits · " + cp.shortSha);
+    assert.equal(health.detail, "AI review completed without edits, " + cp.shortSha);
     assert.equal(health.lastReviewSummary, health.detail);
     const card = platform.eventsDb.listActivityCards(10).find(c => c.kind === "review" && c.runId === cp.shortSha);
-    assert.equal(card?.detail, cp.shortSha + " · No issues.");
+    assert.equal(card?.detail, cp.shortSha + ", No issues.");
   } finally {
     await platform.stop();
     rmSync(root, { recursive: true, force: true });

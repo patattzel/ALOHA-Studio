@@ -100,7 +100,7 @@ export class SelfHealService {
       return {
         state: "reviewing",
         label: review.label,
-        detail: review.sha + " · " + review.detail,
+        detail: review.sha + ", " + review.detail,
         phaseStartedAt: review.since,
         openErrorsCount: open.length,
         lastHealAt: this.lastHealAt,
@@ -398,9 +398,9 @@ export class SelfHealService {
     };
     const { timeMachine, orchestrator } = this.deps;
     const report = (title: string, detail: string, failed = false) => {
-      this.lastReviewSummary = `${title} · ${checkpoint.shortSha}`;
+      this.lastReviewSummary = `${title}, ${checkpoint.shortSha}`;
       const card = this.deps.eventsDb.addActivityCard({
-        runId: checkpoint.shortSha, kind: failed ? "error" : "review", title, detail: `${checkpoint.shortSha} · ${detail}`
+        runId: checkpoint.shortSha, kind: failed ? "error" : "review", title, detail: `${checkpoint.shortSha}, ${detail}`
       });
       this.deps.broadcast({ type: "card", card });
     };

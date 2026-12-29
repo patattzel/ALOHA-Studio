@@ -14,7 +14,7 @@
     </p>
   </div>
   <div class="aloha-card-footer">
-    <span class="aloha-badge aloha-badge-accent"><%= p.open_tasks or 0 %> open · <%= p.total_tasks or 0 %> tasks</span>
+    <span class="aloha-badge aloha-badge-accent"><%= p.open_tasks or 0 %> open, <%= p.total_tasks or 0 %> tasks</span>
     <a href="/projects/<%= p.id %>" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Open Project</a>
   </div>
 </article>

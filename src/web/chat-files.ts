@@ -45,7 +45,7 @@ async function pdfFile(file: File):Promise<Item> {
       if (text.length>fileLimits.text) throw Error("Too much text");
     }
     return {file:{name:file.name,kind:"pdf",images,text},size:file.size,
-      detail:images.length+"/"+doc.numPages+" pages as images · text from "+pages+" pages"};
+      detail:images.length+"/"+doc.numPages+" pages as images, text from "+pages+" pages"};
   } catch {
     throw Error("Use an unlocked PDF with up to 20,000 characters or export selected pages.");
   } finally { await task.destroy(); }
@@ -74,7 +74,7 @@ async function convert(file: File):Promise<Item> {
   if (size > 1087500) throw Error("Binary files must be smaller than 1 MiB.");
   let binary = "";
   for (let i=0;i<size;i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
-  return {file:{name,kind:"file",data:btoa(binary)},size,detail:"CLI file · agent support varies"};
+  return {file:{name,kind:"file",data:btoa(binary)},size,detail:"CLI file, agent support varies"};
 }
 
 function paint() {
@@ -84,7 +84,7 @@ function paint() {
   for (const item of items) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.title = item.file.name+" · "+item.detail;
+    btn.title = item.file.name+", "+item.detail;
     btn.setAttribute("aria-label","Remove "+item.file.name);
     if (item.file.images?.length) {
       const img = new Image(32,32);
@@ -100,7 +100,7 @@ function paint() {
   }
   const info = document.getElementById("chat-file-info")!;
   info.textContent = preparing ? "Preparing files locally…" : error || (items.length ?
-    ["Shared with the agent on send",...items.filter(x=>x.file.kind==="pdf"||x.file.kind==="file").map(x=>x.detail)].join(" · ") : "");
+    ["Shared with the agent on send",...items.filter(x=>x.file.kind==="pdf"||x.file.kind==="file").map(x=>x.detail)].join(", ") : "");
   info.classList.toggle("failed",!!error);
   changed();
 }

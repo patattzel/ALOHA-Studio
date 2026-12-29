@@ -1,3 +1,6 @@
+import { formatSafeRichText } from "./chat-markdown.js";
+import { showPageDetails } from "./page-details.js";
+import { openTextEditor } from "./inline-text.js";
 import { chatFiles } from "./chat-files.js";
 import { migrateSite } from "./migration.js";
 import { chooseGuest, showGuestReview } from "./guest.js";
@@ -92,12 +95,6 @@ export function safeUrl(raw: string | null | undefined, fallback = "#"): string 
 function safeHex(raw: string | undefined, fallback: string): string {
   if (!raw) return fallback;
   return /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim().toLowerCase() : fallback;
-}
-
-function formatSafeRichText(raw: string): string {
-  const escaped = escapeHtml(raw);
-  const withCode = escaped.replace(/&#96;([^&#]+)&#96;/g, (_m, inner: string) => `<code>${inner}</code>`);
-  return withCode.replace(/\n/g, "<br>");
 }
 
 function formatUsd(amount: number): string {
@@ -473,10 +470,11 @@ function postToPreviewIframe(payload: unknown): void {
   }
 }
 
+let textMode = false;
 function sendPickerStateToIframe(): void {
   postToPreviewIframe({
     type: "aloha:toggle-picker",
-    enabled: state.pickerEnabled
+    enabled: state.pickerEnabled, textMode
   });
 }
 
@@ -559,6 +557,20 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (typeof event.data !== "object" || event.data === null) return;
   const data = event.data as Record<string, unknown>;
 
+  if (data.type === "aloha:text" && textMode && canEdit()) {
+    if (!data.selection) {
+      addToast("Select a single heading, label or paragraph. For mixed content use Pick Element.");
+      return;
+    }
+    textMode=false;
+    sendPickerStateToIframe();
+    renderPreviewToolbar();
+    openTextEditor(iframe,data.selection,state.bootstrap?.checkpoints[0]?.sha || "",()=>{
+      addToast("Saved in the draft. Review it before publishing.","success");
+      syncPreviewIframeSrc(true);
+    });
+    return;
+  }
   if (data.type === "aloha:element-selected") {
     if (!state.pickerEnabled) return;
     const selected = extractSelectedElement(data);
@@ -589,7 +601,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   }
 
   if (data.type === "aloha:ready") {
-    if (state.pickerEnabled) {
+    if (state.pickerEnabled || textMode) {
       sendPickerStateToIframe();
     }
     if (state.appearanceOpen) {
@@ -1532,7 +1544,7 @@ function renderTopbar(): void {
 
     <nav class="primary-nav" role="tablist" aria-label="Studio Sections">
       <button class="nav-tab ${state.activeTab === "design" ? "is-active" : ""}" data-nav-tab="design" role="tab" aria-selected="${state.activeTab === "design"}">
-        ${icon("sparkles", 14)}
+        ${icon("edit", 14)}
         <span>Workspace</span>
       </button>
       <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
@@ -1693,7 +1705,7 @@ function renderTopbar(): void {
 
 function reviewClock(health: HealthStatus) {
   if (!health.phaseStartedAt) return "";
-  return `<div class="tabular" style="font-size:12px;color:var(--ink-muted)">Since ${escapeHtml(new Date(health.phaseStartedAt).toLocaleTimeString())} · <span data-review-clock>${elapsedPhase(health.phaseStartedAt)}</span></div>`;
+  return `<div class="tabular" style="font-size:12px;color:var(--ink-muted)">Since ${escapeHtml(new Date(health.phaseStartedAt).toLocaleTimeString())}, <span data-review-clock>${elapsedPhase(health.phaseStartedAt)}</span></div>`;
 }
 function elapsedPhase(start: number) {
   const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
@@ -1870,7 +1882,7 @@ function renderWorkbenchTabs(): void {
   const hint = document.getElementById("wb-offline-hint");
   if (hint) {
     hint.hidden = !guest;
-    hint.textContent = isolated ? "Temporary · " + guestAgents[isolated].memory + " MiB · 15 min idle" : "64 MiB · Temporary copy · Resets after 5 min idle";
+    hint.textContent = isolated ? "Temporary, " + guestAgents[isolated].memory + " MiB, 15 min idle" : "64 MiB, Temporary copy, Resets after 5 min idle";
   }
   const sessions =
     state.wbSessions.length > 0
@@ -1899,7 +1911,7 @@ function renderWorkbenchTabs(): void {
     <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
       <button type="button" class="wb-icon-btn" id="btn-wb-copy" title="Read and copy terminal output">Copy</button>
       <button id="btn-wb-skills" type="button" class="wb-icon-btn ${state.skillsDrawerOpen ? "is-active" : ""}" title="Manage AGENTS.md & .agents/skills">
-        ${icon("sparkles", 12)}
+        ${icon("file", 12)}
         <span>Skills</span>
       </button>
       <button id="btn-wb-heal" type="button" class="wb-icon-btn ${state.healDrawerOpen ? "is-active" : ""}" title="Self-Healing & Guard Activity Log">
@@ -2036,7 +2048,7 @@ function chatPanel(): string {
     b.checkpoints.length === 1 && !b.messages.length;
   return `
     <header class="conversation-head">
-      <strong>${icon("sparkles", 16)} Chat</strong>
+      <strong>Chat</strong>
       ${isStudioAdmin() ? `<button id="toggle-terminal" type="button" class="btn btn-ghost btn-sm" aria-expanded="${terminalOpen}" aria-controls="terminal-panel">
       ${icon("terminal",14)} Terminal ${icon("chevron-down",13)}</button>` : ""}
     </header>
@@ -2088,10 +2100,10 @@ function paintChatStatus() {
     const line = document.createElement("small");
     line.textContent = [
       p?.steps && (p.steps.done+" of "+p.steps.total+" steps done"),
-      p?.written && "Preview updated · not saved yet",
+      p?.written && "Preview updated, awaiting checks",
       p?.quiet && p.quiet >= 45 && ("Last activity "+duration(p.quiet)+" ago"),
       p?.typical && ("Recent runs typically took "+duration(p.typical))
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean).join(", ");
     progress.append(headline,clock,line);
   }
   error.textContent = chatError;
@@ -2103,8 +2115,8 @@ function paintChatStatus() {
     error.append(check);
   }
   document.getElementById("chat-destination")!.textContent = previewRequired ? "Ask the owner to enable Safe Preview to edit."
-    : c.liveHeld ? "Live version held · Changes stay in preview"
-    : c.publishMode === "safe" ? "Preview first · Publish when ready" : "Instant Live · Publishes after checks pass";
+    : c.liveHeld ? "Live version held. Changes stay in preview."
+    : c.publishMode === "safe" ? "Preview first. Publish when ready." : "Instant Live publishes after checks pass.";
 }
 
 function setTerminal(open: boolean) {
@@ -2178,10 +2190,9 @@ function chatWelcome() {
   const example = fresh ? "Build a shift planner for our club. Show open shifts and let volunteers sign up." :
     "Make this page easier to use on a phone. Keep the current colors and content.";
   return `<div class="chat-welcome">
-    <div class="brand-mark" aria-hidden="true"></div>
     <h2>${canEdit() ? (fresh ? "What would you like to build?" : "What would you like to change?") : "Project conversation"}</h2>
-    ${canEdit() ? `<p>Describe it below or pick an element in the preview to change just that part.</p>
-      <button type="button" class="chat-example" data-example="${escapeHtml(example)}">${escapeHtml(example)} ${icon("chevron-right",15)}</button>
+    ${canEdit() ? `<p>${fresh ? "Tell me who it’s for and what they need to do first." : "Use Edit text for quick corrections. For larger changes, describe what you want here."}</p>
+      ${fresh ? `<button type="button" class="chat-example" data-example="${escapeHtml(example)}">${escapeHtml(example)} ${icon("chevron-right",15)}</button>` : ""}
       ${fresh && isStudioAdmin() ? '<button type="button" class="chat-link" id="chat-template">Browse templates</button>' : ""}
       ${needsConnection() ? '<button type="button" class="chat-link" id="chat-connect">Connect an AI account</button>' : ""}` : ""}
   </div>`;
@@ -2198,7 +2209,7 @@ function renderDesignTab(main: HTMLElement): void {
           <div class="workbench-actions">
             <button type="button" class="wb-chip" id="btn-wb-sandbox" title="Open a temporary Linux copy of the draft with LuaJIT and SQLite. No network or saved edits.">Offline shell</button>
             <button type="button" class="wb-chip" id="btn-wb-isolate" title="Choose an agent in a separate Linux guest or review its changes">Isolate</button>
-            <small id="wb-offline-hint" hidden>64 MiB · Temporary copy · Resets after 5 min idle</small>
+            <small id="wb-offline-hint" hidden>64 MiB, Temporary copy, Resets after 5 min idle</small>
             ${WORKBENCH_CLI_LAUNCHERS.map(
               (cli) => `
               <button type="button" class="wb-chip" data-wb-launch="${escapeHtml(cli.id)}" title="${escapeHtml(cli.title)} in the connected shell with direct draft access">
@@ -2373,7 +2384,7 @@ function renderDesignTab(main: HTMLElement): void {
 
     document.getElementById("preview-iframe")?.addEventListener("load", () => {
       void showPreviewStatus();
-      if (state.pickerEnabled) {
+      if (state.pickerEnabled || textMode) {
         sendPickerStateToIframe();
       }
       if (state.appearanceOpen) {
@@ -2406,7 +2417,7 @@ function renderMobilePaneSwitch(): void {
   splitEl.setAttribute("data-mobile-pane", state.mobilePane);
   switchEl.innerHTML = `
     <button id="mob-btn-chat" type="button" aria-pressed="${state.mobilePane === "chat"}" class="mobile-pane-btn ${state.mobilePane === "chat" ? "is-active" : ""}">
-      ${icon("sparkles", 14)}
+      ${icon("edit", 14)}
       <span>Chat</span>
     </button>
     <button id="mob-btn-preview" type="button" aria-pressed="${state.mobilePane === "preview"}" class="mobile-pane-btn ${state.mobilePane === "preview" ? "is-active" : ""}">
@@ -2449,7 +2460,7 @@ function activityIconForKind(kind: ActivityCard["kind"]): IconName {
     case "checkpoint":
       return "clock";
     default:
-      return "sparkles";
+      return "file";
   }
 }
 
@@ -2527,13 +2538,13 @@ function renderChatFeed(): void {
     parts.push(`
       <article class="msg-assistant">
         <div class="msg-meta">
-          <span class="msg-author">${icon("sparkles", 13)} ALOHA Assistant</span>
+          <span class="msg-author">ALOHA</span>
           <span class="msg-meta-right">
             ${msg.costUsd !== undefined && msg.costUsd > 0 ? `<span class="cost-badge">~${escapeHtml(formatUsd(msg.costUsd))}</span>` : ""}
             <span class="timestamp">${escapeHtml(formatTimeShort(msg.createdAt))}</span>
           </span>
         </div>
-        <div class="msg-body">${formatSafeRichText(msg.content)}</div>
+        <div class="msg-body">${formatSafeRichText(msg.content,true)}</div>
         ${runCards.length ? `<details><summary>Show steps</summary>${renderActivityGroupHtml(runCards)}</details>` : ""}
         ${
           msg.commitSha
@@ -2541,7 +2552,7 @@ function renderChatFeed(): void {
                 <button type="button" class="btn btn-sm" data-inspect-sha="${escapeHtml(msg.commitSha)}">
                   ${icon("code", 12)}
                   <span class="sha-badge">${escapeHtml(msg.commitSha.slice(0, 7))}</span>
-                  <span>Saved · Inspect change</span>
+                  <span>Inspect change</span>
                 </button>
               </div>`
             : ""
@@ -2575,7 +2586,7 @@ function renderComposerSelectionChip(): void {
   slot.innerHTML = `
     <div class="selected-element-chip">
       ${icon("mouse-pointer", 13)}
-      <span class="selected-element-text">${escapeHtml(sel.label)} · <span class="mono">${escapeHtml(sel.route)}</span></span>
+      <span class="selected-element-text">${escapeHtml(sel.label)}, <span class="mono">${escapeHtml(sel.route)}</span></span>
       <button id="btn-clear-selected-el" type="button" class="chip-clear-btn" aria-label="Remove selected element">
         ${icon("x", 13)}
       </button>
@@ -2722,6 +2733,9 @@ function renderPreviewToolbar(): void {
 
   toolbar.innerHTML = `
     <div class="preview-toolbar-group">
+      <button id="btn-edit-text" type="button" class="btn ${textMode?"btn-primary":""}" aria-label="Edit text" aria-pressed="${textMode}" ${canEdit()?"":"disabled"} title="Edit text directly in the preview">
+        ${icon("edit",14)}<span class="btn-label-desktop">Edit text</span>
+      </button>
       <button id="btn-click-to-edit" ${canEdit() ? "" : "disabled"} type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Select an element to attach it to your message">
         ${icon("mouse-pointer", 14)}
         <span>${state.pickerEnabled ? "Picking…" : 'Pick<span class="btn-label-desktop"> Element</span>'}</span>
@@ -2757,22 +2771,30 @@ function renderPreviewToolbar(): void {
     </div>
   `;
 
-  banner.innerHTML = state.pickerEnabled
+  banner.innerHTML = state.pickerEnabled || textMode
     ? `
       <div class="picker-banner">
-        <span>${icon("mouse-pointer", 13)} Select an element, then describe the change in Chat.</span>
+        <span>${icon("mouse-pointer", 13)} ${textMode?"Choose a heading or a line of text to edit.":"Select an element, then describe the change in Chat."}</span>
         <button id="btn-cancel-picker" type="button" class="btn btn-sm">Cancel</button>
       </div>
     `
     : "";
 
   document.getElementById("btn-click-to-edit")?.addEventListener("click", () => {
+    textMode=false;
     state.pickerEnabled = !state.pickerEnabled;
     sendPickerStateToIframe();
     renderPreviewToolbar();
   });
 
+  document.getElementById("btn-edit-text")?.addEventListener("click",()=>{
+    state.pickerEnabled=false;
+    textMode=!textMode;
+    sendPickerStateToIframe();
+    renderPreviewToolbar();
+  });
   document.getElementById("btn-cancel-picker")?.addEventListener("click", () => {
+    textMode=false;
     state.pickerEnabled = false;
     sendPickerStateToIframe();
     renderPreviewToolbar();
@@ -2811,40 +2833,33 @@ function renderPreviewChrome(): void {
   const isTurbo = b.config.publishMode === "turbo";
   const pending = b.health.pendingPublishCount ?? 0;
   const statusPill = trackingChat || state.chatPending
-    ? '<span class="pill pill-accent">Preview · in progress</span>'
+    ? '<span class="pill pill-accent">Draft in progress</span>'
     : chatRequest() ? '<span class="pill pill-warning">Check task status</span>'
     : b.config.liveHeld
-    ? `<span class="pill pill-accent">Preview · live held</span>`
+    ? `<span class="pill pill-accent">Live version held</span>`
     : pending > 0
-      ? `<span class="pill pill-warning">Preview · ${escapeHtml(pending)} unpublished</span>`
+      ? `<span class="pill pill-warning">${escapeHtml(pending)} unpublished</span>`
       : isTurbo ? `<span class="pill pill-accent">Instant Live</span>`
       : `<span class="pill pill-success">In sync with live</span>`;
-
-  let displayUrl = state.previewRoute || "/";
-  try {
-    const parsed = new URL(buildPreviewIframeUrl(b.previewUrl, state.previewRoute, ""));
-    parsed.searchParams.delete("__aloha_preview_token");
-    const qs = parsed.searchParams.toString();
-    displayUrl = `${parsed.host}${parsed.pathname}${qs ? `?${qs}` : ""}`;
-  } catch {
-    displayUrl = state.previewRoute || "/";
-  }
 
   chrome.innerHTML = `
     <div class="preview-chrome-left">
       ${statusPill}
-      <span class="preview-origin" title="${escapeHtml(displayUrl)}">${escapeHtml(displayUrl)}</span>
     </div>
     <div class="preview-chrome-right">
+      <button id="preview-details" type="button" class="btn btn-sm btn-ghost" title="Review search and sharing metadata">SEO</button>
       <select id="preview-persona-select" class="preview-persona-select" aria-label="Preview persona" title="Preview as role">
         <option value="guest" ${state.previewPersona === "guest" ? "selected" : ""}>As: Guest</option>
         <option value="member" ${state.previewPersona === "member" ? "selected" : ""}>As: Member</option>
         <option value="admin" ${state.previewPersona === "admin" ? "selected" : ""}>As: Admin</option>
       </select>
-      <span class="pill preview-theme-pill" style="flex-shrink:0;">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
     </div>
   `;
 
+  chrome.querySelector("#preview-details")?.addEventListener("click",()=>{
+    const frame=getPreviewIframe(), origin=getExpectedLiveOrigin();
+    if(frame && origin)showPageDetails(frame,origin,b.config.accessMode==="public");
+  });
   chrome.querySelector<HTMLSelectElement>("#preview-persona-select")?.addEventListener("change", async (ev) => {
     const persona = (ev.target as HTMLSelectElement).value as PreviewPersona;
     try {
@@ -3022,7 +3037,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
               .map(
                 (sk) => `
               <button type="button" class="table-pill ${state.activeSkillSlug === sk.slug ? "is-active" : ""}" data-skill-select="${escapeHtml(sk.slug)}">
-                ${icon("sparkles", 12)}
+                ${icon("file", 12)}
                 <span>${escapeHtml(sk.slug)}</span>
               </button>
             `
@@ -3198,7 +3213,7 @@ function renderHealDrawer(root: HTMLElement): void {
             <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>${reviewClock(health)}
             <div style="font-size:11.5px;color:var(--ink-muted);">
               Last self-heal: <strong>${escapeHtml(formatDateTime(health.lastHealAt))}</strong>
-              ${health.lastReviewSummary && health.lastReviewSummary !== health.detail ? ` · Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
+              ${health.lastReviewSummary && health.lastReviewSummary !== health.detail ? `, Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
             </div>
             ${
               tripped.length > 0
@@ -3253,13 +3268,13 @@ function renderHealDrawer(root: HTMLElement): void {
                   (err) => `
                 <div class="guide-step-card" style="gap:6px;padding:10px 12px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <span class="mono" style="font-size:11.5px;font-weight:600;overflow-wrap:anywhere;">${escapeHtml(err.route || "/")} · ${escapeHtml(err.statusCode)}</span>
+                    <span class="mono" style="font-size:11.5px;font-weight:600;overflow-wrap:anywhere;">${escapeHtml(err.route || "/")}, ${escapeHtml(err.statusCode)}</span>
                     <button type="button" class="btn btn-sm" data-heal-send-err="${escapeHtml(err.fingerprint)}">
                       ${icon("terminal", 11)}
                       <span>Fix in Shell</span>
                     </button>
                   </div>
-                  <small>Last seen ${escapeHtml(new Date(err.lastSeenAt).toLocaleString())} · ${escapeHtml(err.circuitState)}</small>
+                  <small>Last seen ${escapeHtml(new Date(err.lastSeenAt).toLocaleString())}, ${escapeHtml(err.circuitState)}</small>
                   <div class="mono" style="font-size:11.5px;color:var(--danger);white-space:pre-wrap;word-break:break-word;">${escapeHtml(err.message)}</div>
                 </div>
               `
@@ -3386,7 +3401,6 @@ function renderGuideDrawer(root: HTMLElement): void {
         </div>
 
         <div class="drawer-foot">
-          <span style="font-size:11.5px;color:var(--ink-muted);">ALOHA · OpenResty + Lapis + HTMX</span>
           <button id="btn-guide-done" type="button" class="btn btn-primary btn-sm">Got it</button>
         </div>
       </aside>
@@ -4076,7 +4090,7 @@ function renderTablesSubtabHtml(): string {
         <section class="card card-pad data-review">
           <strong>Review live data</strong>
           <p class="card-desc">These tables have broken links or no direct references in the live app and draft. Check dynamic queries, integrations and backups before removing anything.</p>
-          ${flagged.map(t=>`<button class="btn btn-sm" data-select-table="${escapeHtml(t.name)}">${escapeHtml(t.name)} · ${t.rows} ${t.rows===1 ? "row" : "rows"} · ${t.brokenLinks ? t.brokenLinks+" broken links" : "No reference found"}</button>`).join("")}
+          ${flagged.map(t=>`<button class="btn btn-sm" data-select-table="${escapeHtml(t.name)}">${escapeHtml(t.name)}, ${t.rows} ${t.rows===1 ? "row" : "rows"}, ${t.brokenLinks ? t.brokenLinks+" broken links" : "No reference found"}</button>`).join("")}
         </section>` : ""}
       <div class="table-pills">
         ${
@@ -4103,7 +4117,7 @@ function renderTablesSubtabHtml(): string {
             <div>
               <h2 class="card-title">${escapeHtml(schema.name)}</h2>
               ${selected?.candidate && selected.rows <= 2000 ? '<button id="review-cleanup" class="btn btn-sm" type="button">Review table removal</button>' : ""}
-              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"} · ${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
+              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"}, ${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
             </div>
             <div class="toolbar-actions">
               <form id="table-search-form" class="search-box">
@@ -4361,7 +4375,7 @@ function renderMailSubtabHtml(config: SiteConfig): string {
             <span class="pill ${config.mailEnabled ? "pill-success" : ""}">${config.mailEnabled ? "Active" : "Local Log Only"}</span>
           </div>
           <div style="font-size:12px;color:var(--ink-muted);">
-            From: <code class="mono">${escapeHtml(config.mailFrom || "not configured")}</code> ·
+            From: <code class="mono">${escapeHtml(config.mailFrom || "not configured")}</code>,
             Inbox webhook: <code class="mono">/_hooks/mail</code> (${escapeHtml(config.mailTo || config.mailFrom || "site inbox")})
           </div>
         </div>
@@ -4444,7 +4458,7 @@ function getCheckpointOriginMeta(trigger: string): { label: string; ic: IconName
   if (t.includes("appear")) return { label: "Appearance", ic: "sliders", pillClass: "pill-accent" };
   if (t.includes("restore") || t.includes("rollback")) return { label: "Restore", ic: "undo", pillClass: "" };
   if (t.includes("init") || t.includes("onboard")) return { label: "Site Created", ic: "rocket", pillClass: "pill-accent" };
-  return { label: "Your request", ic: "sparkles", pillClass: "" };
+  return { label: "Your request", ic: "edit", pillClass: "" };
 }
 
 function renderTimeMachineTab(main: HTMLElement): void {
@@ -4514,14 +4528,14 @@ function renderTimeMachineTab(main: HTMLElement): void {
                           </div>
                           <div class="checkpoint-subject">${escapeHtml(cp.subject)}</div>
                           ${cp.reason ? `<p class="checkpoint-reason"><strong>Why</strong> ${escapeHtml(cp.reason)}</p>` : ""}
-                          ${cp.fileCount === 1 && cp.files?.length ? `<div class="checkpoint-files">1 file · ${escapeHtml(cp.files[0])}</div>` : cp.files?.length ? `<details class="checkpoint-files">
-                            <summary>${escapeHtml(cp.fileCount ?? cp.files.length)} ${cp.fileCount === 1 ? "file" : "files"} · ${escapeHtml(cp.files.slice(0,2).join(", "))}${(cp.fileCount ?? 0)>2 ? " …" : ""}</summary>
+                          ${cp.fileCount === 1 && cp.files?.length ? `<div class="checkpoint-files">1 file, ${escapeHtml(cp.files[0])}</div>` : cp.files?.length ? `<details class="checkpoint-files">
+                            <summary>${escapeHtml(cp.fileCount ?? cp.files.length)} ${cp.fileCount === 1 ? "file" : "files"}, ${escapeHtml(cp.files.slice(0,2).join(", "))}${(cp.fileCount ?? 0)>2 ? " …" : ""}</summary>
                             ${cp.files.map(path=>`<code>${escapeHtml(path)}</code>`).join("")}
                             ${(cp.fileCount ?? 0)>cp.files.length ? "Open Diff to see all changes." : ""}
                           </details>` : ""}
                           <div class="checkpoint-meta">
                             <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span>
-                            <span>${escapeHtml([cp.agent, cp.model].filter(v => v && !["unknown","terminal","default"].includes(v)).join(" · "))}</span>
+                            <span>${escapeHtml([cp.agent, cp.model].filter(v => v && !["unknown","terminal","default"].includes(v)).join(", "))}</span>
                             ${cp.costUsd > 0 ? `<span class="cost-badge">${escapeHtml(formatUsd(cp.costUsd))}</span>` : ""}
                             ${cp.snapshotDb ? `<span class="tabular">DB snapshot${snapSize ? ` (${escapeHtml(snapSize)})` : ""}</span>` : `<span>Code only</span>`}
                           </div>
@@ -4701,7 +4715,6 @@ function renderShareAiTab(main: HTMLElement): void {
           <div>
             <h1 class="page-title">Site &amp; Access</h1>
             <p class="page-subtitle">Your live website is served at <code class="mono">/</code> and this console at <code class="mono">/_studio</code> with ${state.bootstrap?.standalone ? "local sign-in" : "Cloudron OIDC"}.</p>
-            <div class="aloha-manifesto-strip">ALOHA Philosophy · Live OpenResty + Lapis + HTMX · Zero lock-in, your server, your CLI.</div>
           </div>
         </div>
 
@@ -4711,7 +4724,7 @@ function renderShareAiTab(main: HTMLElement): void {
           <label class="field">
             <span class="field-label">Connection for automatic tasks</span>
             <select class="select" id="ai-account">
-              <option value="">Configured adapter · ${escapeHtml(config.agentConfig.adapter)}</option>
+              <option value="">Configured adapter, ${escapeHtml(config.agentConfig.adapter)}</option>
               ${Object.entries(AI_ACCOUNTS).map(([id, item]) => `<option value="${id}" ${selected === id ? "selected" : ""}>${item.label}</option>`).join("")}
             </select>
           </label>
@@ -4899,7 +4912,7 @@ function renderShareAiTab(main: HTMLElement): void {
           </button>
           <button id="btn-download-check" type="button" class="btn" title="Saved Lua and EtLua source with a compile check, without the database">
             ${icon("download", 14)}
-            <span>Kernbox check · code only</span>
+            <span>Kernbox check, code only</span>
           </button>
         </section>
       </div>
@@ -5366,7 +5379,7 @@ function renderExpertBody(): void {
           .map(
             (ev) => `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
-            <span class="mono">${escapeHtml(ev.source)} · ${escapeHtml(ev.route)} · ${escapeHtml(ev.errorClass)}: ${escapeHtml(ev.message)}</span>
+            <span class="mono">${escapeHtml(ev.source)}, ${escapeHtml(ev.route)}, ${escapeHtml(ev.errorClass)}: ${escapeHtml(ev.message)}</span>
             <span class="pill ${ev.circuitState === "tripped" ? "pill-danger" : ev.circuitState === "healed" ? "pill-success" : "pill-warning"} tabular">
               ${escapeHtml(ev.circuitState)} (${escapeHtml(ev.attemptCount)}/3)
             </span>
@@ -5487,7 +5500,7 @@ function renderModal(): void {
           <div class="modal-head">
             <div>
               <h2 class="modal-title">Restore Saved Version</h2>
-              <div class="card-desc">${escapeHtml(formatDateTime(cp.createdAt))} · <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span></div>
+              <div class="card-desc">${escapeHtml(formatDateTime(cp.createdAt))}, <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span></div>
             </div>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
@@ -5495,7 +5508,7 @@ function renderModal(): void {
             <div style="font-size:13px;"><strong>${escapeHtml(cp.subject)}</strong></div>
 
             <button id="btn-restore-code-only" type="button" class="restore-choice is-recommended">
-              <div class="restore-choice-title">${icon("sparkles", 14)} Design &amp; Features Only (Recommended)</div>
+              <div class="restore-choice-title">${icon("edit", 14)} Design &amp; Features Only (Recommended)</div>
               <div class="restore-choice-desc">Restores your pages, styles, and Lua code while keeping all submitted user records and database entries intact.</div>
             </button>
 
@@ -6228,7 +6241,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
                 <span>${login ? login.label : "CLI Terminal"}</span>
                 <span id="cli-terminal-status" class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
               </h2>
-              <div class="card-desc">Click inside the terminal to type directly (↑/↓/←/→, Enter, Tab, Space, Esc) · Isolated <code class="mono">aloha-agent</code> (UID 2001)</div>
+              <div class="card-desc">Click inside the terminal to type directly (↑/↓/←/→, Enter, Tab, Space, Esc), Isolated <code class="mono">aloha-agent</code> (UID 2001)</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
@@ -6391,8 +6404,8 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   const account = onboardingAccount && isAiAccount(state.obAdapter) ? state.obAdapter : null;
   const obCliOptions: Array<{ id: AgentAdapterId; title: string; desc: string }> = [
-    { id: "antigravity", title: "Google Antigravity CLI (agy)", desc: "Sign in with your AGY account · zero API key needed" },
-    { id: "opencode", title: "OpenCode", desc: "Pre-installed · 75+ providers or Ollama" },
+    { id: "antigravity", title: "Google Antigravity CLI (agy)", desc: "Sign in with your AGY account, zero API key needed" },
+    { id: "opencode", title: "OpenCode", desc: "Pre-installed, 75+ providers or Ollama" },
     { id: "claude-code", title: "Claude Code CLI", desc: "Anthropic subscription or API key" },
     { id: "codex", title: "OpenAI Codex CLI", desc: "ChatGPT subscription or API key" },
     { id: "gemini", title: "Google Gemini CLI", desc: "Google account or Gemini API key" },
@@ -6427,8 +6440,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
           <div style="display:flex;align-items:center;gap:10px;">
             <div class="brand-mark" aria-hidden="true"></div>
             <div>
-              <h2 class="modal-title">Welcome to ALOHA Studio</h2>
-              <div class="card-desc">Launch your live web app in 3 quick steps</div>
+              <h2 class="modal-title">Set up your project</h2>
+              <div class="card-desc">Choose how you want to start and who can visit.</div>
             </div>
           </div>
           <button id="ob-skip-btn" type="button" class="btn btn-ghost btn-sm">Skip</button>
@@ -6436,11 +6449,11 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
         <div class="modal-body">
           <div class="ob-steps">
-            <span class="ob-step-pill ${step === 1 ? "is-active" : step > 1 ? "is-done" : ""}">1. Connect AI</span>
+            <span class="ob-step-pill ${step === 1 ? "is-active" : step > 1 ? "is-done" : ""}">Account</span>
             <span style="color:var(--ink-faint);">&rarr;</span>
-            <span class="ob-step-pill ${step === 2 ? "is-active" : step > 2 ? "is-done" : ""}">2. Describe App</span>
+            <span class="ob-step-pill ${step === 2 ? "is-active" : step > 2 ? "is-done" : ""}">Project</span>
             <span style="color:var(--ink-faint);">&rarr;</span>
-            <span class="ob-step-pill ${step === 3 ? "is-active" : ""}">3. Launch</span>
+            <span class="ob-step-pill ${step === 3 ? "is-active" : ""}">Access</span>
           </div>
 
           ${
@@ -6548,7 +6561,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               <div style="font-size:12.5px;color:var(--ink-secondary);">
                 <div><strong>AI Adapter:</strong> ${escapeHtml(state.obAdapter)} (${escapeHtml(state.obProvider)})</div>
                 <div><strong>Template:</strong> ${escapeHtml(state.obStarterId)}</div>
-                <div><strong>Access:</strong> ${state.obStarterId === "migration" ? "only me" : escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : " · Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
+                <div><strong>Access:</strong> ${state.obStarterId === "migration" ? "only me" : escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : ", Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
               </div>
               <div style="font-size:12px;color:var(--ink-muted);">
                 The starter becomes your initial site. Later changes follow your publishing setting.

@@ -1,6 +1,8 @@
 # ALOHA App Agent Guide (`blank`)
 
 ## Product and design
+For a new site, choose a distinctive composition, typography and colours from the subject, real assets and visitor's main task. Avoid numbered sections, repeated badges, generic grids of tiles and invented claims. Use natural sentences without middle dots or semicolons in new prose. Honour supplied text and faithful migrations. Keep the title, description, language and sharing image current for each public route. Studio fills missing social tags and canonical links.
+
 Start with the person's goal, audience, first action and visual preferences. Ask about important gaps. Keep a custom design intact unless the person requests a redesign. Replace sample copy and structures that do not suit this app. Navigation, cards, grids, type, colors and component classes are optional. Put custom styles in `static/css/app.css`, loaded last. Studio rewrites `theme.css` on appearance changes.
 
 ## Work on the requested change

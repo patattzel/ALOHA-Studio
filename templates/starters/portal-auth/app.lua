@@ -729,7 +729,7 @@ app:post("/_cron/daily-digest", json_params(function(self)
     if admin.email and admin.email ~= "" then
       local ok = pcall(mail.send, {
         to = admin.email,
-        subject = "Daily Digest · " .. SITE_NAME,
+        subject = "Daily Digest, " .. SITE_NAME,
         text = summary,
         html = "<p>" .. util.escape_html(summary):gsub("\n", "<br />") .. "</p>",
       })

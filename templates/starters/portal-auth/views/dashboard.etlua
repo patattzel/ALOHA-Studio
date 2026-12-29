@@ -47,7 +47,7 @@
             <span>
               <strong><%= proj.name %></strong>
               <% if proj.description and proj.description ~= "" then %>
-                <span class="aloha-help"> · <%= proj.description %></span>
+                <span class="aloha-help">, <%= proj.description %></span>
               <% end %>
             </span>
             <span class="aloha-badge aloha-badge-accent"><%= proj.open_tasks or 0 %> open</span>

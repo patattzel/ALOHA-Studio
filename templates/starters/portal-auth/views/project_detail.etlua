@@ -21,7 +21,7 @@
         <p class="aloha-muted"><%= project.description %></p>
       <% end %>
     </div>
-    <span class="aloha-badge aloha-badge-accent"><%= project.open_tasks or 0 %> open · <%= project.total_tasks or 0 %> total</span>
+    <span class="aloha-badge aloha-badge-accent"><%= project.open_tasks or 0 %> open, <%= project.total_tasks or 0 %> total</span>
   </div>
 
   <section class="aloha-card" data-aloha="Add Task Card">

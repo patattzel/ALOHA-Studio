@@ -21,7 +21,7 @@ export function mountCliManager(panel: HTMLDetailsElement, update: (items: Manag
       list.replaceChildren(...tools.map(tool => row(tool, open.has(tool.id))));
       const selected = tools.find(t => t.id === id);
       status.textContent = action === "list" ? "" : action === "check" ? "Version checked." :
-        selected?.version ? selected.name + " · Active version " + selected.version : "Saved.";
+        selected?.version ? selected.name + ", Active version " + selected.version : "Saved.";
     } catch (err) {
       status.textContent = err instanceof Error ? err.message : "Unable to manage CLI.";
       const input = list.querySelector<HTMLInputElement>(`[data-id="${id}"] input[type=checkbox]`);
@@ -41,7 +41,7 @@ export function mountCliManager(panel: HTMLDetailsElement, update: (items: Manag
     item.querySelector("strong")!.textContent = tool.name;
     const current = tool.version || (tool.installed ? "Unknown version" : "Not installed");
     item.querySelector("summary span")!.textContent = [current, tool.pinned ? "Pinned" : tool.automatic ? "Auto" : "",
-      tool.latest && tool.latest !== tool.version ? "Latest " + tool.latest : ""].filter(Boolean).join(" · ");
+      tool.latest && tool.latest !== tool.version ? "Latest " + tool.latest : ""].filter(Boolean).join(", ");
     item.querySelector("p")!.textContent = [
       tool.checked ? "Checked " + new Date(tool.checked).toLocaleString() : "No recent check.",
       tool.notice
@@ -101,7 +101,7 @@ export function mountCliManager(panel: HTMLDetailsElement, update: (items: Manag
       for (const h of tool.history) {
         const entry = document.createElement("p");
         entry.className = "card-desc";
-        entry.textContent = new Date(h.at).toLocaleString() + " · " + h.message;
+        entry.textContent = new Date(h.at).toLocaleString() + ", " + h.message;
         history.append(entry);
       }
       item.append(history);

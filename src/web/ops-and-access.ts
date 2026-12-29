@@ -142,7 +142,7 @@ export async function mountOpsSubtab(
                     <div class="ops-log-row">
                       <span class="pill ${r.ok ? "pill-success" : "pill-danger"}">${r.ok ? `HTTP ${r.statusCode}` : r.statusCode ? `HTTP ${r.statusCode}` : "Error"}</span>
                       <span class="mono">${esc(r.jobName)}</span>
-                      <span class="ops-muted">${esc(r.trigger)} · ${r.durationMs}ms · ${esc(shortTime(r.startedAt))}</span>
+                      <span class="ops-muted">${esc(r.trigger)}, ${r.durationMs}ms, ${esc(shortTime(r.startedAt))}</span>
                       ${r.errorMessage ? `<span class="ops-err">${esc(r.errorMessage)}</span>` : ""}
                     </div>
                   `

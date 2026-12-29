@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title><%= page_title and (page_title .. " · ") or "" %><%= site_name or "My ALOHA App" %></title>
+  <title><%= page_title and (page_title .. " | ") or "" %><%= site_name or "My ALOHA App" %></title>
   <link rel="stylesheet" href="/static/css/theme.css" />
   <link rel="stylesheet" href="/static/css/app.css" />
   <script src="/static/vendor/htmx.min.js" defer></script>

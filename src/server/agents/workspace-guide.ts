@@ -1,9 +1,11 @@
+import { designDefaults } from "./design-direction.js";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Quality } from "../quality.js";
 
 export const workflow = [
+  designDefaults,
   "Work in the current ALOHA app. Respect project rules and owner decisions. For a clear small request, locate the relevant selector or text and edit it directly. Skip broad exploration, planning and unrelated cleanup.",
   "Plain Lua/Lapis routes live in app.lua, escaped <%= ... %> views in views/, custom styles in static/css/app.css. Preserve the app's look and mobile navigation. Use local assets, aloha.* modules (aloha.db.migrate for idempotent schema updates, aloha.http with {{SECRET:NAME}} headers and aloha.http.has_secret, aloha.cron, aloha.csv, aloha.ical), fixed SQL with unquoted ? placeholders, CSRF and server-side authorization.",
   "Studio refreshes the preview and runs syntax, safety and six-width browser checks on grouped edits. This satisfies the old starter's mandatory per-edit verification. Do not repeat the full suite after each write. Studio handles Git and publication.",

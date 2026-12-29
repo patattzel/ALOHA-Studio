@@ -10,7 +10,7 @@ ALOHA Studio is an independent, [MIT-licensed](LICENSE) project for Docker Compo
 
 > **Experimental.** Try Studio with sample data first. Keep a current backup before making major changes to a live app.
 
-[Documentation](https://patattzel.github.io/ALOHA-Studio/) · [Short video guides](https://patattzel.github.io/ALOHA-Studio/videos.html) · [Your first app](docs/getting-started.md) · [Migrate a site](docs/migrate.md)
+[Documentation](https://patattzel.github.io/ALOHA-Studio/) | [Short video guides](https://patattzel.github.io/ALOHA-Studio/videos.html) | [Your first app](docs/getting-started.md) | [Migrate a site](docs/migrate.md)
 
 ## Install without Cloudron
 
@@ -43,6 +43,10 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 3. Try booking a shift in **Preview**. Pick an element to attach it to a follow-up message. Check the publishing setting below the message box before sending. Preview has its own database and uploads.
 4. Choose **Test draft** beside **Publish** (on a phone, **Tests → Test draft**) to check the app. Use **Fix with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
 5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
+
+## Design and editing
+
+Start from the visitor’s task and your own material. Studio gives the agent project-specific guidance for the first design. Use **Edit text** in Preview for quick draft corrections without a model call. Open **SEO** to [review automatically filled metadata and sharing images](docs/design-system.md#check-search-and-sharing).
 
 ## Automatic checks in the workspace
 
@@ -116,7 +120,7 @@ Swipe vertically inside the workspace or login terminal. Full-screen tools handl
 
 - [Release checks, UI tests and Kernbox setup](docs/aloha-review.md)
 - [Architecture and security](docs/architecture.md)
-- [Design system and UI kit](docs/design-system.md)
+- [Design, editing and sharing](docs/design-system.md)
 - [UX study](docs/ux-study.md) and [interactive prototype source](docs/ux-prototype.html)
 - [Roadmap](ROADMAP.md) and [credits](CREDITS.md)
 

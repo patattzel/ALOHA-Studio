@@ -64,7 +64,7 @@ test("Atlas dispatch, stale edits, CSRF, persistence and mobile navigation", asy
     await page.reload();
     await ticket.waitFor();
     await page.click("nav [data-page='3']");
-    await page.getByText("Erledigt · Wasserstation auffüllen").waitFor();
+    await page.getByText("Erledigt: Wasserstation auffüllen").waitFor();
     await shot("06-journal");
     const download = page.waitForEvent("download");
     await page.click("[data-export]");

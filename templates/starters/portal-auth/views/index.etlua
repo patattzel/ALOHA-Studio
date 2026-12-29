@@ -1,7 +1,7 @@
 <section class="aloha-hero" data-aloha="Hero Section">
   <div class="aloha-row">
     <span class="aloha-badge aloha-badge-accent">Team Workspace</span>
-    <span class="aloha-badge aloha-badge-neutral"><%= project_count or 0 %> projects · <%= member_count or 0 %> members</span>
+    <span class="aloha-badge aloha-badge-neutral"><%= project_count or 0 %> projects, <%= member_count or 0 %> members</span>
   </div>
   <h1>Organize projects, team tasks, and announcements in one calm place.</h1>
   <p class="aloha-hero-lead">

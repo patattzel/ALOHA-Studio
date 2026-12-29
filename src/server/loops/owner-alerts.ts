@@ -82,7 +82,7 @@ export class OwnerAlertService {
       }
     }
 
-    const fullSubject = `[ALOHA · ${config.siteName}] ${input.subject}`;
+    const fullSubject = `[ALOHA ${config.siteName}] ${input.subject}`;
     const fullText = [
       input.body,
       "",

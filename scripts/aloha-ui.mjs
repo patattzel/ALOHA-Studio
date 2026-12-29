@@ -294,6 +294,27 @@ async function audit(width, plan, discover) {
     const audit = await page.evaluate(() => {
       const issues = [];
       if (!document.title.trim()) issues.push("Missing page title");
+      if (!document.querySelector('meta[name="robots" i][content*="noindex" i]')) {
+        const title=document.title.trim();
+        if (/^(home|untitled|startseite|my aloha app)$/i.test(title)) issues.push("Use a descriptive page title");
+        if (document.querySelectorAll("h1").length!==1) issues.push("Review the main heading");
+        const description=document.querySelector('meta[name="description" i]')?.content;
+        if (description!==undefined && (!description.trim() || description.length>190)) issues.push("Review the page description");
+        if (document.querySelectorAll('meta[name="description" i]').length>1 ||
+            document.querySelectorAll('link[rel="canonical" i]').length>1 ||
+            document.querySelectorAll('meta[property="og:title" i]').length>1) issues.push("Review duplicate page metadata");
+        const visible=[...document.querySelectorAll("main h2,main h3,main p,main small")].filter(e=>e.checkVisibility());
+        if(visible.filter(e=>/^\s*(?:0\d|section \d+)(?:\s|$)/i.test(e.innerText)).length>=3)
+          issues.push("Review repeated section numbers");
+        if(visible.filter(e=>/[·•]|;\s/.test(e.innerText)).length>=3)
+          issues.push("Simplify repeated punctuation in page copy");
+        if([...document.querySelectorAll("main section,main div")].some(group=>{
+          const items=[...group.children];
+          return items.length>=3 && getComputedStyle(group).display==="grid" &&
+            items.every(item=>item.matches("article,.card,[class$='-card']") && item.querySelector("h2,h3") &&
+              !item.querySelector("a,button,input,form"));
+        }))issues.push("Consider a simpler layout for repeated cards without actions");
+      }
       if (!document.documentElement.lang) issues.push("Missing document language");
       if (document.querySelector("img:not([alt])")) issues.push("Image without alt text");
       const controls = [...document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button]")].filter(el=>el.checkVisibility());

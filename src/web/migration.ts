@@ -156,7 +156,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     show(
       "Review the source",
       `<strong>${escape(report.title)}</strong>
-      <details><summary>${count(report.files.length, "source")} · ${count(report.links.length, "path")} · ${count(report.forms, "form")}</summary>
+      <details><summary>${count(report.files.length, "source")}, ${count(report.links.length, "path")}, ${count(report.forms, "form")}</summary>
       ${report.files.map(escape).join("<br>")}</details>
       ${report.notes.map((n) => `<small>${escape(n)}</small>`).join("")}
       <label class="mi-match"><input id="mi-match" type="checkbox" ${faithful ? "checked" : ""}> Match the original site closely</label>
@@ -167,7 +167,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         <p>Only select files you can publish. File metadata may include private information. Studio copies checked files into the draft on build.</p>
         <button type="button" id="mi-all" class="btn btn-sm">Select all</button>
         <button type="button" id="mi-none" class="btn btn-sm">Clear selection</button>
-        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} ${item.bundled ? "(bundled by Studio, SIL OFL)" : ""} <small>· ${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
+        ${media.map((item, i) => `<label><input type="checkbox" data-media="${i}" ${chosen.has(i) ? "checked" : ""}><span>${escape(item.source)} ${item.bundled ? "(bundled by Studio, SIL OFL)" : ""} <small>${Math.ceil(item.size / 1024)} KiB</small></span></label>`).join("")}
       </details>`
           : archive
             ? "<small>No supported local media found in this ZIP.</small>"
@@ -175,7 +175,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       }
       ${
         links.length
-          ? `<details class="mi-media"><summary id="mi-destinations">External links · ${approved.size} of ${links.length} selected</summary>
+          ? `<details class="mi-media"><summary id="mi-destinations">External links: ${approved.size} of ${links.length} selected</summary>
       <p>Review destinations before sharing them with the agent. Studio does not open these links during ZIP inspection.</p>
       ${links.map((link, i) => `<label><input type="checkbox" data-outbound="${i}" ${approved.has(i) ? "checked" : ""}><span>${escape(link.label)}<small style="overflow-wrap:anywhere">${escape(link.url)}</small></span></label>`).join("")}</details>`
           : ""
@@ -218,7 +218,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         if (box.checked) approved.add(i);
         else approved.delete(i);
         $("destinations").textContent =
-          "External links · " + approved.size + " of " + links.length + " selected";
+          "External links: " + approved.size + " of " + links.length + " selected";
       };
     });
     if (media.length) {
@@ -230,7 +230,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
         });
         const size = selectedMedia().reduce((sum, item) => sum + item.size, 0);
         $("summary").textContent =
-          `Media · ${chosen.size} of ${media.length} selected · ${Math.ceil(size / 1024)} KiB`;
+          `Media: ${chosen.size} of ${media.length} selected, ${Math.ceil(size / 1024)} KiB`;
       };
       boxes.forEach((box) => {
         box.onchange = update;
@@ -268,10 +268,10 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     const item = questions[index];
     const last = i === topics.length - 1;
     show(
-      `Grill me · ${i + 1} of ${topics.length}`,
+      `Question ${i + 1} of ${topics.length}`,
       `<small>${escape(warning || (ai ? "AI interview" : "Guided interview"))}</small>
       <label>${escape(item.question)}<textarea id="mi-answer" rows="4" class="textarea" maxlength="800" placeholder="Your decision…">${escape(exchanges[i]?.answer ?? "")}</textarea></label>
-      ${item.recommendation ? `<button id="mi-suggest" class="ob-option">Use suggestion · ${escape(item.recommendation)}</button>` : ""}`,
+      ${item.recommendation ? `<button id="mi-suggest" class="ob-option">Use suggestion, ${escape(item.recommendation)}</button>` : ""}`,
       last ? "Review brief" : "Next question",
       async () => {
         const answer = $<HTMLTextAreaElement>("answer").value.trim();
@@ -306,7 +306,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       "Approve the migration",
       `<p>This updates the current draft using <strong>${escape(agent)}</strong>. Your provider receives this brief and project context. Studio saves the conversation.</p>
       ${assets.length ? `<p><strong>${assets.length} media files</strong> will be copied to this draft. Copying the brief alone does not transfer files. The brief includes their names and local URLs.</p>` : ""}
-      ${recipient ? `<p>Contact notices after publishing · <strong>${escape(recipient)}</strong></p>` : ""}
+      ${recipient ? `<p>Contact notices after publishing, <strong>${escape(recipient)}</strong></p>` : ""}
       <label>Migration brief<textarea id="mi-brief" class="textarea" rows="10" readonly>${escape(brief)}</textarea></label>
       <button class="btn btn-sm" id="mi-copy">Copy for another agent</button>
       <label><input type="checkbox" id="mi-confirm"> I reviewed the source. ${switchMode ? "Switch this project to review before publishing and keep that setting." : "Keep the changes in preview."}</label>`,
@@ -379,7 +379,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
           p?.quiet && p.quiet > 30 ? "Last activity " + p.quiet + " s ago" : "",
         ]
           .filter(Boolean)
-          .join(" · ");
+          .join(", ");
       },
       controller.signal,
     );

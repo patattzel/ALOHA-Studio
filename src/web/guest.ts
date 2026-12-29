@@ -26,13 +26,13 @@ export function chooseGuest(start:(agent:GuestAgent)=>void) {
     <p>One Linux guest at a time. Closing it or leaving it idle for 15 minutes discards the login and unapplied edits.</p>`;
   const select = body.querySelector("select")!;
   select.add(new Option("Select an agent…",""));
-  for (const [id,agent] of Object.entries(guestAgents)) select.add(new Option(agent.label+" · "+agent.version,id));
+  for (const [id,agent] of Object.entries(guestAgents)) select.add(new Option(agent.label+", "+agent.version,id));
   confirm.disabled = true;
   select.onchange = () => {
     const tool = guestAgents[select.value as GuestAgent];
     confirm.disabled = !tool;
     body.querySelector(".guest-budget")!.textContent = tool ?
-      tool.memory+" MiB guest RAM · "+tool.size+" MiB first download · Sign in with "+tool.login+" · Then run "+select.value+"-auto" : "";
+      tool.memory+" MiB guest RAM, "+tool.size+" MiB first download, Sign in with "+tool.login+", Then run "+select.value+"-auto" : "";
     body.querySelector("details p")!.textContent = tool?.hosts.join(", ") ?? "";
   };
   confirm.onclick = () => {
@@ -51,7 +51,7 @@ export function showGuestReview(proposal:GuestReview, blocked:boolean, apply:(cl
     const row = document.createElement("details");
     row.open = proposal.files.length === 1;
     const title = document.createElement("summary");
-    title.textContent = (file.before === null ? "New · " : "Edited · ") + file.path;
+    title.textContent = (file.before === null ? "New, " : "Edited, ") + file.path;
     row.append(title);
     for (const [label,text] of [["Original",file.before],["Proposed",file.content]]) {
       if (text === null) continue;

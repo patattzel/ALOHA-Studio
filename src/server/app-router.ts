@@ -1,3 +1,4 @@
+import { sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
 import crypto from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -11,6 +12,7 @@ import type { SelfHealService } from "./loops/self-heal.js";
 import { parseCookies, type StudioAuth } from "./security/studio-auth.js";
 import type { SecretVault } from "./security/vault.js";
 
+const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|password)(?:[/?]|$)/i;
 const scryptAsync = promisify(
   (
     password: crypto.BinaryLike,
@@ -97,6 +99,12 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
   if (!PREVIEW_MODE) return;
 
   var pickerEnabled = false;
+  var textMode = false;
+  function editable(target) {
+    return target && target.matches && target.matches("h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,button,a,strong,em,small,span,label,summary,dt,dd,caption,th") &&
+      !target.children.length && !target.closest("pre,code,svg,textarea,select,[contenteditable]") &&
+      target.textContent.trim() && target.textContent.trim().length <= 2000;
+  }
   var highlightEl = null;
   var labelEl = null;
 
@@ -133,6 +141,16 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
   }
 
   document.addEventListener("mousemove", function(ev) {
+    if (textMode) {
+      ensureOverlay();
+      highlightEl.style.display="none";
+      if (editable(ev.target)) {
+        var bounds=ev.target.getBoundingClientRect();
+        Object.assign(highlightEl.style,{display:"block",left:bounds.left+"px",top:bounds.top+"px",width:bounds.width+"px",height:bounds.height+"px"});
+        labelEl.textContent="Edit text";
+      }
+      return;
+    }
     if (!pickerEnabled) return;
     var target = ev.target && ev.target.closest ? ev.target.closest("[data-aloha], section, article, form, nav, header, main, table, button, a") : ev.target;
     if (!target || target === document.body || target.hasAttribute("data-aloha-overlay")) return;
@@ -147,6 +165,16 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
   }, true);
 
   document.addEventListener("click", function(ev) {
+    if (textMode) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      var t=ev.target, r=t.getBoundingClientRect();
+      window.parent.postMessage({type:"aloha:text", selection:editable(t)?{
+        before:t.textContent.trim(), tag:t.tagName.toLowerCase(), x:r.left, y:r.top, width:r.width,
+        font:parseFloat(getComputedStyle(t).fontSize)
+      }:null}, STUDIO_ORIGIN);
+      return;
+    }
     if (!pickerEnabled) return;
     var target = ev.target && ev.target.closest ? ev.target.closest("[data-aloha], section, article, form, nav, header, main, table, button, a") : ev.target;
     if (!target || target === document.body || target.hasAttribute("data-aloha-overlay")) return;
@@ -184,9 +212,25 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
   window.addEventListener("message", function(ev) {
     if (!isTrustedStudioOrigin(ev.origin)) return;
     var data = ev.data || {};
-    if (data.type === "aloha:toggle-picker") {
+    if(ev.source !== window.parent)return;
+    if(data.type==="aloha:read-details") {
+      var headValue=function(selector,key){
+        var el=document.head.querySelector(selector);
+        return el ? (el.getAttribute(key || "content") || "").slice(0,512) : "";
+      };
+      window.parent.postMessage({
+        type:"aloha:page-details",title:document.title.slice(0,512),
+        description:headValue('meta[name="description" i]'),
+        canonical:headValue('link[rel="canonical" i]',"href"),
+        socialTitle:headValue('meta[property="og:title" i]'),
+        socialDescription:headValue('meta[property="og:description" i]'),
+        image:headValue('meta[property="og:image" i]'),
+        robots:headValue('meta[name="robots" i]')
+      },ev.origin);
+    } else if (data.type === "aloha:toggle-picker") {
+      textMode=Boolean(data.textMode);
       pickerEnabled = Boolean(data.enabled);
-      document.body.style.cursor = pickerEnabled ? "crosshair" : "";
+      document.body.style.cursor = textMode ? "text" : pickerEnabled ? "crosshair" : "";
       if (!pickerEnabled && highlightEl) highlightEl.style.display = "none";
     } else if ((data.type === "aloha:preview-theme" || data.type === "aloha:preview-theme-css") && typeof data.css === "string") {
       var styleEl = document.getElementById("aloha-live-theme-override");
@@ -522,6 +566,12 @@ export class AppRouterServer {
         );
       }
 
+      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
+      if ((req.method === "GET" || req.method === "HEAD") && req.path.startsWith("/__aloha/share-") && req.path === sharePath(config)) {
+        if (config.accessMode !== "public" && !previewAuthorized) { res.sendStatus(404); return; }
+        res.type("png").set("Cache-Control", "private, max-age=300").send(shareImage(config));
+        return;
+      }
       // Enforce 5-Mode Access Gate (when not authorized as Studio Preview)
       let trustedUserHeaders: Record<string, string> = {};
       if (previewAuthorized && previewClaims?.persona && previewClaims.persona !== "guest") {
@@ -617,6 +667,7 @@ export class AppRouterServer {
         await this.proxyToOpenResty(req, res, {
           socketPath,
           studioOrigin: config.studioOriginUrl,
+          site:config,
           previewAuthorized,
           trustedUserHeaders: {
             ...trustedUserHeaders,
@@ -636,6 +687,7 @@ export class AppRouterServer {
     opts: {
       socketPath: string;
       studioOrigin: string;
+      site: SiteConfig;
       previewAuthorized: boolean;
       trustedUserHeaders: Record<string, string>;
     }
@@ -814,7 +866,7 @@ export class AppRouterServer {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Updating Preview · ALOHA</title>
+  <title>Updating preview</title>
   <style>
     body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f7f4ee;color:#1f1d1a;font-family:system-ui,-apple-system,sans-serif;}
     .card{max-width:640px;width:100%;background:#fffdf9;border:1px solid #e6dfd3;border-radius:14px;padding:24px;box-shadow:0 8px 24px rgba(31,29,26,0.06);}
@@ -828,7 +880,7 @@ export class AppRouterServer {
 </head>
 <body>
   <div class="card">
-    <div class="badge">Preview updating · auto-retrying</div>
+    <div class="badge">Retrying preview</div>
     <h1>Waiting for a valid Lua/template build…</h1>
     <p>Your AI CLI is currently editing files, or there is a temporary syntax/runtime error on <code>${esc(targetPath.split("?")[0] || "/")}</code>. This preview will refresh automatically the moment the route returns a valid page.</p>
     ${errorTail ? `<pre>${esc(errorTail)}</pre>` : ""}
@@ -858,9 +910,17 @@ export class AppRouterServer {
             }
 
             const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
-            const injected = rawHtml.includes("</body>")
-              ? rawHtml.replace("</body>", `${script}</body>`)
-              : `${rawHtml}${script}`;
+            let page = rawHtml;
+            if (status === 200 && req.method === "GET" && !req.headers["hx-request"] &&
+                (opts.previewAuthorized || opts.site.accessMode === "public") &&
+                !req.headers.authorization && !upstreamRes.headers["content-encoding"] &&
+                !sensitivePage.test(targetPath)) {
+              try { page = withPageMetadata(rawHtml, opts.site, targetPath); }
+              catch { /* Malformed page metadata must never interrupt a response. */ }
+            }
+            const injected = page.includes("</body>")
+              ? page.replace("</body>", () => `${script}</body>`)
+              : `${page}${script}`;
             const outBuf = Buffer.from(injected, "utf8");
 
             res.status(status);
@@ -870,6 +930,8 @@ export class AppRouterServer {
                 res.setHeader(k, lower === "location" ? (rewriteLocation(v) ?? v) : v);
               }
             }
+            if (opts.previewAuthorized || opts.site.accessMode !== "public" || status >= 400 || sensitivePage.test(targetPath))
+              res.setHeader("X-Robots-Tag","noindex, nofollow");
             res.setHeader("content-length", String(outBuf.length));
             res.end(outBuf);
             done();
