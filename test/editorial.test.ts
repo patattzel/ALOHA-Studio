@@ -11,11 +11,12 @@ import {
   gather,
   parseResearch,
   publicURL,
+  pdfLabel,
   htmlText,
   readPublic,
   type Source,
 } from "../src/server/agents/research.js";
-import { saveArticle, parseStory, journal } from "../src/server/agents/journal.js";
+import { saveArticle, parseStory, journal, writingPrompt } from "../src/server/agents/journal.js";
 import { configureInsights, countPage, insights, insightBrief } from "../src/server/insights.js";
 import {
   saveSchedule,
@@ -73,6 +74,25 @@ test("Search only passes the approved query, rejects unsafe redirects and dedupl
     ),
     /No readable/,
   );
+});
+test("Writing accepts one labelled JSON answer without weakening citation checks", () => {
+  const story = JSON.stringify({
+    title: "Roses", description: "A garden", category: "Flowers",
+    sections: [{ heading: "History", text: "Garden notes", refs: [1] }],
+  });
+  const wrapped = "Here is the draft.\n```json\n" + story + "\n```\nDone.";
+  assert.deepEqual(parseStory(wrapped, [sample]), parseStory(story, [sample]));
+  assert.throws(() => parseStory(wrapped, []), /citation/);
+  for (const bad of [wrapped + wrapped, "{}" + wrapped, "unfinished", story.slice(0, -1)]) {
+    assert.throws(() => parseStory(bad, [sample]), /invalid JSON.*Nothing was saved/);
+  }
+  assert.match(writingPrompt(r, "Names", [sample], "", []), /one JSON object only/);
+});
+test("PDF labels respect the title page and do not run into the next page", () => {
+  const title = "Die Bevölkerung der Schweiz im Jahr 2024";
+  assert.equal(pdfLabel("2024\n\n01\nBevölkerung\n\nNeuchâtel 2025\n\nDie Bevölkerung der Schweiz\nim Jahr 2024\n\fBevölkerung"), title);
+  assert.equal(pdfLabel("Short title\fIntroduction"), "Short title");
+  assert.equal(pdfLabel("Long title ".repeat(20)), "Long title ".repeat(9).trim() + "…");
 });
 test("Journal rejects invented references and preserves original sources, cover, archive and sitemap", (t) => {
   const root = mkdtempSync(join(tmpdir(), "studio-journal-"));

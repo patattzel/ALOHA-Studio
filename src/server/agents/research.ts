@@ -95,6 +95,14 @@ export async function discover(r: Research, fetchPage = ssrfSafeFetch) {
     }
   });
 }
+export function pdfLabel(text: string) {
+  // Short title pages often start with a year and a catalogue number.
+  const first = text.split("\f", 1)[0];
+  const blocks = first.split(/\r?\n[ \t]*\r?\n/).map(clean).filter(Boolean);
+  const heading = blocks.find((line) => line.length >= 18 && /\p{L}/u.test(line));
+  const label = (clean(first).length < 200 && heading) || clean(first) || clean(text);
+  return label.length <= 100 ? label : label.slice(0, 100).replace(/\s+\S*$/, "") + "…";
+}
 function pdf(bytes: Buffer): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = execFile(
@@ -211,7 +219,7 @@ export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeF
     text = "";
   if (/^application\/pdf\b/i.test(type) && buf.subarray(0, 5).toString() === "%PDF-") {
     text = await pdf(buf);
-    title = clean(text).slice(0, 80);
+    title = pdfLabel(text);
   } else if (/^(text\/html|application\/xhtml\+xml|text\/plain)\b/i.test(type)) {
     const html = buf.toString();
     if (type.startsWith("text/plain")) text = html;

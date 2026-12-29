@@ -36,14 +36,15 @@ export type Story = {
 export function parseStory(raw: string, sources: Source[]): Story {
   let data;
   try {
-    data = JSON.parse(
-      raw
-        .trim()
-        .replace(/^\x60{3}(?:json)?\s*/i, "")
-        .replace(/\s*\x60{3}$/, ""),
-    );
+    // Accept a single fenced result with brief commentary. Never choose between
+    // multiple payloads or recover fragments of malformed JSON.
+    const text = raw.trim();
+    const parts = text.split("```", 4);
+    const commentary = (part: string) => part.length <= 500 && !/[{}\[\]\x60]/.test(part);
+    const fenced = parts.length === 3 && commentary(parts[0]) && commentary(parts[2]);
+    data = JSON.parse(fenced ? parts[1].replace(/^json\s*/i, "") : text);
   } catch {
-    throw Error("The writer did not return structured text. Check sign-in and try again.");
+    throw Error("The writer returned invalid JSON. Nothing was saved. Retry with a shorter brief or fewer sources.");
   }
   if (!data || !Array.isArray(data.sections) || !data.sections.length || data.sections.length > 12)
     throw Error("Expected sourced paragraphs.");
@@ -91,6 +92,7 @@ export function writingPrompt(r: Research, brief: string, sources: Source[], sty
           text,
         })),
       ),
+    "Reply with one JSON object only, starting with { and ending with }. No introduction or code fences. Keep source limitations and notes about the excerpts in the private review only.",
   ].join("\n");
 }
 type Entry = { slug: string; title: string; date: string; sources: { url: string; hash: string }[] };
