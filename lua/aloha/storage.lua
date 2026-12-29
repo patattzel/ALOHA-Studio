@@ -17,7 +17,7 @@ function M.sanitize_filename(filename)
   raw = raw:gsub("[%z\1-\31\127]", "")
   local base = raw:match("([^/\\]+)$") or raw
   base = base:gsub("^%.+", "")
-  base = base:gsub("%.%.", ".")
+  base = base:gsub("%.+", ".")
   base = base:gsub("[^%w%._%-]", "_")
   base = base:gsub("_+", "_")
 
@@ -116,10 +116,15 @@ function M.save_upload(file_or_opts, maybe_opts)
 
   local rel_path = stored_name
   if opts and opts.subdir and util.trim(opts.subdir) ~= "" then
-    local sub = util.trim(opts.subdir):gsub("[^%w_%-]", "")
-    if sub ~= "" then
-      rel_path = sub .. "/" .. stored_name
+    local sub = util.trim(opts.subdir)
+    if #sub > 80 or not sub:match("^[%w_%-]+$") then return nil, "invalid upload subdirectory" end
+    local lfs = require("lfs")
+    local dir = M.uploads_dir() .. "/" .. sub
+    if not lfs.symlinkattributes(dir) then lfs.mkdir(dir) end
+    if lfs.symlinkattributes(dir, "mode") ~= "directory" then
+      return nil, "could not create upload subdirectory"
     end
+    rel_path = sub .. "/" .. stored_name
   end
 
   local full_path, clean_rel = M.resolve_path(rel_path)

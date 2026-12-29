@@ -267,6 +267,10 @@ local function set_tx_depth(depth)
   end
 end
 
+local function pack_results(...)
+  return { n = select("#", ...), ... }
+end
+
 function M.transaction(fn)
   if type(fn) ~= "function" then
     error("aloha.db.transaction expects a function")
@@ -277,11 +281,11 @@ function M.transaction(fn)
   if depth == 0 then
     backend.query("BEGIN")
     set_tx_depth(1)
-    local results = { pcall(fn) }
+    local results = pack_results(pcall(fn))
     set_tx_depth(0)
     if results[1] then
       backend.query("COMMIT")
-      return unpack(results, 2)
+      return unpack(results, 2, results.n)
     else
       pcall(backend.query, "ROLLBACK")
       error(results[2], 0)
@@ -293,11 +297,11 @@ function M.transaction(fn)
     local rollback_sql = table.concat({ "ROLLBACK TO SAVEPOINT ", sp_name })
     backend.query(save_sql)
     set_tx_depth(depth + 1)
-    local results = { pcall(fn) }
+    local results = pack_results(pcall(fn))
     set_tx_depth(depth)
     if results[1] then
       backend.query(release_sql)
-      return unpack(results, 2)
+      return unpack(results, 2, results.n)
     else
       pcall(backend.query, rollback_sql)
       pcall(backend.query, release_sql)

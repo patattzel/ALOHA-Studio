@@ -16,6 +16,8 @@ Use Safe Preview while you learn. If automatic publishing is active, choose **Ho
 
 On desktop the draft appears beside Chat. On a phone tap **Preview** and return with **Chat**. Choose **Connect an AI account** or configure a provider in **Site & Access**. Typing an example or selecting an element from the preview prepares a message. You can remove the selection before sending.
 
+For an OpenAI-compatible custom host, set the endpoint explicitly. If it requires authentication, configure a separate `CUSTOM_API_KEY` for that provider. `OPENAI_API_KEY` is reserved for OpenAI. When upgrading a custom endpoint, set the dedicated key and verify the destination before sending a prompt. Keep provider keys out of Chat and project files.
+
 For a quick correction, choose **Edit text** in Preview, select a unique static heading or paragraph and choose **Save text**. This saves a checked draft without using a model. Open **SEO** to [inspect the title, description and social preview](./design-system.md#check-search-and-sharing).
 
 Read the line below the message box. **Safe Preview** keeps changes in the draft until you publish. **Instant Live** publishes successful changes after checks unless you have held the live version. Changing the audience leaves the publishing setting alone. Try sending this request in Chat.
@@ -53,7 +55,9 @@ If the agent asks for more context, Studio starts the regular workspace run and 
 
 ### Optional terminal
 
-Administrators can expand **Terminal** above Chat. On a phone tap **Chat** to return to your messages. Collapsing the terminal keeps the session open. For a separate copy, choose [**Isolate**](isolated-agents.md), sign in there and review the diff before selecting **Apply to draft**. If you prefer to experiment without an account, open [Offline Linux](offline.md) and inspect the app files in `/work`. Offline changes disappear on exit.
+Chat works on the draft using the configured agent. To review a separate copy first, open **Terminal** as an administrator. Expanding it for the first time lets you choose an environment. On a phone tap **Chat** to return to your messages. Collapsing the terminal keeps the session open. For a separate copy, choose [**Isolate**](isolated-agents.md), sign in there and review the diff before selecting **Apply to draft**. If you prefer to experiment without an account, open [Offline Linux](offline.md) and inspect the app files in `/work`. Offline changes disappear on exit.
+
+Choose **Connected shell** only for trusted work. It lets administrators edit files directly and use the site's AI accounts. Keep secrets out of commands and pasted output. If you block browser storage, keep the tab open while working and check the active session after reloading.
 
 ## 3. Check the draft
 

@@ -1,3 +1,4 @@
+import {sendPreviewControl,validPreviewMessage} from "./preview-channel.js";
 // The preview can be cross-origin. Only display plain text and fetch Studio's
 // public artwork. Never let a page supply HTML or send a third-party request.
 export function showPageDetails(frame: HTMLIFrameElement, origin: string, isPublic: boolean) {
@@ -14,8 +15,7 @@ export function showPageDetails(frame: HTMLIFrameElement, origin: string, isPubl
   }, 4000);
   const receive = (event: MessageEvent) => {
     if (
-      event.source !== frame.contentWindow ||
-      event.origin !== origin ||
+      !validPreviewMessage(frame, event) ||
       event.data?.type !== "aloha:page-details"
     )
       return;
@@ -69,5 +69,5 @@ export function showPageDetails(frame: HTMLIFrameElement, origin: string, isPubl
     dialog.remove();
   };
   dialog.showModal();
-  frame.contentWindow?.postMessage({ type: "aloha:read-details" }, origin);
+  sendPreviewControl(frame, { type: "aloha:read-details" });
 }

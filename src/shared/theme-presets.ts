@@ -74,7 +74,7 @@ export const THEME_PRESETS: Record<ThemePresetId, ThemeTokens> = {
 };
 
 function sanitizeHexColor(value: string, fallback: string): string {
-  return /^#[0-9a-fA-F]{6}$/.test(value.trim()) ? value.trim().toLowerCase() : fallback;
+  return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim()) ? value.trim().toLowerCase() : fallback;
 }
 
 export function hexToRgba(hex: string, alpha: number): string {
@@ -97,18 +97,20 @@ export function computeReadableContrast(hex: string): string {
 
 export function normalizeThemeTokens(input: Partial<ThemeTokens> | undefined): ThemeTokens {
   const presetId: ThemePresetId =
-    input?.preset && input.preset in THEME_PRESETS ? input.preset : "clean";
+    typeof input?.preset === "string" && Object.hasOwn(THEME_PRESETS, input.preset) ? input.preset : "clean";
   const base = THEME_PRESETS[presetId];
   const colorMode = input?.colorMode === "dark" || input?.colorMode === "light" ? input.colorMode : base.colorMode;
   const modeBase = colorMode === "dark" && base.colorMode !== "dark" ? THEME_PRESETS["dark-studio"] : base;
   const accent = sanitizeHexColor(input?.accent ?? base.accent, base.accent);
-  const radiusPx = Math.min(20, Math.max(0, Math.round(Number(input?.radiusPx ?? base.radiusPx))));
-  const densityRaw = Number(input?.density ?? base.density);
+  const radius = input?.radiusPx;
+  const radiusPx = typeof radius === "number" && Number.isFinite(radius)
+    ? Math.min(20, Math.max(0, Math.round(radius))) : base.radiusPx;
+  const densityRaw = typeof input?.density === "number" ? input.density : base.density;
   const density = Number.isFinite(densityRaw) ? Math.min(1.3, Math.max(0.75, Math.round(densityRaw * 100) / 100)) : base.density;
-  const fontSans =
-    typeof input?.fontSans === "string" && input.fontSans.trim() && !/[;{}]/.test(input.fontSans)
-      ? input.fontSans.trim().slice(0, 140)
-      : base.fontSans;
+  const fontList = typeof input?.fontSans === "string" ? input.fontSans.trim() : "";
+  const fontSans = fontList.length <= 140 && fontList.split(",").every(name =>
+    /^(?:[a-zA-Z_-][a-zA-Z0-9_ -]*|"[a-zA-Z0-9_ -]+"|'[a-zA-Z0-9_ -]+')$/.test(name.trim())
+  ) ? fontList : base.fontSans;
 
   return {
     preset: presetId,

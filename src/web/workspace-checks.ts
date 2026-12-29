@@ -105,7 +105,7 @@ export class WorkspaceChecks {
       : "";
     const label = `<span class="test-outcome">${glyph}<span>${this.esc(headline)}</span></span>`;
     bar.dataset.phase = summary.dataset.phase = phase;
-    bar.innerHTML = label + (s.date && !busy ? '<button class="btn" id="view-report">View report</button>' : "") + repair;
+    bar.innerHTML = label + (s.date && !busy ? '<button type="button" class="btn" id="view-report">View report</button>' : "") + repair;
     document.getElementById("view-report")?.addEventListener("click", this.open);
     summary.innerHTML = label + repair;
     for (const root of [bar, summary]) {

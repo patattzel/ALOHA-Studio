@@ -109,11 +109,14 @@ export class DataReview {
     if (!name || name !== confirm || !revision) throw Error("Type the exact table name to confirm");
     const db = this.open(false);
     try {
+      if(this.plan(db,name).revision!==revision)throw Error("Table changed. Review it again.");
+      const before=db.prepare("PRAGMA data_version").get()?.data_version;
+      const backup=await this.tm.takeDbSnapshot();
       db.exec("BEGIN IMMEDIATE");
       try {
         const table = this.plan(db,name);
         if (table.revision !== revision) throw Error("Table changed. Review it again.");
-        const backup = await this.tm.takeDbSnapshot();
+        if(db.prepare("PRAGMA data_version").get()?.data_version!==before)throw Error("Table changed. Review it again.");
         if (!backup || this.plan(db,name).revision !== revision) throw Error("Cleanup cancelled. Review the table again.");
         db.exec('DROP TABLE "' + table.name + '"');
         db.exec("COMMIT");

@@ -29,6 +29,7 @@ export class SelfHealService {
   private healingInFlight = false;
   private reviews = new Set<{ sha: string; label: string; detail: string; since: number }>();
   private lastAttemptAt = 0;
+  private pending?: { key:string; expires:number; count:Promise<number> };
 
   constructor(
     private readonly deps: {
@@ -54,7 +55,7 @@ export class SelfHealService {
     return crypto.createHash("sha256").update(basis, "utf8").digest("hex").slice(0, 16);
   }
 
-  async getHealthStatus(): Promise<HealthStatus> {
+  async getHealthStatus(finishing = false): Promise<HealthStatus> {
     const config = this.deps.getSiteConfig();
     const events = this.deps.eventsDb.listErrorEvents(-1, true);
     const tripped = events.filter((e) => e.circuitState === "tripped").map((e) => e.fingerprint);
@@ -62,18 +63,22 @@ export class SelfHealService {
 
     let pendingPublishCount = 0;
     if ((config.liveHeld || config.publishMode === "safe") && config.publishedCommitSha) {
-      const cps = await this.deps.timeMachine.listCheckpoints(30, config.publishedCommitSha, config.lastGoodCommitSha);
-      for (const cp of cps) {
-        if (cp.sha === config.publishedCommitSha) break;
-        pendingPublishCount++;
+      const key = config.publishedCommitSha;
+      if (!this.pending || this.pending.key !== key || this.pending.expires <= Date.now()) {
+        const count = this.deps.timeMachine.listCheckpoints(30, key, config.lastGoodCommitSha).then(rows=>{
+          const index = rows.findIndex(cp=>cp.sha===key);
+          return index < 0 ? rows.length : index;
+        });
+        this.pending = {key, expires:Date.now()+1000, count};
       }
+      pendingPublishCount = await this.pending.count;
     }
 
     if (tripped.length > 0) {
       return {
         state: "rolled_back",
-        label: "Auto-rolled back",
-        detail: "Repeated error tripped protection — safely restored previous working version.",
+        label: "Automatic repair paused",
+        detail: "Repeated errors triggered protection. Review the rollback status in History.",
         openErrorsCount: open.length + tripped.length,
         lastHealAt: this.lastHealAt,
         lastReviewSummary: this.lastReviewSummary,
@@ -82,7 +87,7 @@ export class SelfHealService {
       };
     }
 
-    if (this.healingInFlight) {
+    if (this.healingInFlight && !finishing) {
       return {
         state: "healing",
         label: "Self-healing…",
@@ -122,8 +127,8 @@ export class SelfHealService {
     };
   }
 
-  private async broadcastHealth(): Promise<HealthStatus> {
-    const health = await this.getHealthStatus();
+  private async broadcastHealth(finishing = false): Promise<HealthStatus> {
+    const health = await this.getHealthStatus(finishing);
     this.deps.broadcast({ type: "health", health });
     return health;
   }
@@ -200,7 +205,7 @@ export class SelfHealService {
     if (
       record.attemptCount >= MAX_HEAL_ATTEMPTS_PER_WINDOW ||
       config.liveHeld || input.observeOnly || activelyEditing || coolingDown ||
-      !config.agentConfig.autoHealEnabled || this.healingInFlight
+      (!config.agentConfig.autoHealEnabled && !(input.source === "drill" && input.simulateHealFailure)) || this.healingInFlight
     ) {
       const health = await this.broadcastHealth();
       return { event: record, healed: false, circuitTripped: false, rolledBackToSha: null, health };
@@ -213,8 +218,7 @@ export class SelfHealService {
       // A live error must never overwrite a pending draft.
       const expectedSha = config.publishedCommitSha;
       if (!expectedSha || !(await this.deps.timeMachine.isCleanCheckpoint(expectedSha))) {
-        this.healingInFlight = false;
-        return { event: record, healed: false, circuitTripped: false, rolledBackToSha: null, health: await this.broadcastHealth() };
+        return { event: record, healed: false, circuitTripped: false, rolledBackToSha: null, health: await this.broadcastHealth(true) };
       }
       this.deps.eventsDb.updateErrorCircuit(fingerprint, {
         attemptCount: nextAttempt,
@@ -252,7 +256,6 @@ export class SelfHealService {
           `Diagnose and fix the underlying Lua/template defect cleanly without breaking existing routes or wiping database tables.`
       });
 
-      this.healingInFlight = false;
       if (outcome.ok && outcome.checkpoint && !outcome.checkpoint.isPublished) {
         this.deps.eventsDb.updateErrorCircuit(fingerprint, { circuitState: "open" });
         const card = this.deps.eventsDb.addActivityCard({
@@ -262,7 +265,7 @@ export class SelfHealService {
         this.deps.broadcast({ type: "card", card });
         return {
           event: { ...record, attemptCount: nextAttempt }, healed: false, circuitTripped: false,
-          rolledBackToSha: null, health: await this.broadcastHealth()
+          rolledBackToSha: null, health: await this.broadcastHealth(true)
         };
       }
 
@@ -278,7 +281,7 @@ export class SelfHealService {
           commitSha: outcome.checkpoint?.sha ?? null,
           runId: outcome.runId
         });
-        const health = await this.broadcastHealth();
+        const health = await this.broadcastHealth(true);
         return {
           event: { ...record, attemptCount: nextAttempt, circuitState: "healed" },
           healed: true,
@@ -305,7 +308,7 @@ export class SelfHealService {
             rolledBackToSha
           })
         ).catch(() => undefined);
-        const health = await this.broadcastHealth();
+        const health = await this.broadcastHealth(true);
         return {
           event: { ...record, attemptCount: nextAttempt, circuitState: "tripped" },
           healed: false,
@@ -319,7 +322,7 @@ export class SelfHealService {
         attemptCount: nextAttempt,
         circuitState: "open"
       });
-      const health = await this.broadcastHealth();
+      const health = await this.broadcastHealth(true);
       return {
         event: { ...record, attemptCount: nextAttempt, circuitState: "open" },
         healed: false,
@@ -328,14 +331,19 @@ export class SelfHealService {
         health
       };
     } catch (err) {
-      this.healingInFlight = false;
-      this.deps.eventsDb.updateErrorCircuit(fingerprint, { circuitState: "open" });
+      const tripped = nextAttempt >= MAX_HEAL_ATTEMPTS_PER_WINDOW;
+      const circuitState = tripped ? "tripped" : "open";
+      this.deps.eventsDb.updateErrorCircuit(fingerprint, { attemptCount:nextAttempt, circuitState });
       const card = this.deps.eventsDb.addActivityCard({
         runId: fingerprint, kind: "error", title: "Automatic repair interrupted",
         detail: err instanceof Error ? err.message : String(err)
       });
       this.deps.broadcast({ type: "card", card });
-      return { event: record, healed: false, circuitTripped: false, rolledBackToSha: null, health: await this.broadcastHealth() };
+      return { event: {...record, attemptCount:nextAttempt, circuitState}, healed:false, circuitTripped:tripped,
+        rolledBackToSha:null, health: await this.broadcastHealth(true) };
+    } finally {
+      this.healingInFlight = false;
+      this.pending = undefined;
     }
   }
 

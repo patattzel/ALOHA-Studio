@@ -149,13 +149,15 @@ export function applyPlan(root: string, base: Map<string,Buffer>, changes: Direc
 
 export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlmAgent>[0],
   "proxyBaseUrl" | "runToken" | "provider" | "model" | "signal" | "images">, systemPrompt: string, userPrompt: string) {
+  const deadline = AbortSignal.timeout(125_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   let responseText = "";
   let costUsd = 0;
   let rawLog = "";
 
   if (opts.provider === "anthropic") {
     const res = await fetch(`${opts.proxyBaseUrl}/anthropic/v1/messages`, {
-      method: "POST", signal: opts.signal,
+      method: "POST", signal,
       headers: {
         "content-type": "application/json",
         "x-api-key": opts.runToken,
@@ -183,7 +185,7 @@ export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlm
     const res = await fetch(
       `${opts.proxyBaseUrl}/gemini/v1beta/models/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.runToken)}`,
       {
-        method: "POST", signal: opts.signal,
+        method: "POST", signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -205,7 +207,7 @@ export async function requestModelText(opts: Pick<Parameters<typeof runDirectLlm
   } else {
     // OpenAI, OpenRouter, Ollama, or Custom OpenAI-compatible (LlmProxy routes by spec.provider)
     const res = await fetch(`${opts.proxyBaseUrl}/openai/v1/chat/completions`, {
-      method: "POST", signal: opts.signal,
+      method: "POST", signal,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${opts.runToken}`

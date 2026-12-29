@@ -286,6 +286,7 @@ export async function validateOutboundUrl(
     );
   }
 
+  if (url.username || url.password) throw new SsrfBlockedError("Credentials in URL are not permitted");
   if (!url.hostname) {
     throw new SsrfBlockedError("URL hostname is empty", "INVALID_HOST");
   }
@@ -339,22 +340,23 @@ interface PinnedHopResponse {
   body: string;
 }
 
-function createPinnedLookup(pinnedIp: string): net.LookupFunction {
-  const family = net.isIPv6(pinnedIp) ? 6 : 4;
-  return (_hostname, lookupOptions, callback) => {
-    if (typeof lookupOptions === "function") {
-      (lookupOptions as unknown as (err: null, addr: string, fam: number) => void)(
-        null,
-        pinnedIp,
-        family
-      );
-      return;
-    }
-    if (lookupOptions && typeof lookupOptions === "object" && lookupOptions.all === true) {
-      process.nextTick(() => callback(null, [{ address: pinnedIp, family }]));
-    } else {
-      process.nextTick(() => callback(null, pinnedIp, family));
-    }
+// Let Node try all vetted addresses (including IPv4 on v6-less hosts).
+// Using one lookup callback also avoids replaying POSTs on application errors.
+export function pinnedOptions(target: ValidatedOutboundUrl): https.RequestOptions & {autoSelectFamily:true} {
+  const { url, resolvedIps, allowedByAllowlist } = target;
+  const literal = net.isIP(unbracketHost(url.hostname));
+  const addresses = resolvedIps.map(address => ({address, family: net.isIP(address)}));
+  if (addresses.some(a => !a.family) || (!literal && !allowedByAllowlist && !addresses.length))
+    throw new SsrfBlockedError("Missing verified IP address");
+  const lookup: net.LookupFunction = (_hostname, options, callback) => {
+    if (options.all) process.nextTick(() => callback(null, addresses));
+    else process.nextTick(() => callback(null, addresses[0].address, addresses[0].family));
+  };
+  return {
+    agent: false,
+    autoSelectFamily: true,
+    ...(addresses.length ? {lookup} : {}),
+    ...(url.protocol === "https:" && !literal ? {servername:url.hostname} : {})
   };
 }
 
@@ -377,7 +379,7 @@ function performPinnedHttpRequest(params: {
 
   const requestHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() !== "host") {
+    if (!/^(?:host|content-length|transfer-encoding|connection|upgrade|trailer|expect|proxy-authorization)$/i.test(k)) {
       requestHeaders[k] = v;
     }
   }
@@ -393,19 +395,9 @@ function performPinnedHttpRequest(params: {
     }
   }
 
-  const rawHost = unbracketHost(validated.url.hostname);
-  const pinnedIp =
-    validated.resolvedIps[0] ?? (net.isIP(rawHost) !== 0 ? rawHost : undefined);
   const isHttps = validated.url.protocol === "https:";
-  const isIpHost = net.isIP(rawHost) !== 0;
-
   const reqOptions: https.RequestOptions = {
-    method,
-    headers: requestHeaders,
-    agent: false,
-    signal,
-    ...(pinnedIp ? { lookup: createPinnedLookup(pinnedIp) } : {}),
-    ...(isHttps && !isIpHost ? { servername: validated.url.hostname } : {})
+    ...pinnedOptions(validated), method, headers: requestHeaders, signal
   };
 
   return new Promise<PinnedHopResponse>((resolve, reject) => {
@@ -515,6 +507,9 @@ export async function ssrfSafeFetch(
 ): Promise<SsrfFetchResponse> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120_000 ||
+      !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > 16 * 1024 * 1024)
+    throw new SsrfBlockedError("Invalid fetch limits", "INVALID_LIMIT");
   let method = (options.method ?? "GET").toUpperCase();
   let body: string | undefined = options.body;
   let headers: Record<string, string> = { ...(options.headers ?? {}) };
@@ -564,7 +559,7 @@ export async function ssrfSafeFetch(
           const sanitizedHeaders: Record<string, string> = {};
           for (const [k, v] of Object.entries(headers)) {
             const lower = k.toLowerCase();
-            if (lower !== "authorization" && lower !== "cookie" && lower !== "x-api-key") {
+            if (lower !== "authorization" && lower !== "cookie" && lower !== "x-api-key" && lower !== "x-goog-api-key") {
               sanitizedHeaders[k] = v;
             }
           }

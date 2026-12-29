@@ -19,10 +19,17 @@ try {
   await page.waitForSelector("#dev-password");
   await shot("login");
   await page.fill("#dev-password",readFileSync(process.argv.includes("--password-stdin") ? 0 : "/var/lib/aloha-studio/studio/admin-bootstrap-password.txt","utf8").trim());
+  // Use the page's own tab-authenticated requests. Never copy a proof
+  // or session cookie into the capture script.
+  const signedIn=page.waitForResponse(r=>r.url()===base+"/auth/dev-login");
+  const loaded=page.waitForResponse(r=>r.url()===base+"/api/bootstrap");
   await page.click("#dev-login-submit");
+  assert.equal((await signedIn).status(),200,"Owner sign-in request failed");
+  const bootstrap=await loaded;
+  assert.equal(bootstrap.status(),200,"Studio did not accept the authenticated tab");
+  const boot=await bootstrap.json();
   await page.waitForSelector("#workbench-pane");
   await page.waitForSelector("#dev-password",{state:"detached"});
-  const boot=await (await page.request.get(base+"/api/bootstrap")).json();
   assert.equal(boot.standalone,true);
   if(!boot.config.onboarded) {
     await page.click("#btn-setup");
@@ -44,6 +51,7 @@ try {
   } else assert.equal(boot.config.siteName,"Cedar Street Club");
   await page.frameLocator("#preview-iframe").locator("body").waitFor();
   await page.click("#toggle-terminal");
+  await page.click("#btn-wb-connect");
   await page.waitForFunction(()=>document.querySelector("#workbench-xterm")?.textContent?.includes("aloha"));
   await page.waitForFunction(()=>!document.querySelector(".toast"));
   await shot("workspace");

@@ -22,7 +22,7 @@ export function openTextEditor(frame: HTMLIFrameElement, selection: unknown, sha
   editor.setAttribute("aria-label", "Edit text");
   editor.innerHTML = `<form><textarea aria-label="Page text" maxlength="2000" rows="2" required></textarea>
     <div class="edit-error" role="alert"></div>
-    <footer><small>Draft only</small><button type="button" class="btn">Cancel</button><button class="btn btn-primary">Save text</button></footer></form>`;
+    <footer><small>Draft only</small><button type="button" class="btn">Cancel</button><button type="submit" class="btn btn-primary">Save text</button></footer></form>`;
   const form = editor.querySelector("form")!;
   const text = editor.querySelector("textarea")!;
   const [cancel, submit] = editor.querySelectorAll("button");

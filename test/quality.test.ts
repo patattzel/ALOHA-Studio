@@ -124,7 +124,12 @@ test("Existing site replays live code offline, compares the draft and exposes on
     qa.save({ ...qa.preferences(), protectFlows: true });
     assert.throws(() => qa.compare(qa.begin("example"), { pages: [], images: [] }), /Protected workflows/);
     assert.deepEqual(qa.baseline(), baseline);
-    assert.equal((await api.post(url + "/api/quality/mcp", { data: { enable: false } })).status(), 200);
+    const editorHeaders: Record<string,string> = {};
+    if (existsSync("dist/web/index.html")) {
+      assert.equal((await api.post(url + "/api/quality/mcp", { data: { enable: false } })).status(), 403);
+      editorHeaders["x-aloha-tab"] = (await page.locator('meta[name="aloha-tab"]').getAttribute("content"))!;
+    }
+    assert.equal((await api.post(url + "/api/quality/mcp", { headers: editorHeaders, data: { enable: false } })).status(), 200);
     assert.equal((await api.post(mcp, { headers, data: {} })).status(), 401);
     writeFileSync(view, old);
     await platform.stop();

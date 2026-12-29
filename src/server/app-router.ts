@@ -1,12 +1,13 @@
+import {DraftLinks,draftCss,draftPage,localLink} from "./security/preview-links.js";
 import {pathIndex} from "./insight-navigation.js";
 import { countPage, countStep } from "./insights.js";
 import { sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
 import crypto from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
-import { promisify } from "node:util";
+import {scryptAsync} from "./security/scrypt.js";
 import express from "express";
 import type { SiteConfig } from "../shared/types.js";
 import type { EventsDb } from "./db/events-db.js";
@@ -15,18 +16,6 @@ import { parseCookies, type StudioAuth } from "./security/studio-auth.js";
 import type { SecretVault } from "./security/vault.js";
 
 const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|password)(?:[/?]|$)/i;
-const scryptAsync = promisify(
-  (
-    password: crypto.BinaryLike,
-    salt: crypto.BinaryLike,
-    keylen: number,
-    options: crypto.ScryptOptions,
-    cb: (err: Error | null, derivedKey: Buffer) => void
-  ) => {
-    crypto.scrypt(password, salt, keylen, options, cb);
-  }
-);
-
 async function verifyScryptPassword(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt") return false;
@@ -47,7 +36,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
 (function() {
   var STUDIO_ORIGIN = ${safeStudioOrigin};
   var PREVIEW_MODE = ${previewAuthorized ? "true" : "false"};
-  var lastErrAt = 0;
+  var channel = "", lastErrAt = 0;
 
   function isTrustedStudioOrigin(origin) {
     if (!origin) return false;
@@ -77,7 +66,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
           route: window.location.pathname || "/",
           status: status || 500,
           errorClass: String(errorClass || "BrowserError").slice(0, 80),
-          message: "Preview browser error"
+          message: String(message || "Preview browser error").replace(/https?:\\/\\/\\S+|[?&][^\\s]+/gi,"[url]").slice(0,160)
         })
       }).catch(function(){});
     } catch (_) {}
@@ -171,7 +160,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
       ev.preventDefault();
       ev.stopImmediatePropagation();
       var t=ev.target, r=t.getBoundingClientRect();
-      window.parent.postMessage({type:"aloha:text", selection:editable(t)?{
+      window.parent.postMessage({type:"aloha:text",channel:channel, selection:editable(t)?{
         before:t.textContent.trim(), tag:t.tagName.toLowerCase(), x:r.left, y:r.top, width:r.width,
         font:parseFloat(getComputedStyle(t).fontSize)
       }:null}, STUDIO_ORIGIN);
@@ -187,7 +176,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
     document.body.style.cursor = "";
     var label = target.getAttribute("data-aloha") || target.tagName.toLowerCase();
     var payload = {
-      type: "aloha:element-selected",
+      type: "aloha:element-selected", channel:channel,
       element: {
         label: label,
         selector: buildSelector(target),
@@ -202,26 +191,23 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
     }
   }, true);
 
-  if (window.parent && window.parent !== window) {
-    try {
-      var refOrigin = document.referrer ? new URL(document.referrer).origin : "";
-      if (isTrustedStudioOrigin(refOrigin)) {
-        window.parent.postMessage({ type: "aloha:route-changed", route: window.location.pathname + window.location.search }, refOrigin);
-      }
-    } catch (_) {}
-  }
-
   window.addEventListener("message", function(ev) {
     if (!isTrustedStudioOrigin(ev.origin)) return;
     var data = ev.data || {};
-    if(ev.source !== window.parent)return;
+    if(!PREVIEW_MODE || ev.source !== window.parent || window === window.parent)return;
+    if(data.type === "aloha:init" && /^[a-f0-9]{32}$/.test(data.channel)){
+      channel=data.channel;
+      window.parent.postMessage({type:"aloha:ready",channel:channel,route:window.location.pathname},ev.origin);
+      return;
+    }
+    if(!channel || channel!==data.channel)return;
     if(data.type==="aloha:read-details") {
       var headValue=function(selector,key){
         var el=document.head.querySelector(selector);
         return el ? (el.getAttribute(key || "content") || "").slice(0,512) : "";
       };
       window.parent.postMessage({
-        type:"aloha:page-details",title:document.title.slice(0,512),
+        type:"aloha:page-details",channel:channel,title:document.title.slice(0,512),
         description:headValue('meta[name="description" i]'),
         canonical:headValue('link[rel="canonical" i]',"href"),
         socialTitle:headValue('meta[property="og:title" i]'),
@@ -306,22 +292,12 @@ function sanitizeRelativeReturnTo(raw: unknown): string {
   return /^\/(?:[^/\\\x00-\x1f\x7f].*)?$/.test(raw) ? raw : "/";
 }
 
-function getTrustedClientIp(req: express.Request): string {
-  const remote = req.socket.remoteAddress || "127.0.0.1";
-  const isLocalOrContainerProxy =
-    remote === "127.0.0.1" ||
-    remote === "::1" ||
-    remote === "::ffff:127.0.0.1" ||
-    remote.startsWith("172.") ||
-    remote.startsWith("::ffff:172.") ||
-    remote.startsWith("10.");
-  if (process.env.CLOUDRON === "1" && isLocalOrContainerProxy) {
-    const xRealIp = typeof req.headers["x-real-ip"] === "string" ? req.headers["x-real-ip"].trim() : "";
-    if (xRealIp && /^[0-9a-fA-F:.]+$/.test(xRealIp)) {
-      return xRealIp;
-    }
-  }
-  return remote.replace(/^::ffff:/, "");
+export function getTrustedClientIp(req: http.IncomingMessage): string {
+  const remote = (req.socket.remoteAddress || "").replace(/^::ffff:/,"");
+  const real = String(req.headers["x-real-ip"] || "").trim();
+  if (process.env.CLOUDRON === "1" && net.isIP(remote) && net.isIP(real) &&
+      (remote === "::1" || /^(?:127|10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(remote))) return real;
+  return remote;
 }
 
 export class AppRouterServer {
@@ -372,6 +348,7 @@ export class AppRouterServer {
     return true;
   }
 
+  private readonly grants = new DraftLinks();
   private readonly pageNames = pathIndex();
   private setupRoutes(): void {
     this.app.post("/__aloha/step", express.json({limit:"256b"}), (req,res)=>{
@@ -423,7 +400,7 @@ export class AppRouterServer {
         const route = typeof body.route === "string" ? body.route.split(/[?#]/)[0].slice(0, 180) : "/";
         const status = typeof body.status === "number" ? body.status : 500;
         const errorClass = typeof body.errorClass === "string" ? body.errorClass.slice(0, 80) : "BrowserError";
-        const message = "Preview browser error";
+        const message = typeof body.message==="string" && /^(?:TypeError|ReferenceError|SyntaxError|RangeError|Script error|ResizeObserver|Uncaught (?:TypeError|ReferenceError|SyntaxError|RangeError))/.test(body.message) ? body.message.split(/[:(]/)[0].slice(0,32) : "Preview browser error";
 
         await this.options.selfHeal
           .reportError({
@@ -554,7 +531,7 @@ export class AppRouterServer {
       // Anti-spoofing: strip any client-sent X-Aloha-* and X-Forwarded-Host headers
       for (const headerName of Object.keys(req.headers)) {
         const lower = headerName.toLowerCase();
-        if (lower.startsWith("x-aloha-") || lower === "x-forwarded-host") {
+        if (lower.replaceAll("_","-").startsWith("x-aloha-") || lower === "x-forwarded-host") {
           delete req.headers[headerName];
         }
       }
@@ -567,10 +544,14 @@ export class AppRouterServer {
       // Verify Preview Token (query param or cookie)
       const queryToken = typeof req.query.__aloha_preview_token === "string" ? req.query.__aloha_preview_token : null;
       const cookieToken = cookies.aloha_preview_token ?? null;
-      const previewToken = queryToken ?? cookieToken;
+      const incoming=typeof req.query.__aloha_draft==="string"?req.query.__aloha_draft:"";
+      const previewToken = queryToken ?? (incoming ? this.grants.resolve(incoming) : cookieToken);
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
+      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
+      if((queryToken || incoming) && !previewClaims){res.status(403).set("Cache-Control","no-store").send("Reload the draft in Studio.");return}
+      let grant=previewClaims && incoming?incoming:"";
       if (queryToken && previewClaims) {
         const isHttps = this.options.studioAuth.detectHttps(req);
         res.append(
@@ -579,13 +560,59 @@ export class AppRouterServer {
         );
       }
 
-      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
+      if(queryToken && previewClaims && req.method==="GET" && ["iframe","document"].includes(req.get("sec-fetch-dest")||"")){
+        const url=new URL(req.originalUrl,"http://localhost");
+        url.searchParams.delete("__aloha_preview_token");
+        url.searchParams.set("__aloha_draft",this.grants.issue(queryToken));
+        res.set("Referrer-Policy","no-referrer").set("Cache-Control","no-store").redirect(303,sanitizeRelativeReturnTo(url.pathname+url.search));
+        return;
+      }
+      if(grant && req.headers.origin==="null"){
+        res.set("Access-Control-Allow-Origin","null").set("Vary","Origin");
+        if(req.method==="OPTIONS"){
+          res.set("Access-Control-Allow-Methods","GET,POST,PUT,DELETE,PATCH");
+          res.set("Access-Control-Allow-Headers","Content-Type, HX-Request, HX-Target, HX-Trigger, HX-Trigger-Name, HX-Current-URL");
+          res.sendStatus(204); return;
+        }
+      }
       if ((req.method === "GET" || req.method === "HEAD") && req.path.startsWith("/__aloha/share-") && req.path === sharePath(config)) {
         if (config.accessMode !== "public" && !previewAuthorized) { res.sendStatus(404); return; }
         res.type("png").set("Cache-Control", "private, max-age=300").send(shareImage(config));
         return;
       }
-      // Enforce 5-Mode Access Gate (when not authorized as Studio Preview)
+      const trustedUserHeaders = await this.accessHeaders(req, config, previewClaims,res);
+      if (!trustedUserHeaders) return;
+      if (previewAuthorized && this.options.ensurePreview && !await this.options.ensurePreview()) {
+        res.set("Cache-Control", "no-store").status(503).type("text")
+          .send("Preview unavailable. Wait a few seconds, then choose Reload preview in Studio.");
+        return;
+      }
+      // Turbo changes when a checkpoint is released. Only preview users see raw writes.
+      const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
+      this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
+      try {
+        await this.proxyToOpenResty(req, res, {
+          socketPath, grant,
+          studioOrigin: config.studioOriginUrl,
+          site:config,
+          previewAuthorized,
+          trustedUserHeaders: {
+            ...trustedUserHeaders,
+            "x-aloha-client-ip": clientIp,
+            "x-aloha-external-proto": externalProto
+          }
+        });
+      } finally {
+        this.requests.set(socketPath, this.requests.get(socketPath)! - 1);
+      }
+    });
+  }
+
+  private async accessHeaders(req:http.IncomingMessage & {originalUrl?:string},config:SiteConfig,
+      previewClaims:Awaited<ReturnType<StudioAuth["verifyPreviewToken"]>>,res?:express.Response):Promise<Record<string,string>|null> {
+      const previewAuthorized=!!previewClaims;
+      const cookies=parseCookies(req.headers.cookie);
+
       let trustedUserHeaders: Record<string, string> = {};
       if (previewAuthorized && previewClaims?.persona && previewClaims.persona !== "guest") {
         trustedUserHeaders["x-aloha-preview-persona"] = previewClaims.persona;
@@ -598,28 +625,23 @@ export class AppRouterServer {
             : null;
           const storedHash = this.options.vault.getSecret("SITE_VISITOR_PASSWORD_HASH");
           const expectedVersion = storedHash ? computePasswordVersion(storedHash) : undefined;
-          if (!visitorValid || visitorValid.accessMode === "invite" || (expectedVersion && visitorValid.passwordVersion !== expectedVersion)) {
-            res.status(401).type("html").send(renderPasswordGateHtml());
-            return;
+          if (!visitorValid || visitorValid.accessMode !== "password" || !expectedVersion || visitorValid.passwordVersion !== expectedVersion) {
+            res?.status(401).type("html").send(renderPasswordGateHtml());
+            return null;
           }
         } else if (config.accessMode === "invite") {
           const visitorJwt = cookies.aloha_visitor_sid;
           const visitorValid = visitorJwt
             ? await this.options.studioAuth.verifyVisitorToken(visitorJwt, "visitor")
             : null;
-          const inviteActive =
-            visitorValid &&
-            visitorValid.accessMode === "invite" &&
-            (!visitorValid.inviteId ||
-              !this.options.eventsDb ||
-              !this.options.eventsDb.listInvites("live").find((i) => i.id === visitorValid.inviteId)?.revokedAt);
-          if (!inviteActive) {
-            res.status(403).type("html").send(
+          const invite = visitorValid?.inviteId ? this.options.eventsDb?.getInviteById(visitorValid.inviteId,"live") : null;
+          if (visitorValid?.accessMode !== "invite" || !invite || invite.revokedAt || !(Date.parse(invite.expiresAt)>Date.now())) {
+            res?.status(403).type("html").send(
               `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto">` +
                 `<h2>Invite Required</h2><p>This site is restricted to invited visitors. Ask the site owner for a valid invite link.</p>` +
                 `</body></html>`
             );
-            return;
+            return null;
           }
           if (visitorValid.inviteRole) trustedUserHeaders["x-aloha-invite-role"] = String(visitorValid.inviteRole);
           if (visitorValid.inviteLabel) trustedUserHeaders["x-aloha-invite-label"] = String(visitorValid.inviteLabel);
@@ -631,8 +653,8 @@ export class AppRouterServer {
 
           let ssoUser = liveSsoClaims?.ssoUser ?? null;
           if (!ssoUser) {
-            const studioUser = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
-            if (studioUser) {
+            const studioUser = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps(req));
+            if (studioUser && studioUser.authMode !== "invite") {
               ssoUser = {
                 id: studioUser.id,
                 username: studioUser.username,
@@ -650,13 +672,13 @@ export class AppRouterServer {
 
           if (!ssoUser || (config.accessMode === "only_me" && ssoUser.role !== "admin")) {
             const handoffUrl = `${config.studioOriginUrl.replace(/\/+$/, "")}/auth/live-handoff?returnTo=${encodeURIComponent(req.originalUrl || "/")}`;
-            res.status(403).type("html").send(
+            res?.status(403).type("html").send(
               `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto">` +
                 `<h2>Private ALOHA Site</h2><p>Access is restricted to ${config.accessMode === "only_me" ? "the site owner" : "authorized Cloudron team members"}.</p>` +
                 `<p><a href="${handoffUrl.replace(/"/g, "&quot;")}" style="display:inline-block;padding:10px 16px;background:#0f766e;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Sign in via ALOHA Studio</a></p>` +
                 `</body></html>`
             );
-            return;
+            return null;
           }
 
           trustedUserHeaders = {
@@ -668,30 +690,8 @@ export class AppRouterServer {
         }
       }
 
-      if (previewAuthorized && this.options.ensurePreview && !await this.options.ensurePreview()) {
-        res.set("Cache-Control", "no-store").status(503).type("text")
-          .send("Preview unavailable. Wait a few seconds, then choose Reload preview in Studio.");
-        return;
-      }
-      // Turbo changes when a checkpoint is released. Only preview users see raw writes.
-      const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
-      this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
-      try {
-        await this.proxyToOpenResty(req, res, {
-          socketPath,
-          studioOrigin: config.studioOriginUrl,
-          site:config,
-          previewAuthorized,
-          trustedUserHeaders: {
-            ...trustedUserHeaders,
-            "x-aloha-client-ip": clientIp,
-            "x-aloha-external-proto": externalProto
-          }
-        });
-      } finally {
-        this.requests.set(socketPath, this.requests.get(socketPath)! - 1);
-      }
-    });
+      for(const value of Object.values(trustedUserHeaders)) if(/[\r\n\0]/.test(value)) return null;
+      return trustedUserHeaders;
   }
 
   private async proxyToOpenResty(
@@ -702,18 +702,22 @@ export class AppRouterServer {
       studioOrigin: string;
       site: SiteConfig;
       previewAuthorized: boolean;
+      grant:string;
       trustedUserHeaders: Record<string, string>;
     }
   ): Promise<void> {
     // Remove preview query parameters before passing URL to app
     let targetPath = req.originalUrl || "/";
-    if (targetPath.includes("__aloha_preview_token=") || targetPath.includes("aloha_preview=")) {
+    if (opts.grant || targetPath.includes("__aloha_preview_token=") || targetPath.includes("aloha_preview=")) {
       const u = new URL(targetPath, "http://localhost");
       u.searchParams.delete("__aloha_preview_token");
       u.searchParams.delete("aloha_preview");
+      u.searchParams.delete("__aloha_draft");
       targetPath = `${u.pathname}${u.search}`;
     }
 
+    const draftBase=new URL(opts.site.liveOriginUrl);
+    draftBase.pathname=targetPath.split("?")[0];
     const forwardHeaders: http.OutgoingHttpHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue;
@@ -724,7 +728,7 @@ export class AppRouterServer {
       forwardHeaders[k] = v;
     }
     const prefix = "aloha_draft_";
-    const reserved = /^(?:__Host-aloha_studio|aloha_(?:studio_sid|preview_token|visitor_sid|live_sso))=/;
+    const reserved = /^(?:__Host-aloha_(?:studio|tab)|aloha_(?:tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso))=/;
     const pairs = (req.headers.cookie || "").split(/;\s*/).filter(Boolean);
     forwardHeaders.cookie = pairs.flatMap(pair => {
       if (opts.previewAuthorized) return pair.startsWith(prefix) ? [pair.slice(prefix.length)] : [];
@@ -733,24 +737,21 @@ export class AppRouterServer {
     if (opts.previewAuthorized) {
       delete forwardHeaders.authorization;
       delete forwardHeaders.referer;
+      delete forwardHeaders["hx-current-url"];
     }
     forwardHeaders["accept-encoding"] = "identity";
     for (const [k, v] of Object.entries(opts.trustedUserHeaders)) {
       forwardHeaders[k] = v;
     }
 
-    let reqBody = Buffer.alloc(0);
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      const bodyChunks: Buffer[] = [];
-      for await (const chunk of req) {
-        bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
-      reqBody = Buffer.concat(bodyChunks);
-      if (reqBody.length > 0) {
-        forwardHeaders["content-length"] = String(reqBody.length);
-      }
-    }
-
+    const maxBytes = 10 * 1024 * 1024;
+    const tooLarge = () => {
+      if (!res.headersSent) res.status(413).set("Connection","close").end("Request too large");
+      else res.destroy();
+    };
+    if (Number(req.headers["content-length"]) > maxBytes) return tooLarge();
+    if (req.headers["content-length"]) forwardHeaders["content-length"]=req.headers["content-length"];
+    delete forwardHeaders["transfer-encoding"];
     await new Promise<void>((resolve) => {
       let settled = false;
       const done = () => {
@@ -770,10 +771,26 @@ export class AppRouterServer {
         },
         (upstreamRes) => {
           const status = upstreamRes.statusCode ?? 502;
+          delete upstreamRes.headers["cross-origin-opener-policy"];
+          delete upstreamRes.headers["service-worker-allowed"];
+          res.set("Cross-Origin-Opener-Policy","unsafe-none");
+          if(opts.previewAuthorized) {
+            delete upstreamRes.headers["referrer-policy"];
+            res.set("Referrer-Policy","no-referrer");
+            delete upstreamRes.headers["content-security-policy"];
+            res.set("Content-Security-Policy","sandbox allow-scripts allow-forms allow-same-site-none-cookies; frame-ancestors "+new URL(opts.studioOrigin).origin);
+          }
+          if(opts.grant){
+            delete upstreamRes.headers["cache-control"];
+            delete upstreamRes.headers.etag;
+            delete upstreamRes.headers["last-modified"];
+            res.set("Cache-Control","private, no-store");
+            if(upstreamRes.headers.location)upstreamRes.headers.location=localLink(upstreamRes.headers.location,draftBase,opts.grant);
+          }
           const cookies = upstreamRes.headers["set-cookie"];
           if (cookies) {
             const appCookies = cookies.filter(cookie => !reserved.test(cookie) && !cookie.startsWith(prefix));
-            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => opts.previewAuthorized ? prefix + cookie : cookie));
+            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => opts.previewAuthorized ? prefix + (opts.grant && draftBase.protocol==="https:" ? cookie.replace(/;\s*SameSite=[^;]*/gi,"")+"; Secure; SameSite=None; Partitioned" : cookie) : cookie));
             delete upstreamRes.headers["set-cookie"];
           }
           const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
@@ -804,7 +821,8 @@ export class AppRouterServer {
           };
 
           const isSse = ct.includes("text/event-stream");
-          if (!isHtml) {
+          const css=Boolean(opts.grant && ct.includes("text/css") && !disp.includes("attachment"));
+          if (!isHtml && !css) {
             res.status(status);
             for (const [k, v] of Object.entries(upstreamRes.headers)) {
               const lower = k.toLowerCase();
@@ -822,20 +840,20 @@ export class AppRouterServer {
                 upstreamReq.destroy();
                 done();
               };
-              req.once("close", abortUpstream);
+              res.once("close", abortUpstream);
               upstreamRes.once("end", () => {
-                req.off("close", abortUpstream);
+                res.off("close", abortUpstream);
                 if (!res.writableEnded) res.end();
                 done();
               });
               upstreamRes.on("error", () => {
-                req.off("close", abortUpstream);
+                res.off("close", abortUpstream);
                 if (!res.writableEnded) res.end();
                 done();
               });
               upstreamRes.on("data", (chunk: Buffer) => {
                 if (!res.writableEnded) {
-                  res.write(chunk);
+                  if(!res.write(chunk)){upstreamRes.pause();res.once("drain",()=>upstreamRes.resume());}
                 }
               });
               return;
@@ -847,10 +865,23 @@ export class AppRouterServer {
           }
 
           const htmlChunks: Buffer[] = [];
-          upstreamRes.on("error", done);
-          upstreamRes.on("data", (d: Buffer) => htmlChunks.push(d));
-          upstreamRes.once("end", () => {
+          let bytes=0;
+          upstreamRes.on("error",()=>{if(!res.writableEnded)res.destroy();done()});
+          upstreamRes.on("data",(d:Buffer)=>{
+            bytes+=d.length;
+            if(bytes>maxBytes){
+              res.status(502).end("Page exceeds rendering limit");
+              upstreamRes.destroy();done();return;
+            }
+            htmlChunks.push(d);
+          });
+          upstreamRes.once("end", async () => {
+            if(settled)return;
             const rawHtml = Buffer.concat(htmlChunks).toString("utf8");
+            if(css){
+              res.status(status).type("text/css").send(draftCss(rawHtml,draftBase,opts.grant));
+              done();return;
+            }
             const isRawOpenResty500 =
               opts.previewAuthorized &&
               status >= 500 &&
@@ -859,9 +890,15 @@ export class AppRouterServer {
 
             if (isRawOpenResty500) {
               let errorTail = "";
-              if (this.options.previewErrorLogPath && existsSync(this.options.previewErrorLogPath)) {
+              if (this.options.previewErrorLogPath) {
                 try {
-                  const logContent = readFileSync(this.options.previewErrorLogPath, "utf8");
+                  const file=await open(this.options.previewErrorLogPath,"r");
+                  let logContent="";
+                  try{
+                    const b=Buffer.alloc(16384);
+                    const {bytesRead}=await file.read(b,0,b.length,Math.max(0,(await file.stat()).size-b.length));
+                    logContent=b.toString("utf8",0,bytesRead);
+                  }finally{await file.close()}
                   const lines = logContent
                     .split(/\r?\n/)
                     .filter((l) => l.includes("[error]") || l.includes("lua") || l.includes("stack traceback"))
@@ -939,6 +976,10 @@ export class AppRouterServer {
               try { page = withPageMetadata(rawHtml, opts.site, targetPath); }
               catch { /* Malformed page metadata must never interrupt a response. */ }
             }
+            if (opts.grant) {
+              try{page=draftPage(page,draftBase,opts.grant)}
+              catch{res.status(502).end("Unable to prepare this preview.");done();return;}
+            }
             const injected = page.includes("</body>")
               ? page.replace("</body>", () => `${script}</body>`)
               : `${page}${script}`;
@@ -961,7 +1002,7 @@ export class AppRouterServer {
       );
 
       upstreamReq.on("error", (err) => {
-        if (!res.headersSent) {
+        if (!res.headersSent && !settled) {
           res.status(502).type("html").send(
             `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>App starting or unavailable</h2><p>${err.message.replace(/[<>&"]/g, "")}</p></body></html>`
           );
@@ -969,10 +1010,20 @@ export class AppRouterServer {
         done();
       });
 
-      if (reqBody.length > 0) {
-        upstreamReq.write(reqBody);
-      }
-      upstreamReq.end();
+      const abort=()=>{upstreamReq.destroy();done();};
+      res.once("close",abort);
+      req.once("aborted",abort);
+      req.once("error",abort);
+      let received=0;
+      req.on("data",(chunk:Buffer)=>{
+        if(settled) return;
+        received+=chunk.length;
+        if(received>maxBytes){tooLarge();abort();return;}
+        if(!upstreamReq.write(chunk))req.pause();
+      });
+      upstreamReq.on("drain",()=>req.resume());
+      if(req.readableEnded)upstreamReq.end();
+      else req.once("end",()=>{if(!settled)upstreamReq.end();});
     });
   }
 
@@ -986,33 +1037,13 @@ export class AppRouterServer {
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
-      if (!previewAuthorized && config.accessMode !== "public") {
-        let allowed = false;
-        if (config.accessMode === "password" || config.accessMode === "invite") {
-          const visitorValid = cookies.aloha_visitor_sid
-            ? await this.options.studioAuth.verifyVisitorToken(cookies.aloha_visitor_sid, "visitor")
-            : null;
-          allowed = Boolean(
-            visitorValid &&
-              (config.accessMode === "invite"
-                ? visitorValid.accessMode === "invite"
-                : visitorValid.accessMode !== "invite")
-          );
-        } else if (config.accessMode === "only_me" || config.accessMode === "cloudron_team") {
-          const ssoClaims = cookies.aloha_live_sso
-            ? await this.options.studioAuth.verifyVisitorToken(cookies.aloha_live_sso, "live_sso")
-            : null;
-          const studioUser = ssoClaims?.ssoUser ? null : await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
-          const role = ssoClaims?.ssoUser?.role ?? (studioUser?.authMode === "dev" || studioUser?.role === "admin" ? "admin" : studioUser ? "member" : null);
-          allowed = Boolean(role && (config.accessMode === "cloudron_team" || role === "admin"));
-        }
-        if (!allowed) {
-          clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-          clientSocket.destroy();
-          return;
-        }
+      const trusted = await this.accessHeaders(req,config,previewClaims);
+      if (!trusted || (req.headers.origin && req.headers.origin !== new URL(config.liveOriginUrl).origin)) {
+        clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
       }
-
+      trusted["x-aloha-client-ip"]=getTrustedClientIp(req);
+      trusted["x-aloha-external-proto"]=this.options.studioAuth.detectHttps(req)?"https":"http";
       if (previewAuthorized && this.options.ensurePreview && !await this.options.ensurePreview()) {
         clientSocket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
         return;
@@ -1023,7 +1054,7 @@ export class AppRouterServer {
       const targetPath = `${urlObj.pathname}${urlObj.search}`;
 
       const prefix = "aloha_draft_";
-      const reserved = /^(?:__Host-aloha_studio|aloha_(?:studio_sid|preview_token|visitor_sid|live_sso))=/;
+      const reserved = /^(?:__Host-aloha_(?:studio|tab)|aloha_(?:tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso))=/;
       const filteredCookie = (req.headers.cookie || "")
         .split(/;\s*/)
         .filter(Boolean)
@@ -1038,10 +1069,11 @@ export class AppRouterServer {
         const name = req.rawHeaders[i];
         const value = req.rawHeaders[i + 1];
         const lower = name.toLowerCase();
-        if (lower.startsWith("x-aloha-") || lower === "x-forwarded-host" || lower === "cookie") continue;
+        if (lower.replaceAll("_","-").startsWith("x-aloha-") || lower === "x-forwarded-host" || lower === "cookie") continue;
         if (previewAuthorized && (lower === "authorization" || lower === "referer")) continue;
         headerLines.push(`${name}: ${value}`);
       }
+      for(const [key,val] of Object.entries(trusted)) headerLines.push(key+": "+val);
       if (filteredCookie) headerLines.push(`Cookie: ${filteredCookie}`);
       headerLines.push("", "");
 

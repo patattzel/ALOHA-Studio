@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { defaultProjectName, migrationPrompt, sqlFixtureExample } from "../src/shared/migration.js";
+import { defaultProjectName, migrationPrompt, rehearsalDecision, sqlFixtureExample } from "../src/shared/migration.js";
 import { execFileSync, spawnSync, execFile } from "node:child_process";
 import {
   mkdirSync,
@@ -69,12 +69,12 @@ sys.stdout.buffer.write(data.getvalue())`,
     },
   );
 }
-async function upload(zip: Buffer, selected: string[], message = "approved") {
+async function upload(zip: Buffer, selected: string[], message = "approved", rehearsal = "", privateDraft = false) {
   const body = new FormData();
-  body.set("manifest", JSON.stringify({ selected, message }));
+  body.set("manifest", JSON.stringify({ selected, message, ...(rehearsal ? {rehearsal} : {}) }));
   body.set("archive", new Blob([new Uint8Array(zip)]), "site.zip");
   const request = new Response(body);
-  return readMigrationBuild(Buffer.from(await request.arrayBuffer()), request.headers.get("content-type")!);
+  return readMigrationBuild(Buffer.from(await request.arrayBuffer()), request.headers.get("content-type")!, privateDraft);
 }
 
 test("Faithful ZIPs generate stable local CSS and retain repeated styles without executing theme code", async () => {
@@ -257,7 +257,7 @@ test(
       orchestrator,
       timeMachine,
       getStudioOriginUrl: () => origin,
-      studioAuth: { authenticateCookieHeader: () => ({ authMode: "dev", role: "admin" }) },
+      studioAuth: { detectHttps: () => false, authenticateCookieHeader: () => ({ authMode: "dev", role: "admin" }) },
     } as unknown as StudioServerOptions);
     const browser = await firefox.launch();
     try {
@@ -282,7 +282,7 @@ test(
       copyFileSync("src/web/styles.css", join(web, "styles.css"));
       writeFileSync(
         join(web, "index.html"),
-        '<meta name="viewport" content="width=device-width"><link rel="stylesheet" href="./styles.css"><body><script type="module" src="./test.js"></script>',
+        '<head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="./styles.css"></head><body><script type="module" src="./test.js"></script>',
       );
       writeFileSync(
         join(web, "test.js"),
@@ -583,7 +583,9 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
       <span hidden class="detail">Evening programme</span>
       ${req.url === "/shows" ? '<h2 class="detail">Evening programme</h2>' : ''}
       <button>Book</button><button>Cancel</button><span hidden>Hidden only</span></main>
-      <footer><a href="/shows">Shows</a></footer></html>`);
+      <footer><a href="/shows">Shows</a></footer>
+      ${req.url?.endsWith("timed") ? '<form><label for="website">Website</label><input id="website" name="website" tabindex="-1" hidden>' +
+        (req.url === "/timed" ? '<input type="hidden" name="form_start">' : "") + '</form>' : ""}</html>`);
   });
   const run = (plan: object, checks: unknown[] = []) => {
     writeFileSync(join(root, "ui-checks.json"), JSON.stringify([{ path: "/", ...plan }]));
@@ -599,6 +601,9 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
       { visible: ".brand" }, { text: "Festival" }, { click: "a[href='/shows']" },
       { visible: ".detail" }, { text: "Evening programme" },
     ], visible: ".detail", text: "Evening programme" },[{path:"/",schemas:["WebSite"],robots:true,menu:true}]);
+    const timed={path:"/timed",schemas:[],trapTiming:true,trapLabel:"Website"};
+    await run({text:"Festival"},[timed]);
+    await assert.rejects(run({text:"Festival"},[{...timed,path:"/untimed"}]),/restore hidden form_start field/);
     await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite","BreadcrumbList"],trap:true}]),
       /missing JSON-LD BreadcrumbList.*missing offscreen spam trap/);
     await assert.rejects(run({text:"Festival"},[{path:"/empty",schemas:["WebSite"]}]), /empty JSON-LD/);
@@ -703,6 +708,9 @@ test("Faithful plans retain scroll, footer, player, labels and structured arrays
   const report=await inspectArchive(zip);
   const c=report.checks?.find(c=>c.path==="/about")!;
   assert.equal(c.trapLabel,"Your site");
+  assert.equal(c.trapTiming,undefined);
+  const timed = await inspectArchive(fixture(logo,extra.replace("</form>",'<input type="hidden" name="form_start"></form>')));
+  assert.equal(timed.checks?.find(c=>c.path==="/about")?.trapTiming,true);
   assert.deepEqual(c.footerSpacing,["pt-16","pb-8"]);
   assert.deepEqual(c.inheritHeading,["Office"]);
   assert.ok(c.scrollTable);
@@ -742,4 +750,95 @@ sys.stdout.buffer.write(buf.getvalue())
   assert.equal(r.gate,true);
   assert.deepEqual(r.checks,[{path:"/",schemas:[],gate:true}]);
   assert.doesNotMatch(r.reference,/0000|1234|Unrelated|Admin page|guest/);
+});
+
+test("Only an approved private rehearsal with an unambiguous local subpage enables login checks", async()=>{
+  const source = (mixed=false) => execFileSync("python3",["-c",[
+    "import zipfile,io,sys",
+    "buf=io.BytesIO()",
+    "with zipfile.ZipFile(buf,'w') as z:",
+    " z.writestr('site/public/index.php',sys.stdin.read())",
+    " z.writestr('site/public/gallery/index.php','<h1>Gallery</h1>')",
+    " z.writestr('site/public/logo.svg',"+JSON.stringify(logo)+")",
+    "sys.stdout.buffer.write(buf.getvalue())",
+  ].join("\n")],{input:(mixed?'<a href="/gallery/">Public link</a>':'')+
+    '<form><input inputmode="numeric" name="access_code[]"></form><a href="/gallery/">Gallery</a>'+
+    '<p>Use synthetic example code 2345 exclusively for this private test</p>'});
+  const zip=source();
+  const report=await inspectArchive(zip);
+  assert.equal(report.gatedPath,"/gallery/");
+  assert.equal((await inspectArchive(source(true))).gatedPath,undefined);
+  const assets=report.media!.map(m=>m.url);
+  const decide=(code:string)=>migrationPrompt(report.reference,[rehearsalDecision(code,report.gatedPath)],[],true);
+  const approved=decide("5678");
+  assert.deepEqual((await upload(zip,assets,approved,"5678",true)).checks?.[0]?.rehearsal,{code:"5678",path:"/gallery/"});
+  for (const result of [
+    await upload(zip,assets,approved,"5678",false),
+    await upload(zip,assets,approved,"2345",true),
+    await upload(zip,assets,approved,"",true),
+    await upload(zip,assets,migrationPrompt(report.reference,[],[],true),"2345",true),
+    await upload(zip,assets,decide("invalid"),"invalid",true)
+  ]) assert.equal(result.checks?.[0]?.rehearsal,undefined);
+});
+
+test("A private gate checks denial and protected navigation on the disposable socket only", {timeout:150000},async()=>{
+  const root=mkdtempSync(join(tmpdir(),"private-rehearsal-"));
+  mkdirSync(join(root,"checks"));
+  const socket=join(root,"checks/test.sock");
+  let variant="single", posts=0;
+  const server=createServer(async (req,res)=>{
+    const good=req.headers.cookie?.includes("approved=yes");
+    res.setHeader("content-type","text/html");
+    if(req.method==="POST"){
+      posts++;
+      const data=[];
+      for await(const part of req)data.push(part);
+      const correct=new URLSearchParams(Buffer.concat(data).toString()).getAll("digit").join("")==="5678";
+      if((correct && variant!=="reject") || variant==="bypass") res.setHeader("set-cookie","approved=yes; Path=/; HttpOnly; Secure");
+      return res.writeHead(303,{location:"/"}).end();
+    }
+    const head='<!doctype html><html lang="en"><title>Welcome</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>input,button,a{display:block;box-sizing:border-box;width:120px;height:44px}</style>';
+    if(req.url==="/gallery/"){
+      if(!good && variant!=="public")return res.writeHead(302,{location:"/"}).end();
+      if(variant==="broken")return res.writeHead(404).end();
+      return res.end(head+"<h1>Gallery</h1></html>");
+    }
+    if(good) return res.end(head+'<h1>Private</h1><a href="/gallery/">Photos</a></html>');
+    return res.end(head+'<h1>Welcome</h1><form method="post" action="/unlock">'+
+      '<input name="digit" inputmode="numeric" aria-label="code">'.repeat(variant==="split"?4:1)+
+      '<button>Enter</button></form></html>');
+  });
+  const run=async (target=socket)=>new Promise<void>((done,fail)=>execFile(process.execPath,[resolve("scripts/aloha-ui.mjs"),target,"--quick","/"],
+    {cwd:root,timeout:35000,env:{...process.env,ALOHA_IMPORT_CHECKS:JSON.stringify([{path:"/",schemas:[],gate:true,rehearsal:{code:"5678",path:"/gallery/"}}])}},
+    (err,stdout,stderr)=>{
+      if (/5678|1678/.test(stdout+stderr)) return fail(Error("Synthetic code in diagnostics"));
+      if (err) return fail(Error(stderr.slice(0,500)));
+      if(!stdout.includes("PASS Private gate rehearsal"))return fail(Error("Missing rehearsal proof"));
+      done();
+    }));
+  try{
+    await new Promise<void>(done=>server.listen(socket,done));
+    await run();
+    variant="split";
+    await run();
+    assert.equal(posts,4);
+    variant="public";
+    await assert.rejects(run(),/protect the imported subpage/);
+    assert.equal(posts,4);
+    variant="bypass";
+    await assert.rejects(run(),/reject the incorrect/);
+    variant="reject";
+    await assert.rejects(run(),/accept the approved/);
+    variant="broken";
+    await assert.rejects(run(),/serve the protected subpage/);
+    await new Promise<void>(done=>server.close(()=>done()));
+    const preview=join(root,"preview.sock");
+    await new Promise<void>(done=>server.listen(preview,done));
+    const before=posts;
+    await assert.rejects(run(preview),/Invalid private gate check/);
+    assert.equal(posts,before);
+  } finally {
+    server.close();
+    rmSync(root,{recursive:true,force:true});
+  }
 });

@@ -19,7 +19,7 @@ import {
 } from "../src/server/security/vault.js";
 import { TimeMachine } from "../src/server/versioning/time-machine.js";
 
-test("SecretVault encrypts with AES-256-GCM and exports/imports AI profile securely", () => {
+test("SecretVault encrypts with AES-256-GCM and exports/imports AI profile securely", async () => {
   const dir = mkdtempSync(join(tmpdir(), "aloha-vault-"));
   try {
     const vault = new SecretVault({
@@ -32,7 +32,7 @@ test("SecretVault encrypts with AES-256-GCM and exports/imports AI profile secur
     assert.equal(vault.getSecret("OPENAI_API_KEY"), "sk-test-secret-12345");
     assert.equal(vault.listSecrets().length, 2);
 
-    const bundle = exportEncryptedAiProfile("correct-horse-battery", {
+    const bundle = await exportEncryptedAiProfile("correct-horse-battery", {
       agentConfig: {
         adapter: "direct-llm",
         provider: "openai",
@@ -47,9 +47,9 @@ test("SecretVault encrypts with AES-256-GCM and exports/imports AI profile secur
     });
 
     assert.ok(!bundle.includes("sk-test-secret-12345"));
-    assert.throws(() => importEncryptedAiProfile("wrong-passphrase", bundle));
+    await assert.rejects(() => importEncryptedAiProfile("wrong-passphrase", bundle));
 
-    const imported = importEncryptedAiProfile("correct-horse-battery", bundle);
+    const imported = await importEncryptedAiProfile("correct-horse-battery", bundle);
     assert.equal(imported.dailyBudgetUsd, 3.5);
     assert.equal(imported.secrets.OPENAI_API_KEY, "sk-test-secret-12345");
     assert.deepEqual(imported.allowedInternalHosts, ["ollama.cloudron.local:11434"]);

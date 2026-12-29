@@ -775,10 +775,7 @@ export class AgentOrchestrator {
           }
         }
 
-        // The proxy already records Direct LLM usage, including reviews without edits.
-        if (agentConfig.adapter !== "direct-llm" && attemptCost > 0) {
-          this.deps.eventsDb.recordUsage(run.id, agentConfig.provider, chosenModel, attemptCost);
-        }
+        // API usage is billed once by the proxy. The CLI estimate is for the run summary only.
 
         recordedCostUsd += attemptCost;
       };

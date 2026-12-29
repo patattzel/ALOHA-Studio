@@ -31,6 +31,14 @@ ALOHA_STUDIO_ORIGIN=https://studio.example.org
 
 Use `https://studio.example.org/_studio/` from now on. Check sign-in, a connected terminal, preview and `/` in a private window. Studio uses secure cookies for HTTPS. Never serve the owner password over public HTTP.
 
+Keep the Studio HTML and API responses out of shared caches. Preserve browser Fetch Metadata headers, `X-Aloha-Tab` and `Sec-WebSocket-Protocol` through the proxy. Exclude these values, cookies, authorization headers and sensitive query strings from request logs. After restarting Studio, reload the editor in a top-level browser tab to renew its [navigation proof](architecture.md#browser-boundaries).
+
+## Diagnostic data
+
+On Cloudron and standalone installations, Studio periodically clears raw output from completed agent runs older than 30 days. It removes activity cards and mail log entries older than 90 days. Mail logs can include addresses, subjects and body previews. Treat the event database as private. Cleanup can be delayed while the service is stopped or busy.
+
+This cleanup leaves Chat, drafts, history and backups in place. Review their contents separately. [Insights](research.md#insights) has its own retention settings. Configure retention for proxy, platform and system logs outside Studio.
+
 ## Back up and restore
 
 Plan downtime. Finish guest reviews first. Record `git rev-parse HEAD` and store the configuration and state securely off the server. The archive includes sign-in material and may include provider credentials. Keep it encrypted. History checkpoints cover code. The database, uploads and agent home need a full backup.
@@ -75,12 +83,16 @@ After making a backup, review the incoming changes and update the checkout with 
 
 Recheck `/health`, sign-in, the draft and the visitor page. If an update fails, use the previous code revision and its matching backup on a clean installation. Avoid opening migrated databases with older code.
 
+## Maintainer checks
+
+Require **Studio verification** on main. A code change must pass the Linux suite and the read-only container smoke test. Tag the merged commit. The release workflow repeats both checks before publishing an image, then dispatches a catalog check on a temporary branch. That check verifies a single catalog file against the version tag and previous catalog before advancing main. A concurrent change to main stops promotion. Review the new commit before retrying.
+
 ## Troubleshooting
 
 | Symptom | First check |
 | --- | --- |
 | Sign-in rejected | Compare the browser address with the configured origin, including scheme, hostname and port. Read the current generated password from the installation. |
-| Terminal disconnects | Check WebSocket forwarding and proxy timeouts. |
+| Terminal disconnects | Reload the Studio tab. Check WebSocket forwarding, the subprotocol header and proxy timeouts. |
 | Visitor app fails after moving data | Verify Linux ownership and permissions on the volume, including SQLite journal files. Avoid granting world write access. |
 | Browser checks stop | Check free RAM, temp space and service logs. Finish an isolated session before retrying. |
 | Preview unavailable | Follow the [preview recovery steps](architecture.md#when-the-preview-is-unavailable). |

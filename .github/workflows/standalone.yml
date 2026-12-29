@@ -3,6 +3,9 @@ on:
   push:
     paths-ignore: ["docs/**", "*.md", ".github/workflows/docs.yml"]
   pull_request:
+concurrency:
+  group: standalone-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 permissions:
   contents: read
 jobs:

@@ -2,11 +2,13 @@
 
 1. Create a Cloudron backup or [back up your standalone installation](operations.md#back-up-and-restore). In **History**, choose **Hold live version**. A hold keeps the current code online while the live database and uploads continue to change.
 2. Open **Site & Access → Project memory & limits**. Write a decision such as “Keep registration usable without a mouse.” Enter a daily AI limit if needed.
-3. Choose **Test draft** in the workspace. On a phone, tap **Tests → Test draft**. For the first comparison, Studio replays the published code with a disposable database. The draft gets another fresh database and uploads directory. No production accounts, uploads or database rows are copied.
+3. Choose **Test draft** in the workspace. On a phone, tap **Tests → Test draft**. For the first comparison, Studio replays the published code with a disposable database. The draft gets another fresh database and uploads directory. These browser journeys use synthetic records. A separate [SQLite migration check](architecture.md#which-copy-did-i-just-test) can read a temporary copy of live data.
 4. Choose **View report** or tap **Tests**. On a phone, switch between **Live** and **Draft** to see each screenshot at full width. Choose a width to compare the last published code with the checked draft. Review the date, tree ID, tested paths, warnings and local timings. Download the JSON report if you need to keep it.
 5. Select **Fix with AI** to pass a failing diagnostic to the configured agent. Repairs must preserve test definitions and pass fresh checks. With a hold, even successful changes stay in preview. In History, select **Publish & hold** to check and switch to a specific version.
 
 Terminal edits are checked after a short pause. When a check fails, Studio can repair the draft automatically if you enable **Automatically repair failed terminal edits** in **Site & Access** and save the site settings. This uses the selected AI account and the configured retry limit. After upgrading, opt in again if you previously relied on runtime self-healing for terminal repairs. Managed agent edits retain their existing retry policy.
+
+Static checks run after eligible saves. AI review of saved code and automatic repair of runtime errors start disabled on new sites. Review both switches under **Site & Access** after upgrading. AI review sends changes to your provider. Runtime repair can change the published version and use account quota. Keep a hold during sensitive work.
 
 Existing sites need no new starter files. A supported account signed in through **AI account** can run edits, repairs and visual reviews without a model API key. Local checks also run without a model. Studio runs `tests/kernbox.sql` and `tests/kernbox.lua` in a fresh [offline guest](offline.md) unless remote Kernbox is configured.
 
@@ -26,7 +28,9 @@ Missing page titles, language, image alternatives or accessible control names pr
 
 For each width, Studio compares the first home-page journey screenshot with a local replay of the corresponding published journey. It samples a 32 × 32 grid, counts tiles where a color channel differs by more than 24 and flags changes of at least 20%. A changed percentage can reflect dynamic data or an intentional redesign. Review the images. A failed run can have partial evidence.
 
-**Protect workflows** blocks a missing previously checked route, a reduced control count or a changed or missing explicit journey. This setting is optional because removing a control or altering a test can be intentional. It also blocks when the previous version cannot be replayed. For an intentional change, hold the live version, turn protection off, review and publish the replacement, then turn protection back on.
+Under **Project memory & limits**, **Block releases that lose controls, routes or existing test steps** starts enabled for new projects. Existing saved preferences still apply. Studio blocks a release if it cannot replay the required baseline. When that baseline has explicit journeys, removing or changing a journey, losing a route or reducing a control count can block publication.
+
+Before you save a policy, a starter with no explicit journeys can report missing routes and controls as warnings during the first import. Save the policy with protection on to enforce these checks too. For an intentional change, hold the live version, review the differences and update the tests. If you need to disable protection temporarily, enable it again after publishing the reviewed replacement.
 
 ## Test a specific journey
 
@@ -102,7 +106,7 @@ aloha-agent history
 - **Draft tests** run on request with `aloha-agent test` while Studio is idle. This uses the same checks as **Test draft**, including configured screenshot review and Kernbox. It can consume AI quota. Studio discards the temporary database even after a failure. This leaves the interactive preview database in place. The command has no repair or publish option.
 - **Data review** runs at startup, after saves and when switching live versions. `aloha-agent data` rescans live SQLite tables for foreign key failures and literal references in the draft, live code and database schema. Agents see counts and sources without row values. Review excludes internal and virtual tables and skips large scans (over 64 MiB of SQLite pages or 8 MiB of matching source files). Dynamic SQL and external consumers can go undetected.
 
-In **Data & Mail → Tables**, inspect flagged data and any external users before removing a table. Take a Cloudron backup first. Quick removal requires an authorized Studio session, an unreferenced table with at most 2,000 rows and 8 MiB of serialized data, and typing its name. Studio checks for changes under a write lock and takes a compressed SQLite snapshot before dropping the table. The activity log records the filename under `/app/data/studio/snapshots/`. This recovery copy rotates with other snapshots. It has no separate History entry. Use a Cloudron backup or ask the operator to recover the table from the snapshot.
+Use [Preview under Tables](migrate.md#inspect-preview-and-live-tables) to check imported test data without editing live records. In **Data & Mail → Tables → Live**, inspect flagged data and any external users before removing a table. Make a full installation backup first. Quick removal requires an authorized Studio session, an unreferenced table with at most 2,000 rows and 8 MiB of serialized data, and typing its name. Studio takes a compressed snapshot before acquiring the write lock, then checks for concurrent changes under that lock before dropping the table. If the review is stale, inspect the table again. The activity log records the filename under `/app/data/studio/snapshots/`. This recovery copy rotates with other snapshots. It has no separate History entry. Use a Cloudron backup or ask the operator to recover the table from the snapshot.
 
 ### Optional local MCP configuration
 

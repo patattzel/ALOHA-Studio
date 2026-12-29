@@ -57,48 +57,12 @@ local function parse_postgres_url(url)
   }
 end
 
-local function random_ephemeral_secret()
-  if type(_G._aloha_ephemeral_secret) == "string" and _G._aloha_ephemeral_secret ~= "" then
-    return _G._aloha_ephemeral_secret
-  end
-  local hex = nil
-  local f = io.open("/dev/urandom", "rb")
-  if f then
-    local bytes = f:read(32)
-    f:close()
-    if type(bytes) == "string" and #bytes == 32 then
-      hex = (bytes:gsub(".", function(c)
-        return string.format("%02x", string.byte(c))
-      end))
-    end
-  end
-  if not hex or hex == "" then
-    local ok_util, util = pcall(require, "aloha.util")
-    if ok_util and util and type(util.random_hex) == "function" then
-      local ok_rand, res = pcall(util.random_hex, 32)
-      if ok_rand and type(res) == "string" and #res >= 64 then
-        hex = res
-      end
-    end
-  end
-  if not hex or hex == "" then
-    math.randomseed(os.time() + math.floor((os.clock() or 0) * 1000000))
-    local t = {}
-    for i = 1, 32 do
-      t[i] = string.format("%02x", math.random(0, 255))
-    end
-    hex = table.concat(t)
-  end
-  _G._aloha_ephemeral_secret = hex
-  return hex
-end
-
 local function resolve_session_secret()
-  local env_secret = os.getenv("ALOHA_SESSION_SECRET")
-  if type(env_secret) == "string" and env_secret ~= "" then
-    return env_secret
+  local secret = os.getenv("ALOHA_SESSION_SECRET")
+  if type(secret) ~= "string" or #secret < 32 then
+    error("Configure ALOHA_SESSION_SECRET with at least 32 bytes")
   end
-  return random_ephemeral_secret()
+  return secret
 end
 
 local pg_conf = parse_postgres_url(os.getenv("CLOUDRON_POSTGRESQL_URL"))
@@ -115,7 +79,7 @@ end
 
 config({ "development", "production" }, {
   server = "nginx",
-  code_cache = "off",
+  code_cache = os.getenv("LAPIS_ENVIRONMENT") == "production" and "on" or "off",
   num_workers = "1",
   port = os.getenv("PORT") or "8080",
   secret = resolve_session_secret(),

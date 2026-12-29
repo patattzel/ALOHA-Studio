@@ -1,3 +1,6 @@
+import {renderLayer} from "./layers.js";
+import { safeUrl, cleanPreviewRoute, buildPreviewIframeUrl, validPreviewMessage, sendPreviewControl, initPreview } from "./preview-channel.js";
+import { studioPrefs, tabPrefs } from "./preferences.js";
 import {bindTransfer,previewTransfer} from "./table-transfer.js";
 import {showRunConsole} from "./run-console.js";
 import { showEditorial,type Task } from "./editorial.js";
@@ -32,10 +35,8 @@ import {
   type StudioWsEvent,
   type TerminalSessionSummary
 } from "./api.js";
-import { Terminal as XTerm } from "@xterm/xterm";
-import { enableTerminalTouch, showTerminalText } from "./terminal-touch.js";
-import { FitAddon } from "@xterm/addon-fit";
-import "@xterm/xterm/css/xterm.css";
+import type { Terminal as XTerm } from "@xterm/xterm";
+import { showTerminalText } from "./terminal-touch.js";
 import { icon, type IconName } from "./icons.js";
 import {
   THEME_PRESETS,
@@ -79,21 +80,6 @@ export function escapeHtml(value: unknown): string {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;")
     .replaceAll("`", "&#96;");
-}
-
-export function safeUrl(raw: string | null | undefined, fallback = "#"): string {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("/")) return trimmed;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      return parsed.toString();
-    }
-  } catch {
-    // reject malformed or unsafe schemes
-  }
-  return fallback;
 }
 
 function safeHex(raw: string | undefined, fallback: string): string {
@@ -144,23 +130,6 @@ function getDateBucket(iso: string): "Today" | "Yesterday" | "Older" {
   return "Older";
 }
 
-function buildPreviewIframeUrl(baseUrl: string, route: string, previewToken: string): string {
-  const cleanRoute = route.startsWith("/") ? route : `/${route}`;
-  try {
-    const parsed = new URL(baseUrl || "/", window.location.origin);
-    const routeUrl = new URL(cleanRoute, parsed.origin);
-    const merged = new URLSearchParams(parsed.search);
-    routeUrl.searchParams.forEach((v, k) => merged.set(k, v));
-    if (previewToken && !merged.has("__aloha_preview_token")) {
-      merged.set("__aloha_preview_token", previewToken);
-    }
-    routeUrl.search = merged.toString();
-    return routeUrl.toString();
-  } catch {
-    return cleanRoute;
-  }
-}
-
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -188,7 +157,6 @@ interface ToastItem {
 type ModalState =
   | { kind: "none" }
   | { kind: "onboarding"; step: 1 | 2 | 3 }
-  | { kind: "agy_login" }
   | { kind: "cli_terminal"; preset: TerminalPresetId }
   | { kind: "restore"; checkpoint: CheckpointSummary }
   | { kind: "create_user" }
@@ -199,13 +167,6 @@ type ModalState =
   | { kind: "test_mail" }
   | { kind: "simulate_inbound_mail" }
   | { kind: "ai_profile"; mode: "export" | "import"; exportedText: string };
-
-interface AgyStatusInfo {
-  installed: boolean;
-  authenticated: boolean;
-  version: string | null;
-  detail: string;
-}
 
 interface StudioState {
   phase: "loading" | "unauthenticated" | "error" | "ready";
@@ -273,14 +234,7 @@ interface StudioState {
   guideDrawerOpen: boolean;
   healDrawerOpen: boolean;
 
-  // Antigravity CLI & Legacy Modal Terminal
-  agyStatus: AgyStatusInfo | null;
-  agyStatusLoading: boolean;
-  agyLoginSessionId: string | null;
-  agyLoginUrl: string | null;
-  agyLoginOutput: string;
-  agyLoginBusy: boolean;
-  agyLoginError: string | null;
+  // Connected terminal
   terminalPreset: TerminalPresetId;
   terminalLabel: string;
   terminalRunning: boolean;
@@ -321,7 +275,7 @@ interface StudioState {
   toasts: ToastItem[];
 }
 
-const savedStudioTheme = localStorage.getItem("aloha_studio_theme") === "dark" ? "dark" : "light";
+const savedStudioTheme = studioPrefs.getItem("aloha_studio_theme") === "dark" ? "dark" : "light";
 
 const state: StudioState = {
   phase: "loading",
@@ -369,7 +323,7 @@ const state: StudioState = {
   installingCliId: null,
 
   wbSessions: [{ id: "main", title: "Shell 1", preset: "shell", running: false, createdAt: "" }],
-  wbActiveSessionId: "main",
+  wbActiveSessionId: "",
   wbAttachedUrl: null,
   wbUploadingImage: false,
 
@@ -383,13 +337,6 @@ const state: StudioState = {
   guideDrawerOpen: false,
   healDrawerOpen: false,
 
-  agyStatus: null,
-  agyStatusLoading: false,
-  agyLoginSessionId: null,
-  agyLoginUrl: null,
-  agyLoginOutput: "",
-  agyLoginBusy: false,
-  agyLoginError: null,
   terminalPreset: "agy-login",
   terminalLabel: "agy login --no-browser",
   terminalRunning: false,
@@ -463,15 +410,9 @@ function getExpectedLiveOrigin(): string | null {
   }
 }
 
-function postToPreviewIframe(payload: unknown): void {
+function postToPreviewIframe(payload: Record<string, unknown>): void {
   const iframe = getPreviewIframe();
-  const expectedOrigin = getExpectedLiveOrigin();
-  if (!iframe?.contentWindow || expectedOrigin === null) return;
-  try {
-    iframe.contentWindow.postMessage(payload, expectedOrigin);
-  } catch {
-    // ignore cross-origin postMessage errors if frame is navigating
-  }
+  if (iframe) sendPreviewControl(iframe, payload);
 }
 
 let textMode = false;
@@ -485,7 +426,6 @@ function sendPickerStateToIframe(): void {
 function sendLiveThemeToIframe(tokens: ThemeTokens): void {
   postToPreviewIframe({
     type: "aloha:preview-theme",
-    tokens,
     css: renderThemeCss(tokens)
   });
 }
@@ -517,6 +457,7 @@ function reloadPreviewIframe(): void {
 }
 
 function setPreviewRoute(route: string): void {
+  route = cleanPreviewRoute(route);
   state.previewRoute = route;
   const input = document.getElementById("preview-route-input") as HTMLInputElement | null;
   if (input && document.activeElement !== input) input.value = route;
@@ -531,7 +472,7 @@ function syncPreviewIframeSrc(forceReload = false): void {
     ? `${target}${target.includes("?") ? "&" : "?"}_r=${state.previewNonce}`
     : target;
 
-  if (forceReload || lastPreviewIframeSrc !== target) {
+  if (forceReload || !iframe.hasAttribute("src") || lastPreviewIframeSrc !== target) {
     lastPreviewIframeSrc = target;
     iframe.src = urlWithNonce;
   }
@@ -550,10 +491,10 @@ function extractSelectedElement(raw: unknown): SelectedElementContext | null {
   if (!label && !selector) return null;
 
   return {
-    label: label || selector || "Selected Element",
-    selector: selector || "*",
-    route: typeof source.route === "string" && source.route.trim() ? source.route.trim() : state.previewRoute,
-    tagName: typeof source.tagName === "string" ? source.tagName : "div",
+    label: (label || selector || "Selected Element").slice(0, 180),
+    selector: selector.slice(0, 400) || "*",
+    route: typeof source.route === "string" && source.route.trim() ? cleanPreviewRoute(source.route.trim()) : state.previewRoute,
+    tagName: typeof source.tagName === "string" ? source.tagName.slice(0, 64) : "div",
     textSnippet: typeof source.textSnippet === "string" ? source.textSnippet.slice(0, 180) : "",
     htmlSnippet: typeof source.htmlSnippet === "string" ? source.htmlSnippet.slice(0, 400) : ""
   };
@@ -561,10 +502,7 @@ function extractSelectedElement(raw: unknown): SelectedElementContext | null {
 
 window.addEventListener("message", (event: MessageEvent) => {
   const iframe = getPreviewIframe();
-  if (!iframe || event.source !== iframe.contentWindow) return;
-  const expectedOrigin = getExpectedLiveOrigin();
-  if (expectedOrigin === null || event.origin !== expectedOrigin) return;
-  if (typeof event.data !== "object" || event.data === null) return;
+  if (!iframe || !validPreviewMessage(iframe, event)) return;
   const data = event.data as Record<string, unknown>;
 
   if (data.type === "aloha:text" && textMode && canEdit()) {
@@ -607,6 +545,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   }
 
   if (data.type === "aloha:ready") {
+    if (typeof data.route === "string") setPreviewRoute(data.route);
     if (state.pickerEnabled || textMode) {
       sendPickerStateToIframe();
     }
@@ -709,7 +648,7 @@ function connectWebSocket(): void {
 
 function isStudioAdmin(): boolean {
   const role = state.bootstrap?.user?.role;
-  return !role || role === "admin";
+  return role === "admin";
 }
 
 function upsertById<T extends { id: string }>(arr: T[], item: T): T[] {
@@ -729,10 +668,6 @@ function handleWsEvent(event: StudioWsEvent): void {
   switch (event.type) {
     case "checks_changed":
       void checks.refresh();
-      break;
-    case "bootstrap":
-      applyBootstrapPayload(event.bootstrap);
-      renderRoot();
       break;
     case "health": {
       const prevState = b.health.state;
@@ -765,7 +700,9 @@ function handleWsEvent(event: StudioWsEvent): void {
       renderTopbar();
       renderPreviewToolbar();
       renderPreviewChrome();
-      if (state.activeTab === "settings" || state.activeTab === "history") renderMainBody();
+      // A settings update may arrive while editing a different field. Do not
+      // destroy those controls or rebuild a file picker used for a pending upload.
+      if (state.activeTab === "history") renderMainBody();
       break;
     case "theme":
       b.theme = normalizeThemeTokens(event.theme);
@@ -793,9 +730,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       renderApprovalBanner();
       break;
     case "cron_run":
-      if (state.activeTab === "data" && state.dataSubTab === "ops") {
-        renderMainBody();
-      }
+      // Ops refreshes its own data. Leave unsaved controls intact.
       break;
     case "checkpoint": {
       if (event.checkpoint.isPublished && b.config.publishedCommitSha !== event.checkpoint.sha) {
@@ -898,9 +833,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       wbAttaching = false;
       state.wbActiveSessionId = event.sessionId;
       state.wbAttachedUrl = event.url;
-      if (event.sessions.length > 0) {
-        state.wbSessions = event.sessions;
-      }
+      state.wbSessions = event.sessions;
       if (wbXterm) {
         wbXterm.reset();
         if (event.scrollback) {
@@ -913,9 +846,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     }
     case "terminal:list": {
-      if (event.sessions.length > 0) {
-        state.wbSessions = event.sessions;
-      }
+      state.wbSessions = event.sessions;
       renderWorkbenchTabs();
       break;
     }
@@ -969,7 +900,6 @@ function handleWsEvent(event: StudioWsEvent): void {
           activeXterm.writeln(`\r\n\x1b[90m[Process exited with code ${event.exitCode}]\x1b[0m`);
         }
         updateTerminalChromeInPlace();
-        void refreshAgyStatus();
       }
       break;
     case "terminal:error":
@@ -983,12 +913,13 @@ function handleWsEvent(event: StudioWsEvent): void {
         if (event.sessionId === "sandbox" && state.wbActiveSessionId === "sandbox") {
           wbAttaching = true;
           wbXterm?.reset();
-          wbXterm?.writeln("Offline shell unavailable. Select Back to Shell to return.");
+          wbXterm?.writeln("Offline shell unavailable. Select Connected shell to work directly on the draft.");
           addToast(event.error, "danger");
           renderWorkbenchTabs();
           break;
         }
         if (event.sessionId === state.wbActiveSessionId && wbXterm) {
+          wbAttaching = false;
           wbXterm.writeln(`\r\n\x1b[31m[Error] ${event.error}\x1b[0m`);
         }
       } else {
@@ -1005,28 +936,28 @@ function handleWsEvent(event: StudioWsEvent): void {
 
 let wbAttaching = false;
 let wbXterm: XTerm | null = null;
-let wbFitAddon: FitAddon | null = null;
-let wbResizeObserver: ResizeObserver | null = null;
-
+let termMount = 0;
+let nextGuest: GuestAgent | undefined;
 function disposeWorkbenchXterm(): void {
-  if (wbResizeObserver) {
-    wbResizeObserver.disconnect();
-    wbResizeObserver = null;
-  }
-  if (wbXterm) {
-    wbXterm.dispose();
-    wbXterm = null;
-  }
-  wbFitAddon = null;
+  ++termMount;
+  wbXterm?.dispose();
+  wbXterm = null;
 }
 
 function attachWorkbenchSession(sessionId: string, label?: string, startAgent?:GuestAgent): void {
-  if (!isStudioAdmin()) return;
+  if (!isStudioAdmin() || !sessionId) return;
+  if (!wbXterm) {
+    state.wbActiveSessionId = sessionId;
+    nextGuest = startAgent;
+    renderWorkbenchTabs();
+    void mountWorkbenchTerminal(label);
+    return;
+  }
+  wbAttaching = true;
   const agent = guestAgent(sessionId);
   state.wbAttachedUrl = null;
   renderWorkbenchUrlBanner();
   if (agent || guestAgent(state.wbActiveSessionId) || sessionId === "sandbox" || state.wbActiveSessionId === "sandbox") {
-    wbAttaching = true;
     wbXterm?.reset();
     wbXterm?.writeln(agent ? "Preparing " + guestAgents[agent].label + " in Debian… First download can take a few minutes." : sessionId === "sandbox" ? "Opening offline copy…" : "Connecting to shell…");
   }
@@ -1034,17 +965,17 @@ function attachWorkbenchSession(sessionId: string, label?: string, startAgent?:G
   renderWorkbenchTabs();
   const cols = wbXterm?.cols || 84;
   const rows = wbXterm?.rows || 28;
-  wsClient?.send({
-    type: "terminal:attach", startAgent,
+  if (wsClient?.send({
+    type: "terminal:attach", startAgent: startAgent ?? nextGuest,
     sessionId,
     ...(label ? { title: label } : {}),
     cols,
     rows
-  });
+  })) nextGuest = undefined;
 }
 
 function sendWorkbenchInput(data: string): void {
-  if (!data || !isStudioAdmin() || wbAttaching) return;
+  if (!data || !isStudioAdmin() || !state.wbActiveSessionId || wbAttaching) return;
   const session = state.wbSessions.find(s => s.id === state.wbActiveSessionId);
   if (session && !session.running && data === "\r") {
     attachWorkbenchSession(session.id, session.title);
@@ -1057,7 +988,7 @@ function sendWorkbenchInput(data: string): void {
   });
 }
 
-function mountWorkbenchTerminal(): void {
+async function mountWorkbenchTerminal(label?: string): Promise<void> {
   const container = document.getElementById("workbench-xterm");
   if (!container) return;
   if (!isStudioAdmin()) {
@@ -1087,78 +1018,25 @@ function mountWorkbenchTerminal(): void {
     });
     return;
   }
-  if (wbXterm && container.querySelector(".xterm")) {
-    try {
-      wbFitAddon?.fit();
-    } catch {
-      // ignore transient resize error
-    }
-    return;
-  }
+  if (wbXterm && container.querySelector(".xterm")) return;
   disposeWorkbenchXterm();
-  container.innerHTML = "";
-  const term = new XTerm({
-    cursorBlink: true,
-    fontSize: 12.5,
-    lineHeight: 1.35,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-    scrollback: 6000,
-    theme: {
-      background: "#151412",
-      foreground: "#ece8e0",
-      cursor: "#2dd4bf",
-      selectionBackground: "rgba(45, 212, 191, 0.25)",
-      black: "#1c1917",
-      red: "#f87171",
-      green: "#34d399",
-      yellow: "#fbbf24",
-      blue: "#60a5fa",
-      magenta: "#c084fc",
-      cyan: "#2dd4bf",
-      white: "#f5f2ec"
-    }
-  });
-  const fitAddon = new FitAddon();
-  term.loadAddon(fitAddon);
-  term.open(container);
-  enableTerminalTouch(term, container);
+  const mount = termMount;
+  container.textContent = "Opening terminal…";
   try {
-    fitAddon.fit();
+    const { createTerminal } = await import("./terminal-host.js");
+    if (mount !== termMount || !container.isConnected || !isStudioAdmin()) return;
+    wbXterm = createTerminal(container, true, sendWorkbenchInput, (cols,rows) => {
+      wsClient?.send({type:"terminal:resize", sessionId:state.wbActiveSessionId, cols, rows});
+    });
+    if (state.wsState === "open") attachWorkbenchSession(state.wbActiveSessionId, label);
   } catch {
-    // ignore before layout settles
-  }
-
-  term.onData((data) => {
-    sendWorkbenchInput(data);
-  });
-
-  const ro = new ResizeObserver(() => {
-    if (!wbFitAddon || !wbXterm || !container.clientWidth || !container.clientHeight) return;
-    try {
-      wbFitAddon.fit();
-      wsClient?.send({
-        type: "terminal:resize",
-        sessionId: state.wbActiveSessionId,
-        cols: wbXterm.cols,
-        rows: wbXterm.rows
-      });
-    } catch {
-      // ignore
-    }
-  });
-  ro.observe(container);
-
-  wbXterm = term;
-  wbFitAddon = fitAddon;
-  wbResizeObserver = ro;
-
-  if (state.wsState === "open") {
-    attachWorkbenchSession(state.wbActiveSessionId);
+    if (mount !== termMount) return;
+    container.textContent = "Unable to load the terminal. Reopen the panel to try again.";
   }
 }
 
 async function uploadAndInjectImage(file: File): Promise<void> {
-  if (guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox")
+  if (!state.wbActiveSessionId || guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox")
     return addToast("Image upload is available in connected shells only.", "info");
   if (!file.type.startsWith("image/")) {
     addToast("Only image files (PNG, JPEG, WebP, GIF) can be dropped here.", "warning");
@@ -1182,7 +1060,7 @@ async function uploadAndInjectImage(file: File): Promise<void> {
       mimeType: file.type || "image/png",
       dataBase64: base64
     });
-    if (guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox") return;
+    if (!state.wbActiveSessionId || guestAgent(state.wbActiveSessionId) || state.wbActiveSessionId === "sandbox") return;
     sendWorkbenchInput(`@${res.relativePath} `);
     wbXterm?.focus();
     addToast(`Uploaded & inserted @${res.relativePath}`, "success");
@@ -1194,19 +1072,9 @@ async function uploadAndInjectImage(file: File): Promise<void> {
 }
 
 let activeXterm: XTerm | null = null;
-let activeFitAddon: FitAddon | null = null;
-let activeTermResizeObserver: ResizeObserver | null = null;
-
 function disposeXterm(): void {
-  if (activeTermResizeObserver) {
-    activeTermResizeObserver.disconnect();
-    activeTermResizeObserver = null;
-  }
-  if (activeXterm) {
-    activeXterm.dispose();
-    activeXterm = null;
-  }
-  activeFitAddon = null;
+  activeXterm?.dispose();
+  activeXterm = null;
 }
 
 function updateTerminalChromeInPlace(): void {
@@ -1236,21 +1104,8 @@ function updateTerminalChromeInPlace(): void {
   });
 }
 
-async function refreshAgyStatus(): Promise<void> {
-  if (state.agyStatusLoading) return;
-  state.agyStatusLoading = true;
-  try {
-    state.agyStatus = await studioApi.agyStatus();
-  } catch {
-    // ignore transient status probe errors
-  } finally {
-    state.agyStatusLoading = false;
-    if (state.activeTab === "settings") renderMainBody();
-    if (state.modal.kind === "agy_login") renderModal();
-  }
-}
-
 function openCliTerminal(preset: TerminalPresetId = "agy-login"): void {
+  if (!isStudioAdmin()) return;
   state.terminalPreset = preset;
   state.terminalOutput = "";
   state.terminalUrl = null;
@@ -1272,7 +1127,7 @@ function startCliTerminalPreset(preset: TerminalPresetId): void {
   }
   if (activeXterm) {
     activeXterm.reset();
-    activeXterm.writeln(`\x1b[90mStarting ${preset} in isolated aloha-agent sandbox (UID 2001)…\x1b[0m`);
+    activeXterm.writeln(`\x1b[90mStarting ${preset} with access to the draft and site accounts…\x1b[0m`);
     activeXterm.focus();
   }
   updateTerminalChromeInPlace();
@@ -1328,7 +1183,7 @@ function renderRoot(): void {
             <h1 class="page-title">Could not load ALOHA Studio</h1>
             <p class="page-subtitle">${escapeHtml(state.loadError || "Unexpected server error")}</p>
           </div>
-          <button id="btn-retry-bootstrap" class="btn btn-primary">
+          <button type="button" id="btn-retry-bootstrap" class="btn btn-primary">
             ${icon("refresh", 14)}
             Retry Connection
           </button>
@@ -1347,9 +1202,9 @@ function renderRoot(): void {
         <header id="topbar-root" class="topbar"></header>
         <div id="approval-banner-root"></div>
         <main id="main-root" class="studio-main"></main>
-        <div id="drawer-root"></div>
-        <div id="expert-root"></div>
-        <div id="modal-root"></div>
+        <dialog class="studio-layer" id="drawer-root"></dialog>
+        <dialog class="studio-layer" id="expert-root"></dialog>
+        <dialog class="studio-layer" id="modal-root"></dialog>
         <div id="toast-root" class="toast-stack" aria-live="polite"></div>
       </div>
     `;
@@ -1369,7 +1224,7 @@ function renderApprovalBanner(): void {
   const b = state.bootstrap;
   if (!host || !b) return;
   const approvals = b.pendingApprovals ?? [];
-  const role = b.user.role ?? "admin";
+  const role = b.user.role ?? "viewer";
   host.innerHTML = renderApprovalBannerHtml(approvals, role);
   bindApprovalBanner(
     host,
@@ -1401,7 +1256,7 @@ function renderAuthScreen(container: HTMLElement): void {
               <p class="page-subtitle">Sign in to manage your live site</p>
             </div>
           </div>
-          <button id="auth-theme-toggle" class="btn btn-ghost btn-icon" title="Toggle Studio theme" aria-label="Toggle Studio theme">
+          <button type="button" id="auth-theme-toggle" class="btn btn-ghost btn-icon" title="Toggle Studio theme" aria-label="Toggle Studio theme">
             ${icon(state.studioTheme === "dark" ? "sun" : "moon", 16)}
           </button>
         </div>
@@ -1512,7 +1367,7 @@ function renderTopbar(): void {
   const isSafePublish = config.publishMode === "safe";
 
   const themeButton = `
-      <button id="btn-studio-theme" class="btn btn-ghost btn-icon" title="Switch Studio light/dark theme" aria-label="Toggle Studio theme">
+      <button type="button" id="btn-studio-theme" class="btn btn-ghost btn-icon" title="Switch Studio light/dark theme" aria-label="Toggle Studio theme">
         ${icon(state.studioTheme === "dark" ? "sun" : "moon", 15)}
         ${phoneLayout.matches ? "Switch theme" : ""}
       </button>`;
@@ -1549,19 +1404,19 @@ function renderTopbar(): void {
     </div>
 
     <nav class="primary-nav" role="tablist" aria-label="Studio Sections">
-      <button class="nav-tab ${state.activeTab === "design" ? "is-active" : ""}" data-nav-tab="design" role="tab" aria-selected="${state.activeTab === "design"}">
+      <button type="button" class="nav-tab ${state.activeTab === "design" ? "is-active" : ""}" data-nav-tab="design" role="tab" aria-selected="${state.activeTab === "design"}">
         ${icon("edit", 14)}
         <span>Workspace</span>
       </button>
-      <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
+      <button type="button" class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
         ${icon("table", 14)}
         <span>${state.bootstrap?.standalone ? "Data" : "Data &amp; Mail"}</span>
       </button>
-      <button class="nav-tab ${state.activeTab === "history" ? "is-active" : ""}" data-nav-tab="history" role="tab" aria-selected="${state.activeTab === "history"}">
+      <button type="button" class="nav-tab ${state.activeTab === "history" ? "is-active" : ""}" data-nav-tab="history" role="tab" aria-selected="${state.activeTab === "history"}">
         ${icon("clock", 14)}
         <span>History</span>
       </button>
-      <button class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
+      <button type="button" class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
         ${icon("shield", 14)}
         <span>${phoneLayout.matches ? "Settings" : "Site &amp; Access"}</span>
       </button>
@@ -1571,7 +1426,7 @@ function renderTopbar(): void {
       ${phoneLayout.matches ? "" : themeButton}
 
       <div class="health-wrap">
-        <button id="btn-health-pill" aria-label="Site health, ${escapeHtml(healthShortLabel)}" class="health-pill" aria-expanded="${state.healthPopoverOpen}" title="${escapeHtml(health.detail)}">
+        <button type="button" id="btn-health-pill" aria-label="Site health, ${escapeHtml(healthShortLabel)}" class="health-pill" aria-expanded="${state.healthPopoverOpen}" title="${escapeHtml(health.detail)}">
           <span class="${healthDotClass}"></span>
           <span class="health-label">${escapeHtml(healthShortLabel)}</span>
         </button>
@@ -1579,12 +1434,12 @@ function renderTopbar(): void {
       </div>
 
       ${!phoneLayout.matches && state.activeTab === "design" ?
-        `<button id="btn-test-draft" class="btn" data-check="test">${icon("check", 14)} Test draft</button>` : ""}
+        `<button type="button" id="btn-test-draft" class="btn" data-check="test">${icon("check", 14)} Test draft</button>` : ""}
       ${
         config.liveHeld
-          ? `<button id="btn-held" class="btn is-active" title="Manage live version in History">${icon("lock", 14)} Live held</button>`
+          ? `<button type="button" id="btn-held" class="btn is-active" title="Manage live version in History">${icon("lock", 14)} Live held</button>`
           : isSafePublish ? `
-        <button id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" ${!isStudioAdmin() ? "disabled" : ""} title="${!isStudioAdmin() ? "Publishing requires Studio Admin role" : pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
+        <button type="button" id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" ${!isStudioAdmin() ? "disabled" : ""} title="${!isStudioAdmin() ? "Publishing requires Studio Admin role" : pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
           ${icon(pendingCount > 0 ? "rocket" : "check", 14)}
           <span>${pendingCount > 0 ? "Publish" : "Published"}</span>
           ${pendingCount > 0 ? `<span class="count-pill">${escapeHtml(pendingCount)}</span>` : ""}
@@ -1599,19 +1454,19 @@ function renderTopbar(): void {
       }
 
       ${phoneLayout.matches ? `
-        <button class="btn btn-ghost btn-icon" id="btn-site-tools" popovertarget="site-tools" aria-label="Site actions">
+        <button type="button" class="btn btn-ghost btn-icon" id="btn-site-tools" popovertarget="site-tools" aria-label="Site actions">
           ${icon("more", 20)}
         </button>
         <div id="site-tools" popover="auto">
           <a class="btn" href="${escapeHtml(liveHref)}" target="_blank" rel="noopener noreferrer">${icon("external-link", 16)} Open live site</a>
           ${themeButton}
       ` : ""}
-      <button id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Code Editor, Git Diffs & Logs">
+      <button type="button" id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Code Editor, Git Diffs & Logs">
         ${icon("code", 14)}
         <span>${phoneLayout.matches ? "Code editor" : "Code"}</span>
       </button>
 
-      <button id="btn-logout" class="btn btn-ghost btn-icon" title="Sign out (${escapeHtml(b.user.name)})" aria-label="Sign out">
+      <button type="button" id="btn-logout" class="btn btn-ghost btn-icon" title="Sign out (${escapeHtml(b.user.name)})" aria-label="Sign out">
         ${icon("log-out", 15)}
         ${phoneLayout.matches ? "Sign out" : ""}
       </button>
@@ -1705,7 +1560,11 @@ function renderTopbar(): void {
       // reload bootstrap to trigger clean 401 screen
     }
     wsClient?.disconnect();
-    await loadBootstrap();
+    disposeXterm();
+    disposeWorkbenchXterm();
+    tabPrefs.clearMemory();
+    studioPrefs.clearMemory();
+    window.location.reload();
   });
 }
 
@@ -1739,7 +1598,7 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
           <span class="health-dot is-${escapeHtml(health.state)}"></span>
           <span>${escapeHtml(health.label)}</span>
         </div>
-        <button id="btn-health-close" class="btn btn-ghost btn-icon btn-sm" aria-label="Close health details">
+        <button type="button" id="btn-health-close" class="btn btn-ghost btn-icon btn-sm" aria-label="Close health details">
           ${icon("x", 14)}
         </button>
       </div>
@@ -1779,14 +1638,14 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
           : ""
       }
       <div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;">
-        <button id="btn-health-open-log" class="btn btn-primary btn-sm" style="flex:1;">
+        <button type="button" id="btn-health-open-log" class="btn btn-primary btn-sm" style="flex:1;">
           ${icon("heart-pulse", 13)}
           <span>Self-Healing Log</span>
         </button>
         ${
           hasOpenIssues
             ? `
-          <button id="btn-health-resolve" class="btn btn-sm" title="Dismiss resolved errors and reset status to All good">
+          <button type="button" id="btn-health-resolve" class="btn btn-sm" title="Dismiss resolved errors and reset status to All good">
             ${icon("check", 13)}
             <span>Mark Resolved</span>
           </button>
@@ -1801,7 +1660,7 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
 function toggleStudioTheme(): void {
   state.studioTheme = state.studioTheme === "dark" ? "light" : "dark";
   document.documentElement.setAttribute("data-studio-theme", state.studioTheme);
-  localStorage.setItem("aloha_studio_theme", state.studioTheme);
+  studioPrefs.setItem("aloha_studio_theme", state.studioTheme);
   if (state.phase === "ready") renderTopbar();
   else renderRoot();
 }
@@ -1849,7 +1708,7 @@ const WORKBENCH_CLI_LAUNCHERS: { id: string; tool: CliId; label: string; title: 
 
 async function launchWorkbenchCli(cli: typeof WORKBENCH_CLI_LAUNCHERS[number]) {
   const session = state.wbActiveSessionId;
-  if (session === "sandbox" || guestAgent(session)) return addToast("Switch to a connected shell to use account CLIs.", "info");
+  if (!session || session === "sandbox" || guestAgent(session)) return addToast("Switch to a connected shell to use account CLIs.", "info");
   const b = state.bootstrap;
   if (!b) return;
   try {
@@ -1871,6 +1730,8 @@ function renderWorkbenchTabs(): void {
   const slot = document.getElementById("wb-tabs-slot");
   if (!slot) return;
 
+  const choosing = !state.wbActiveSessionId;
+  document.getElementById("terminal-panel")?.classList.toggle("choosing", choosing);
   const offline = state.wbActiveSessionId === "sandbox";
   const isolated = guestAgent(state.wbActiveSessionId);
   const guest = offline || !!isolated;
@@ -1881,14 +1742,14 @@ function renderWorkbenchTabs(): void {
     isolate.disabled = !!isolated && (wbAttaching || !state.wbSessions.some(s=>s.id === state.wbActiveSessionId && s.running));
   }
   const sandbox = document.getElementById("btn-wb-sandbox");
-  if (sandbox) sandbox.textContent = guest ? "Back to Shell" : "Offline shell";
+  if (sandbox) sandbox.textContent = guest ? "Connected shell" : "Offline shell";
   document.querySelectorAll<HTMLElement>("[data-wb-launch], #btn-wb-upload-img").forEach(el => {
-    el.style.display = guest ? "none" : "";
+    el.style.display = guest || choosing ? "none" : "";
   });
   const hint = document.getElementById("wb-offline-hint");
   if (hint) {
-    hint.hidden = !guest;
-    hint.textContent = isolated ? "Temporary, " + guestAgents[isolated].memory + " MiB, 15 min idle" : "64 MiB, Temporary copy, Resets after 5 min idle";
+    hint.hidden = choosing;
+    hint.textContent = isolated ? "Temporary, " + guestAgents[isolated].memory + " MiB, 15 min idle" : offline ? "Temporary copy, 64 MiB, 5 min idle" : "Admin shell with direct draft and account access";
   }
   const sessions =
     state.wbSessions.length > 0
@@ -1903,12 +1764,12 @@ function renderWorkbenchTabs(): void {
         <button type="button" class="wb-tab ${s.id === state.wbActiveSessionId ? "is-active" : ""}" data-wb-session="${escapeHtml(s.id)}">
           <span class="wb-tab-dot ${s.running ? "" : "is-stopped"}"></span>
           <span>${escapeHtml(s.title)}</span>
+        </button>
           ${
-            sessions.length > 1 && s.id !== "main"
-              ? `<span class="wb-tab-close" data-wb-close="${escapeHtml(s.id)}" title="Close shell">&times;</span>`
+            s.id !== "main"
+              ? `<button type="button" class="wb-tab-close" data-wb-close="${escapeHtml(s.id)}" aria-label="Close ${escapeHtml(s.title)}">&times;</button>`
               : ""
           }
-        </button>
       `
         )
         .join("")}
@@ -1931,7 +1792,7 @@ function renderWorkbenchTabs(): void {
     </div>
   `;
 
-  slot.querySelectorAll<HTMLButtonElement>("[data-wb-session]").forEach((btn) => {
+  slot.querySelectorAll<HTMLButtonElement>("[data-wb-session], [data-wb-close]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
       const closeId = target.dataset.wbClose;
@@ -2012,7 +1873,7 @@ function chatStorageKey() {
 }
 
 function chatRequest() {
-  return sessionStorage.getItem(chatStorageKey());
+  return tabPrefs.getItem(chatStorageKey());
 }
 
 // Conversation history is shared, but follow-ups should not silently send older
@@ -2025,13 +1886,13 @@ function chatThreadKey() {
 
 function recentChatIds() {
   const messages = state.bootstrap!.messages;
-  const first = sessionStorage.getItem(chatThreadKey());
+  const first = tabPrefs.getItem(chatThreadKey());
   const start = messages.findIndex(m => m.id === first);
   return start < 0 ? [] : messages.slice(Math.max(start, messages.length - 4)).map(m => m.id);
 }
 
 function canEdit() {
-  return state.bootstrap?.user.role !== "viewer";
+  return isStudioAdmin() || state.bootstrap?.user.role === "editor";
 }
 
 function needsConnection() {
@@ -2121,9 +1982,9 @@ function paintChatStatus() {
     check.onclick = () => void followChat();
     error.append(check);
   }
-  document.getElementById("chat-destination")!.textContent = previewRequired ? "Ask the owner to enable Safe Preview to edit."
+  document.getElementById("chat-destination")!.textContent = "Connected chat. " + (previewRequired ? "Ask the owner to enable Safe Preview to edit."
     : c.liveHeld ? "Live version held. Changes stay in preview."
-    : c.publishMode === "safe" ? "Preview first. Publish when ready." : "Instant Live publishes after checks pass.";
+    : c.publishMode === "safe" ? "Preview first. Publish when ready." : "Instant Live publishes after checks pass.");
 }
 
 function setTerminal(open: boolean) {
@@ -2134,10 +1995,7 @@ function setTerminal(open: boolean) {
   panel.hidden = !open;
   panel.parentElement!.classList.toggle("with-terminal",open);
   document.getElementById("toggle-terminal")!.setAttribute("aria-expanded", String(open));
-  if (open) {
-    if (!wbXterm) mountWorkbenchTerminal();
-    else wbFitAddon?.fit();
-  }
+  if (open && state.wbActiveSessionId && !wbXterm) void mountWorkbenchTerminal();
 }
 
 function suggestTask(text: string) {
@@ -2214,8 +2072,9 @@ function renderDesignTab(main: HTMLElement): void {
           <section id="terminal-panel" class="workbench-pane" aria-label="Studio terminal" hidden>
           <div id="wb-tabs-slot" class="workbench-tabs"></div>
           <div class="workbench-actions">
-            <button type="button" class="wb-chip" id="btn-wb-sandbox" title="Open a temporary Linux copy of the draft with LuaJIT and SQLite. No network or saved edits.">Offline shell</button>
             <button type="button" class="wb-chip" id="btn-wb-isolate" title="Choose an agent in a separate Linux guest or review its changes">Isolate</button>
+            <button type="button" class="wb-chip" id="btn-wb-sandbox">Offline shell</button>
+            <button type="button" class="wb-icon-btn" id="btn-wb-connect">Connected shell</button>
             <small id="wb-offline-hint" hidden>64 MiB, Temporary copy, Resets after 5 min idle</small>
             ${WORKBENCH_CLI_LAUNCHERS.map(
               (cli) => `
@@ -2232,6 +2091,11 @@ function renderDesignTab(main: HTMLElement): void {
             <input id="wb-image-file-input" type="file" accept="image/*" style="display:none;" />
           </div>
           <div id="wb-url-slot"></div>
+          <div class="terminal-choice">
+            <strong>Isolate an agent</strong>
+            <p>Work in a temporary copy with a separate sign-in. Review changes before applying them.</p>
+            <p>The offline shell has no network. The connected admin shell has direct access to the draft and the site’s AI accounts.</p>
+          </div>
           <div id="workbench-xterm" class="workbench-xterm-wrap"></div>
           <div class="workbench-drop-overlay" aria-hidden="true">
             ${icon("upload", 24)}
@@ -2240,10 +2104,10 @@ function renderDesignTab(main: HTMLElement): void {
           </div>
           <div class="workbench-keys-bar">
             <div class="workbench-keys-group">
-              <button type="button" class="wb-key-btn" data-wb-key="up" title="Arrow Up">&uarr;</button>
-              <button type="button" class="wb-key-btn" data-wb-key="down" title="Arrow Down">&darr;</button>
-              <button type="button" class="wb-key-btn" data-wb-key="left" title="Arrow Left">&larr;</button>
-              <button type="button" class="wb-key-btn" data-wb-key="right" title="Arrow Right">&rarr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="up" aria-label="Arrow Up" title="Arrow Up">&uarr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="down" aria-label="Arrow Down" title="Arrow Down">&darr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="left" aria-label="Arrow Left" title="Arrow Left">&larr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="right" aria-label="Arrow Right" title="Arrow Right">&rarr;</button>
               <button type="button" class="wb-key-btn" data-wb-key="tab" title="Tab">Tab</button>
               <button type="button" class="wb-key-btn" data-wb-key="enter" title="Enter">Enter</button>
               <button type="button" class="wb-key-btn" data-wb-key="esc" title="Escape">Esc</button>
@@ -2261,7 +2125,7 @@ function renderDesignTab(main: HTMLElement): void {
           <div class="preview-stage">
             <div id="preview-device-frame" class="preview-device vp-${escapeHtml(state.viewport)}">
               <div id="preview-chrome-root" class="preview-chrome"></div>
-              <iframe id="preview-iframe" class="preview-iframe" title="Draft preview" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
+              <iframe id="preview-iframe" class="preview-iframe" title="Draft preview" sandbox="allow-scripts allow-forms allow-same-site-none-cookies"></iframe>
             </div>
           </div>
         </section>
@@ -2277,6 +2141,7 @@ function renderDesignTab(main: HTMLElement): void {
       renderMobilePaneSwitch();
     };
     void checks.refresh();
+    document.getElementById("btn-wb-connect")?.addEventListener("click", () => attachWorkbenchSession("main"));
     document.getElementById("btn-wb-isolate")?.addEventListener("click", () => {
       const id = state.wbActiveSessionId;
       if (guestAgent(id)) {
@@ -2391,14 +2256,10 @@ function renderDesignTab(main: HTMLElement): void {
       }, 150);
     });
 
-    document.getElementById("preview-iframe")?.addEventListener("load", () => {
+    const preview = getPreviewIframe();
+    preview?.addEventListener("load", () => {
+      initPreview(preview);
       void showPreviewStatus();
-      if (state.pickerEnabled || textMode) {
-        sendPickerStateToIframe();
-      }
-      if (state.appearanceOpen) {
-        sendLiveThemeToIframe(state.draftTheme);
-      }
     });
   }
 
@@ -2497,6 +2358,7 @@ function renderActivityGroupHtml(cards: ActivityCard[]): string {
   `;
 }
 
+const messageNodes = new WeakMap<ChatMessageRecord, {node: HTMLElement; cards: ActivityCard[]}>();
 function renderChatFeed(): void {
   const feed = document.getElementById("chat-feed");
   const b = state.bootstrap;
@@ -2519,11 +2381,9 @@ function renderChatFeed(): void {
     return;
   }
   document.getElementById("btn-setup")?.remove();
-  const parts: string[] = [];
-
-  for (const msg of messages) {
+  function markup(msg: ChatMessageRecord, runCards: ActivityCard[]) {
     if (msg.role === "user") {
-      parts.push(`
+      return `
         <div class="msg-user">
           ${
             msg.selectedElement
@@ -2532,20 +2392,15 @@ function renderChatFeed(): void {
           }
           <div>${formatSafeRichText(msg.content)}</div>
         </div>
-      `);
-      continue;
+      `;
     }
 
     if (msg.role === "system") {
-      parts.push(`<div class="msg-system">${formatSafeRichText(msg.content)}</div>`);
-      continue;
+      return `<div class="msg-system">${formatSafeRichText(msg.content)}</div>`;
     }
 
-    const runCards = msg.runId ? cardsByRun.get(msg.runId) ?? [] : [];
-
-
     const article=msg.commitSha && msg.content.match(/\n(\/static\/journal\/[a-z0-9-]+\.html)$/)?.[1];
-    parts.push(`
+    return `
       <article class="msg-assistant">
         <div class="msg-meta">
           <span class="msg-author">ALOHA</span>
@@ -2555,7 +2410,7 @@ function renderChatFeed(): void {
           </span>
         </div>
         <div class="msg-body">${formatSafeRichText(article?msg.content.slice(0,-article.length):msg.content,true)}</div>
-        ${article?`<button class="btn" data-open-article="${article}">Preview article</button>`:""}
+        ${article?`<button type="button" class="btn" data-open-article="${article}">Preview article</button>`:""}
         ${runCards.length ? `<details><summary>Show steps</summary>${renderActivityGroupHtml(runCards)}</details>` : ""}
         ${
           msg.commitSha
@@ -2569,21 +2424,33 @@ function renderChatFeed(): void {
             : ""
         }
       </article>
-    `);
+    `;
   }
-
-  feed.innerHTML = parts.join("");
+  const template = document.createElement("template");
+  for (const [index, msg] of messages.entries()) {
+    const cards = msg.runId ? cardsByRun.get(msg.runId) ?? [] : [];
+    const cached = messageNodes.get(msg);
+    let node = cached?.node;
+    if (!cached || !node || cached.cards.length !== cards.length || cards.some((card, i) => cached.cards[i] !== card)) {
+      template.innerHTML = markup(msg, cards);
+      node = template.content.firstElementChild as HTMLElement;
+      if (cached?.node.querySelector("details[open]")) node.querySelector("details")?.setAttribute("open", "");
+      messageNodes.set(msg, {node, cards});
+    }
+    if (feed.children[index] !== node) feed.insertBefore(node, feed.children[index] ?? null);
+  }
+  while (feed.childElementCount > messages.length) feed.lastElementChild?.remove();
 
   feed.querySelectorAll<HTMLButtonElement>("[data-open-article]").forEach(button=>button.onclick=()=>{
     setPreviewRoute(button.dataset.openArticle!);
     if(phoneLayout.matches){state.mobilePane="preview";renderMobilePaneSwitch();}
     syncPreviewIframeSrc(true);renderPreviewChrome();
   });
-  feed.querySelectorAll<HTMLButtonElement>("[data-inspect-sha]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const sha = btn.dataset.inspectSha ?? "";
+  feed.querySelectorAll<HTMLButtonElement>("[data-inspect-sha]").forEach(btn => {
+    btn.onclick = () => {
+      const sha = btn.dataset.inspectSha;
       if (sha) void openDiffInExpert(sha);
-    });
+    };
   });
 
   if (wasNearBottom || trackingChat) {
@@ -2659,7 +2526,7 @@ async function followChat() {
       b.checkpoints = updated.checkpoints;
       b.config = updated.config;
       b.health = updated.health;
-      sessionStorage.removeItem(chatStorageKey());
+      tabPrefs.removeItem(chatStorageKey());
       if (job.status !== "completed") chatError = job.error || "The task stopped. Check History before trying again.";
       renderTopbar();
       if (job.status === "completed") reloadPreviewIframe();
@@ -2668,7 +2535,7 @@ async function followChat() {
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
       chatError = "No matching job found. Check History before sending again.";
-      sessionStorage.removeItem(chatStorageKey());
+      tabPrefs.removeItem(chatStorageKey());
       return;
     }
   } finally {
@@ -2716,8 +2583,8 @@ async function submitChatForm(task?:Task): Promise<void> {
   jobStage = {stage:attachments.length ? "Sending files" : "Sending request"};
   // Record the server's deterministic message ID before the POST. A reload may
   // interrupt response parsing after the server has already accepted the message.
-  sessionStorage.setItem(thread, contextIds[0] ?? "chat:" + id);
-  sessionStorage.setItem(chatStorageKey(), id);
+  tabPrefs.setItem(thread, contextIds[0] ?? "chat:" + id);
+  tabPrefs.setItem(chatStorageKey(), id);
   trackingChat = true;
   chatError = "";
   paintChatStatus();
@@ -2730,7 +2597,7 @@ async function submitChatForm(task?:Task): Promise<void> {
     });
     if (result.userMessage) {
       b.messages = upsertById(b.messages, result.userMessage);
-      sessionStorage.setItem(thread, contextIds[0] ?? result.userMessage.id);
+      tabPrefs.setItem(thread, contextIds[0] ?? result.userMessage.id);
     }
     acceptChat(id);
   } catch (err) {
@@ -2739,7 +2606,7 @@ async function submitChatForm(task?:Task): Promise<void> {
       submittedChat = null;
       jobStage = undefined;
       started = 0;
-      sessionStorage.removeItem(chatStorageKey());
+      tabPrefs.removeItem(chatStorageKey());
       return;
     }
     // The server may already be working. Only query this exact request.
@@ -2766,7 +2633,7 @@ function renderPreviewToolbar(): void {
       <button id="btn-edit-text" type="button" class="btn ${textMode?"btn-primary":""}" aria-label="Edit text" aria-pressed="${textMode}" ${canEdit()?"":"disabled"} title="Edit text directly in the preview">
         ${icon("edit",14)}<span class="btn-label-desktop">Edit text</span>
       </button>
-      <button id="btn-click-to-edit" ${canEdit() ? "" : "disabled"} type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Select an element to attach it to your message">
+      <button id="btn-click-to-edit" aria-pressed="${state.pickerEnabled}" ${canEdit() ? "" : "disabled"} type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Select an element to attach it to your message">
         ${icon("mouse-pointer", 14)}
         <span>${state.pickerEnabled ? "Picking…" : 'Pick<span class="btn-label-desktop"> Element</span>'}</span>
       </button>
@@ -2783,13 +2650,13 @@ function renderPreviewToolbar(): void {
 
     <div class="preview-toolbar-group">
       <div class="segmented" role="group" aria-label="Preview viewport">
-        <button type="button" class="seg-btn ${state.viewport === "desktop" ? "is-active" : ""}" data-vp="desktop" title="Desktop viewport">
+        <button type="button" class="seg-btn ${state.viewport === "desktop" ? "is-active" : ""}" data-vp="desktop" aria-pressed="${state.viewport === "desktop"}" aria-label="Desktop viewport" title="Desktop viewport">
           ${icon("monitor", 14)}
         </button>
-        <button type="button" class="seg-btn ${state.viewport === "tablet" ? "is-active" : ""}" data-vp="tablet" title="Tablet viewport">
+        <button type="button" class="seg-btn ${state.viewport === "tablet" ? "is-active" : ""}" data-vp="tablet" aria-pressed="${state.viewport === "tablet"}" aria-label="Tablet viewport" title="Tablet viewport">
           ${icon("tablet", 14)}
         </button>
-        <button type="button" class="seg-btn ${state.viewport === "mobile" ? "is-active" : ""}" data-vp="mobile" title="Mobile viewport">
+        <button type="button" class="seg-btn ${state.viewport === "mobile" ? "is-active" : ""}" data-vp="mobile" aria-pressed="${state.viewport === "mobile"}" aria-label="Mobile viewport" title="Mobile viewport">
           ${icon("smartphone", 14)}
         </button>
       </div>
@@ -2833,7 +2700,8 @@ function renderPreviewToolbar(): void {
   document.getElementById("preview-route-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = (document.getElementById("preview-route-input") as HTMLInputElement).value.trim() || "/";
-    state.previewRoute = val.startsWith("/") ? val : `/${val}`;
+    setPreviewRoute(val);
+    (document.getElementById("preview-route-input") as HTMLInputElement).value = state.previewRoute;
     syncPreviewIframeSrc(true);
     renderPreviewChrome();
   });
@@ -2929,6 +2797,12 @@ function openSideDrawer(kind: SideDrawerKind): void {
 }
 
 function renderSideDrawer(): void {
+  renderLayer("drawer-root", buildSideDrawer, () => {
+    if (state.appearanceOpen) closeAppearanceDrawer();
+    else openSideDrawer(null);
+  });
+}
+function buildSideDrawer(): void {
   const root = document.getElementById("drawer-root");
   if (!root) return;
   if (state.appearanceOpen) {
@@ -3007,38 +2881,51 @@ description: Safely evolve SQLite tables with idempotent migrations and paramete
   }
 ];
 
+let skillsRequest = 0;
+const unsavedSkills = new Map<string, string>();
 async function loadSkillsDrawerData(): Promise<void> {
+  const revision = ++skillsRequest;
   state.skillsLoading = true;
   renderSideDrawer();
   try {
     const list = await studioApi.listSkills();
+    if (revision !== skillsRequest) return;
     state.skillsList = list.skills;
     state.skillsHasAgentsMd = list.hasAgentsMd;
     const slugToLoad = state.activeSkillSlug || "__agents__";
     const res = await studioApi.getSkillContent(slugToLoad);
+    if (revision !== skillsRequest) return;
     state.activeSkillSlug = slugToLoad;
-    state.activeSkillContent = res.content;
+    state.activeSkillContent = unsavedSkills.get(slugToLoad) ?? res.content;
   } catch (err) {
+    if (revision !== skillsRequest) return;
     addToast(err instanceof Error ? err.message : "Failed to load skills.", "danger");
   } finally {
-    state.skillsLoading = false;
-    if (state.skillsDrawerOpen) renderSideDrawer();
+    if (revision === skillsRequest) {
+      state.skillsLoading = false;
+      if (state.skillsDrawerOpen) renderSideDrawer();
+    }
   }
 }
 
 async function selectSkillSlug(slug: string): Promise<void> {
+  const revision = ++skillsRequest;
   state.activeSkillSlug = slug;
   state.skillsLoading = true;
   renderSideDrawer();
   try {
     const res = await studioApi.getSkillContent(slug);
-    state.activeSkillContent = res.content;
+    if (revision !== skillsRequest) return;
+    state.activeSkillContent = unsavedSkills.get(slug) ?? res.content;
   } catch (err) {
-    state.activeSkillContent = "";
+    if (revision !== skillsRequest) return;
+    state.activeSkillContent = unsavedSkills.get(slug) ?? "";
     addToast(err instanceof Error ? err.message : "Failed to load skill.", "danger");
   } finally {
-    state.skillsLoading = false;
-    if (state.skillsDrawerOpen) renderSideDrawer();
+    if (revision === skillsRequest) {
+      state.skillsLoading = false;
+      if (state.skillsDrawerOpen) renderSideDrawer();
+    }
   }
 }
 
@@ -3046,7 +2933,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
   const isAgents = state.activeSkillSlug === "__agents__";
   root.innerHTML = `
     <div id="side-drawer-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel" role="dialog" aria-label="Skills & AGENTS.md Manager" style="width:min(540px,100vw);">
+      <aside class="drawer-panel" aria-label="Skills & AGENTS.md Manager" style="width:min(540px,100vw);">
         <div class="drawer-head">
           <div>
             <h2 class="card-title">Skills &amp; AGENTS.md</h2>
@@ -3076,7 +2963,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
           </div>
 
           <form id="skill-create-form" style="display:flex;gap:8px;">
-            <input id="skill-new-slug" class="input mono" type="text" placeholder="new-skill-slug (e.g. newsletter-helper)" style="flex:1;" />
+            <input id="skill-new-slug" aria-label="New skill name" class="input mono" type="text" placeholder="new-skill-slug (e.g. newsletter-helper)" style="flex:1;" />
             <button type="submit" class="btn btn-sm">
               ${icon("plus", 12)}
               <span>New Skill</span>
@@ -3104,7 +2991,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
               ? `<button id="btn-skill-delete" type="button" class="btn btn-danger btn-sm">${icon("trash", 13)} Delete</button>`
               : `<span style="font-size:11.5px;color:var(--ink-muted);">Workspace-wide agent rules</span>`
           }
-          <button id="btn-skill-save" type="button" class="btn btn-primary" ${state.skillsSaving ? "disabled" : ""}>
+          <button id="btn-skill-save" type="button" class="btn btn-primary" ${state.skillsSaving || state.skillsLoading ? "disabled" : ""}>
             ${icon("check", 14)}
             <span>${state.skillsSaving ? "Saving…" : "Save"}</span>
           </button>
@@ -3165,16 +3052,24 @@ function renderSkillsDrawer(root: HTMLElement): void {
     });
   });
 
+  document.getElementById("skill-editor-textarea")?.addEventListener("input", e => {
+    state.activeSkillContent = (e.target as HTMLTextAreaElement).value;
+    unsavedSkills.set(state.activeSkillSlug, state.activeSkillContent);
+  });
   document.getElementById("btn-skill-save")?.addEventListener("click", async () => {
     const content = (document.getElementById("skill-editor-textarea") as HTMLTextAreaElement).value;
+    if (state.skillsLoading || state.skillsSaving) return;
+    const slug = state.activeSkillSlug;
+    state.activeSkillContent = content;
+    unsavedSkills.set(slug, content);
     state.skillsSaving = true;
     renderSideDrawer();
     try {
-      await studioApi.saveSkill(state.activeSkillSlug, content);
+      await studioApi.saveSkill(slug, content);
+      if (unsavedSkills.get(slug) === content) unsavedSkills.delete(slug);
       const list = await studioApi.listSkills();
       state.skillsList = list.skills;
-      state.activeSkillContent = content;
-      addToast(`Saved ${state.activeSkillSlug === "__agents__" ? "AGENTS.md" : state.activeSkillSlug}.`, "success");
+      addToast(`Saved ${slug === "__agents__" ? "AGENTS.md" : slug}.`, "success");
     } catch (err) {
       addToast(err instanceof Error ? err.message : "Failed to save.", "danger");
     } finally {
@@ -3186,7 +3081,9 @@ function renderSkillsDrawer(root: HTMLElement): void {
   document.getElementById("btn-skill-delete")?.addEventListener("click", async () => {
     if (isAgents) return;
     try {
-      await studioApi.deleteSkill(state.activeSkillSlug);
+      const slug = state.activeSkillSlug;
+      await studioApi.deleteSkill(slug);
+      unsavedSkills.delete(slug);
       const list = await studioApi.listSkills();
       state.skillsList = list.skills;
       state.activeSkillSlug = "__agents__";
@@ -3220,7 +3117,7 @@ function renderHealDrawer(root: HTMLElement): void {
 
   root.innerHTML = `
     <div id="side-drawer-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel" role="dialog" aria-label="Self-Healing & Guard Activity Log" style="width:min(540px,100vw);">
+      <aside class="drawer-panel" aria-label="Self-Healing & Guard Activity Log" style="width:min(540px,100vw);">
         <div class="drawer-head">
           <div>
             <h2 class="card-title">Self-Healing &amp; Guard Log</h2>
@@ -3371,7 +3268,7 @@ function renderHealDrawer(root: HTMLElement): void {
 function renderGuideDrawer(root: HTMLElement): void {
   root.innerHTML = `
     <div id="side-drawer-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel" role="dialog" aria-label="Quick Start Guide">
+      <aside class="drawer-panel" aria-label="Quick Start Guide">
         <div class="drawer-head">
           <div>
             <h2 class="card-title">ALOHA Quick Start</h2>
@@ -3404,7 +3301,7 @@ function renderGuideDrawer(root: HTMLElement): void {
             <div>
               <button id="btn-guide-launch-agy" type="button" class="btn btn-primary btn-sm">
                 ${icon("terminal", 12)}
-                <span>Open agy in Terminal</span>
+                <span>Choose isolated agent</span>
               </button>
             </div>
           </div>
@@ -3446,9 +3343,7 @@ function renderGuideDrawer(root: HTMLElement): void {
     openSideDrawer(null);
     switchPrimaryTab("design");
     setTerminal(true);
-    const agy = WORKBENCH_CLI_LAUNCHERS[0];
-    if (agy) void launchWorkbenchCli(agy);
-    wbXterm?.focus();
+    document.getElementById("btn-wb-isolate")?.click();
   });
 }
 
@@ -3485,7 +3380,7 @@ function renderAppearanceDrawer(): void {
 
   root.innerHTML = `
     <div id="appearance-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel" role="dialog" aria-label="Appearance Settings">
+      <aside class="drawer-panel" aria-label="Appearance Settings">
         <div class="drawer-head">
           <div>
             <h2 class="card-title">Appearance (Aussehen)</h2>
@@ -3714,7 +3609,7 @@ function renderAppearanceDrawer(): void {
 
   document.getElementById("btn-save-appearance")?.addEventListener("click", async () => {
     state.appearanceSaving = true;
-    renderAppearanceDrawer();
+    renderSideDrawer();
     try {
       const res = await studioApi.saveAppearance(state.draftTheme);
       b.theme = normalizeThemeTokens(res.theme);
@@ -3728,12 +3623,12 @@ function renderAppearanceDrawer(): void {
       renderTopbar();
       renderPreviewToolbar();
       renderPreviewChrome();
-      renderAppearanceDrawer();
+      renderSideDrawer();
       reloadPreviewIframe();
       addToast("Appearance saved (€0.00) and recorded in Time Machine.", "success");
     } catch (err) {
       state.appearanceSaving = false;
-      renderAppearanceDrawer();
+      renderSideDrawer();
       addToast(err instanceof Error ? err.message : "Failed to save appearance.", "danger");
     }
   });
@@ -3743,7 +3638,7 @@ function updateDraftTheme(next: Partial<ThemeTokens>, rerenderDrawer: boolean): 
   state.draftTheme = normalizeThemeTokens(next);
   sendLiveThemeToIframe(state.draftTheme);
   if (rerenderDrawer) {
-    renderAppearanceDrawer();
+    renderSideDrawer();
     return;
   }
   const preview = document.getElementById("theme-mini-preview");
@@ -3776,7 +3671,8 @@ function closeAppearanceDrawer(): void {
     sendLiveThemeToIframe(state.draftTheme);
   }
   renderPreviewToolbar();
-  renderAppearanceDrawer();
+  renderSideDrawer();
+  document.getElementById(drawerTriggerId)?.focus();
 }
 
 // ==================== TAB 2: DATA, USERS & MAIL ====================
@@ -3784,18 +3680,60 @@ function closeAppearanceDrawer(): void {
 type TableReview = {name:string; rows:number; candidate:boolean; brokenLinks:number; references:string[]};
 let reviewedTables: TableReview[] | null = null;
 
-async function refreshDataTab(): Promise<void> {
+type TableSource = "preview" | "live";
+const pageSize = 100;
+let previewTables: TableSchemaInfo[] | null = null;
+let tableSource: TableSource = "live";
+let chosenSource = false;
+let tableOffset = 0;
+let tableRequest = 0;
+let tableLoading = false;
+let tableError = "";
+let transferReport = "";
+
+function currentTables() {
+  return tableSource === "preview" ? (previewTables ?? []) : state.tables;
+}
+
+function selectTable(source: TableSource, requested = "") {
+  ++tableRequest;
+  tableSource = source;
+  const list = currentTables();
+  const preferred = list.find(t => t.name === requested) ?? list.find(t => !t.name.startsWith("_aloha_")) ?? list[0];
+  state.selectedTable = preferred?.name ?? "";
+  state.tableSearch = "";
+  tableOffset = 0;
+  clearTableRows();
+}
+
+function clearTableRows() {
+  tableError = "";
+  tableLoading = false;
+  state.tableRows = [];
+  state.tableTotal = 0;
+  state.editingRowPk = null;
+  state.editingRowDraft = {};
+}
+
+async function refreshDataTab(importedTable?: string): Promise<void> {
+  if (state.dataLoading) return;
+  if (importedTable === undefined) transferReport = "";
   state.dataLoading = true;
+  ++tableRequest;
+  clearTableRows();
   renderMainBody();
   try {
-    const [tables, users, mail, review] = await Promise.all([
+    const admin = isStudioAdmin();
+    const [tables, preview, users, mail, review] = await Promise.all([
       studioApi.listTables(),
+      admin ? studioApi.listTables("preview").catch(() => null) : null,
       studioApi.listUsers(),
       studioApi.getMailFeed(),
       requestJson<TableReview[]>("/api/data/review").catch(()=>null)
     ]);
     reviewedTables = review;
     state.tables = tables;
+    previewTables = preview;
     state.users = users;
     state.mailLogs = mail.logs;
     if (state.bootstrap && mail.mailEnabled !== undefined) {
@@ -3803,13 +3741,12 @@ async function refreshDataTab(): Promise<void> {
       if (mail.mailFrom) state.bootstrap.config.mailFrom = mail.mailFrom;
       if (mail.mailTo) state.bootstrap.config.mailTo = mail.mailTo;
     }
-    if (!state.selectedTable && tables.length > 0) {
-      const preferred = tables.find((t) => !t.name.startsWith("_aloha_")) ?? tables[0];
-      state.selectedTable = preferred.name;
+    const preferPreview = state.bootstrap?.config.accessMode === "only_me" && (preview === null || preview.length > 0 || !tables.length);
+    const source = !admin ? "live" : chosenSource ? tableSource : preferPreview ? "preview" : "live";
+    if (importedTable || source !== tableSource || !currentTables().some(t => t.name === state.selectedTable)) {
+      selectTable(source, importedTable);
     }
-    if (state.selectedTable) {
-      await loadSelectedTableRows();
-    }
+    if (state.selectedTable) await loadSelectedTableRows();
     state.dataLoaded = true;
   } catch (err) {
     addToast(err instanceof Error ? err.message : "Failed to load Data, Users & Mail.", "danger");
@@ -3821,14 +3758,35 @@ async function refreshDataTab(): Promise<void> {
 
 async function loadSelectedTableRows(): Promise<void> {
   if (!state.selectedTable) return;
-  const res = await studioApi.getTableRows(state.selectedTable, {
-    search: state.tableSearch || undefined,
-    limit: 150
-  });
-  state.tableRows = res.rows;
-  state.tableTotal = res.total;
-  state.editingRowPk = null;
-  state.editingRowDraft = {};
+  const revision = ++tableRequest;
+  clearTableRows();
+  tableLoading = true;
+  try {
+    const res = await studioApi.getTableRows(state.selectedTable, {
+      source: tableSource,
+      search: state.tableSearch || undefined,
+      offset: tableOffset,
+      limit: pageSize
+    });
+    if (revision !== tableRequest) return;
+    state.tableRows = res.rows;
+    state.tableTotal = res.total;
+  } catch (err) {
+    if (revision !== tableRequest) return;
+    tableError = err instanceof Error ? err.message : "Failed to load table rows.";
+  } finally {
+    if (revision === tableRequest) tableLoading = false;
+  }
+}
+
+async function showTable(focus: string) {
+  const loaded = loadSelectedTableRows();
+  const revision = tableRequest;
+  renderMainBody();
+  await loaded;
+  if (revision !== tableRequest || state.activeTab !== "data" || state.dataSubTab !== "tables") return;
+  renderMainBody();
+  document.querySelector<HTMLElement>(focus)?.focus({preventScroll:true});
 }
 
 function renderDataTab(main: HTMLElement): void {
@@ -3841,7 +3799,7 @@ function renderDataTab(main: HTMLElement): void {
         <div class="page-header">
           <div>
             <h1 class="page-title">${state.bootstrap?.standalone ? "Data &amp; Users" : "Data, Users &amp; Cloudron Mail"}</h1>
-            <p class="page-subtitle">Manage registered app users and inspect or edit tables.</p>
+            <p class="page-subtitle">Manage registered app users and inspect site data.</p>
           </div>
           <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
             <div class="subtabs" role="tablist" aria-label="Data subsections">
@@ -3853,7 +3811,7 @@ function renderDataTab(main: HTMLElement): void {
               <button type="button" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
                 ${icon("table", 14)}
                 <span>Tables</span>
-                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.tables.length)}</span>
+                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(currentTables().length)}</span>
               </button>
               <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
                 ${icon("mail", 14)}
@@ -3865,7 +3823,7 @@ function renderDataTab(main: HTMLElement): void {
                 <span>Ops</span>
               </button>
             </div>
-            <button id="btn-refresh-data" type="button" class="btn" title="Refresh data" ${state.dataLoading ? "disabled" : ""}>
+            <button id="btn-refresh-data" type="button" class="btn" aria-label="Refresh data" title="Refresh data" ${state.dataLoading ? "disabled" : ""}>
               ${icon("refresh", 14)}
             </button>
           </div>
@@ -3905,7 +3863,7 @@ function renderDataTab(main: HTMLElement): void {
   else {
     const opsHost = main.querySelector<HTMLElement>("#ops-subtab-host");
     if (opsHost) {
-      void mountOpsSubtab(opsHost, b.user.role ?? "admin", {
+      void mountOpsSubtab(opsHost, b.user.role ?? "viewer", {
         notify: (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info"),
         onPreviewReload: () => reloadPreviewIframe()
       });
@@ -3913,17 +3871,12 @@ function renderDataTab(main: HTMLElement): void {
   }
 }
 
+function userMatches(user: AppUserSummary, query: string) {
+  return !query || [user.email, user.display_name, user.role].some(value => value?.toLowerCase().includes(query));
+}
 function renderUsersSubtabHtml(): string {
   const q = state.userSearch.trim().toLowerCase();
-  const filtered = q
-    ? state.users.filter(
-        (u) =>
-          u.email.toLowerCase().includes(q) ||
-          u.display_name.toLowerCase().includes(q) ||
-          u.role.toLowerCase().includes(q)
-      )
-    : state.users;
-
+  const matches = (user: AppUserSummary) => userMatches(user, q);
   return `
     <div class="card">
       <div class="card-header">
@@ -3934,7 +3887,7 @@ function renderUsersSubtabHtml(): string {
         <div class="toolbar-actions">
           <div class="search-box">
             ${icon("search", 14)}
-            <input id="users-search-input" class="input" type="search" value="${escapeHtml(state.userSearch)}" placeholder="Search name, email, role…" />
+            <input id="users-search-input" aria-label="Search users" class="input" type="search" value="${escapeHtml(state.userSearch)}" placeholder="Search name, email, role…" />
           </div>
           <button id="btn-open-create-user" type="button" class="btn btn-primary">
             ${icon("plus", 14)}
@@ -3943,11 +3896,8 @@ function renderUsersSubtabHtml(): string {
         </div>
       </div>
 
-      ${
-        filtered.length === 0
-          ? `<div class="empty-state">No users found${q ? ` matching "${escapeHtml(q)}"` : ""}.</div>`
-          : `
-        <div class="data-table-wrap">
+      <div class="empty-state" id="no-users" role="status" ${state.users.some(matches) ? "hidden" : ""}>No users found.</div>
+      <div class="data-table-wrap" id="users-table" ${state.users.some(matches) ? "" : "hidden"}>
           <table class="data-table">
             <thead>
               <tr>
@@ -3960,10 +3910,10 @@ function renderUsersSubtabHtml(): string {
               </tr>
             </thead>
             <tbody>
-              ${filtered
+              ${state.users
                 .map(
                   (u) => `
-                <tr>
+                <tr ${matches(u) ? "" : "hidden"}>
                   <td>
                     <div style="font-weight:600;">${escapeHtml(u.display_name || "Unnamed")}</div>
                     <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(u.email)}</div>
@@ -3999,8 +3949,6 @@ function renderUsersSubtabHtml(): string {
             </tbody>
           </table>
         </div>
-      `
-      }
     </div>
   `;
 }
@@ -4008,13 +3956,14 @@ function renderUsersSubtabHtml(): string {
 function bindUsersEvents(main: HTMLElement): void {
   document.getElementById("users-search-input")?.addEventListener("input", (e) => {
     state.userSearch = (e.target as HTMLInputElement).value;
-    const caret = (e.target as HTMLInputElement).selectionStart ?? state.userSearch.length;
-    renderMainBody();
-    const inp = document.getElementById("users-search-input") as HTMLInputElement | null;
-    if (inp) {
-      inp.focus();
-      inp.setSelectionRange(caret, caret);
-    }
+    const query = state.userSearch.trim().toLowerCase();
+    let any = false;
+    main.querySelectorAll<HTMLTableRowElement>("#users-table tbody tr").forEach((row, index) => {
+      row.hidden = !userMatches(state.users[index], query);
+      any ||= !row.hidden;
+    });
+    document.getElementById("users-table")!.hidden = !any;
+    document.getElementById("no-users")!.hidden = any;
   });
 
   document.getElementById("btn-open-create-user")?.addEventListener("click", () => {
@@ -4086,7 +4035,7 @@ function bindUsersEvents(main: HTMLElement): void {
 }
 
 function getSelectedTableSchema(): TableSchemaInfo | undefined {
-  return state.tables.find((t) => t.name === state.selectedTable);
+  return currentTables().find((t) => t.name === state.selectedTable);
 }
 
 function getRowPk(schema: TableSchemaInfo | undefined, row: Record<string, unknown>, idx: number): { pkCol: string; pkVal: unknown } {
@@ -4103,6 +4052,10 @@ function getRowPk(schema: TableSchemaInfo | undefined, row: Record<string, unkno
 }
 
 function renderTablesSubtabHtml(): string {
+  const preview = tableSource === "preview";
+  const writable = !preview && canEdit();
+  const tables = currentTables();
+  const unavailable = preview && !previewTables;
   const schema = getSelectedTableSchema();
   const rawCols =
     schema?.columns.length
@@ -4111,26 +4064,39 @@ function renderTablesSubtabHtml(): string {
         ? Object.keys(state.tableRows[0]).map((name) => ({ name, type: "TEXT", pk: name === "id", notnull: false }))
         : [];
   const cols = rawCols.filter((c) => c.name !== "_aloha_rowid");
-  const flagged = reviewedTables?.filter(t => t.candidate || t.brokenLinks);
-  const selected = flagged?.find(t=>t.name===schema?.name);
+  const flagged = preview ? undefined : reviewedTables?.filter(t => t.candidate || t.brokenLinks);
+  const selected = isStudioAdmin() ? flagged?.find(t=>t.name===schema?.name) : undefined;
 
   return `
-    <div style="display:flex;flex-direction:column;gap:14px;">
-      ${isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
-      ${!flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
+    <div class="table-browser">
+      <div class="toolbar-row">
+        ${isStudioAdmin() ? `
+          <div class="subtabs" role="group" aria-label="Database">
+            <button type="button" class="subtab ${preview ? "is-active" : ""}" data-table-source="preview" aria-pressed="${preview}" ${state.dataLoading ? "disabled" : ""}>Preview <span class="tabular">${previewTables?.length ?? "–"}</span></button>
+            <button type="button" class="subtab ${!preview ? "is-active" : ""}" data-table-source="live" aria-pressed="${!preview}" ${state.dataLoading ? "disabled" : ""}>Live SQLite <span class="tabular">${state.tables.length}</span></button>
+          </div>` : ""}
+        <p class="card-desc" role="status">${state.dataLoading ? "Loading tables…" : preview
+          ? "Preview rows are read-only. Publishing does not copy them to Live."
+          : writable ? "Changes to live SQLite data take effect immediately." : "You have read-only access to live SQLite data."}</p>
+      </div>
+      ${state.bootstrap?.config.postgresConfigured ? '<p class="card-desc">This view shows SQLite tables only. PostgreSQL tables and rows are excluded from the counts.</p>' : ""}
+      ${state.dataLoading ? "" : `
+      ${preview && isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
+      ${preview && transferReport ? `<p class="transfer-report" role="status">${escapeHtml(transferReport)}</p>` : ""}
+      ${preview || !isStudioAdmin() ? "" : !flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
         <section class="card card-pad data-review">
           <strong>Review live data</strong>
           <p class="card-desc">These tables have broken links or no direct references in the live app and draft. Check dynamic queries, integrations and backups before removing anything.</p>
-          ${flagged.map(t=>`<button class="btn btn-sm" data-select-table="${escapeHtml(t.name)}">${escapeHtml(t.name)}, ${t.rows} ${t.rows===1 ? "row" : "rows"}, ${t.brokenLinks ? t.brokenLinks+" broken links" : "No reference found"}</button>`).join("")}
+          ${flagged.map(t=>`<button type="button" class="btn btn-sm" data-select-table="${escapeHtml(t.name)}">${escapeHtml(t.name)}, ${t.rows} ${t.rows===1 ? "row" : "rows"}, ${t.brokenLinks ? t.brokenLinks+" broken links" : "No reference found"}</button>`).join("")}
         </section>` : ""}
       <div class="table-pills">
         ${
-          state.tables.length === 0
-            ? `<span class="pill">No tables found yet</span>`
-            : state.tables
+          tables.length === 0
+            ? `<span class="card-desc">${unavailable ? "Preview unavailable. Open the draft and refresh data." : preview ? "No preview tables yet. Open the draft or import sample tables." : "No live SQLite tables found."}</span>`
+            : tables
                 .map(
                   (t) => `
-              <button type="button" class="table-pill ${t.name === state.selectedTable ? "is-active" : ""}" data-select-table="${escapeHtml(t.name)}">
+              <button type="button" class="table-pill ${t.name === state.selectedTable ? "is-active" : ""}" aria-pressed="${t.name === state.selectedTable}" data-select-table="${escapeHtml(t.name)}">
                 <span>${escapeHtml(t.name)}</span>
                 <span class="tabular" style="opacity:0.75;">${escapeHtml(t.rowCount)}</span>
               </button>
@@ -4148,47 +4114,47 @@ function renderTablesSubtabHtml(): string {
             <div>
               <h2 class="card-title">${escapeHtml(schema.name)}</h2>
               ${selected?.candidate && selected.rows <= 2000 ? '<button id="review-cleanup" class="btn btn-sm" type="button">Review table removal</button>' : ""}
-              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"}, ${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
+              <p class="card-desc tabular">${tableLoading || tableError ? "" : `${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"}, `}${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
             </div>
             <div class="toolbar-actions">
               <form id="table-search-form" class="search-box">
                 ${icon("search", 14)}
-                <input id="table-search-input" class="input" type="search" value="${escapeHtml(state.tableSearch)}" placeholder="Filter rows…" />
+                <input id="table-search-input" class="input" type="search" maxlength="256" aria-label="Filter rows" value="${escapeHtml(state.tableSearch)}" placeholder="Filter rows…" />
+                <button class="btn" type="submit">Search</button>
               </form>
-              <button id="btn-add-table-row" type="button" class="btn btn-primary">
+              ${!writable ? "" : `<button id="btn-add-table-row" type="button" class="btn btn-primary">
                 ${icon("plus", 14)}
                 <span>Add Row</span>
               </button>
               <button id="btn-import-csv" type="button" class="btn">
                 ${icon("upload", 14)}
                 <span>Import CSV</span>
-              </button>
-              <button id="btn-export-csv" type="button" class="btn">
+              </button>`}
+              ${preview ? "" : `<button id="btn-export-csv" type="button" class="btn">
                 ${icon("download", 14)}
                 <span>Export CSV</span>
-              </button>
+              </button>`}
             </div>
           </div>
 
           ${
-            state.tableRows.length === 0
-              ? `<div class="empty-state">No rows in <strong>${escapeHtml(schema.name)}</strong>${state.tableSearch ? ` matching "${escapeHtml(state.tableSearch)}"` : ""}.</div>`
-              : `
+            tableLoading ? '<p role="status" class="card-pad">Loading rows…</p>' :
+            tableError ? `<p role="alert" class="card-pad">${escapeHtml(tableError)}</p>` : `
             <div class="data-table-wrap">
-              <table class="data-table">
+              <table class="data-table" aria-label="${preview ? "Preview" : "Live"} rows in ${escapeHtml(schema.name)}">
                 <thead>
                   <tr>
                     ${cols
                       .map(
                         (c) => `
-                      <th>
-                        <span>${escapeHtml(c.name)}</span>
+                      <th scope="col">
+                        <span>${escapeHtml(c.name)}</span> <span class="column-type">${escapeHtml(c.type)}</span>
                         ${c.pk ? '<span class="pk-tag">PK</span>' : ""}
                       </th>
                     `
                       )
                       .join("")}
-                    <th style="text-align:right;">Actions</th>
+                    ${!writable ? "" : '<th scope="col" style="text-align:right;">Actions</th>'}
                   </tr>
                 </thead>
                 <tbody>
@@ -4196,7 +4162,7 @@ function renderTablesSubtabHtml(): string {
                     .map((row, idx) => {
                       const { pkCol, pkVal } = getRowPk(schema, row, idx);
                       const rowKey = `${pkCol}:${String(pkVal)}`;
-                      const isEditing = state.editingRowPk === rowKey;
+                      const isEditing = writable && state.editingRowPk === rowKey;
                       return `
                       <tr>
                         ${cols
@@ -4210,7 +4176,7 @@ function renderTablesSubtabHtml(): string {
                             return `<td title="${escapeHtml(strVal)}">${rawVal === null || rawVal === undefined ? '<span style="color:var(--ink-faint);">NULL</span>' : escapeHtml(strVal)}</td>`;
                           })
                           .join("")}
-                        <td style="text-align:right;">
+                        ${!writable ? "" : `<td style="text-align:right;">
                           ${
                             isEditing
                               ? `
@@ -4221,12 +4187,12 @@ function renderTablesSubtabHtml(): string {
                           `
                               : `
                             <div style="display:inline-flex;gap:5px;">
-                              <button type="button" class="btn btn-sm" data-start-row-edit="${escapeHtml(idx)}" title="Edit row">${icon("edit", 12)}</button>
-                              <button type="button" class="btn btn-sm btn-danger" data-delete-row="${escapeHtml(idx)}" title="Delete row">${icon("trash", 12)}</button>
+                              <button type="button" class="btn btn-sm" data-start-row-edit="${escapeHtml(idx)}" aria-label="Edit row" title="Edit row">${icon("edit", 12)}</button>
+                              <button type="button" class="btn btn-sm btn-danger" data-delete-row="${escapeHtml(idx)}" aria-label="Delete row" title="Delete row">${icon("trash", 12)}</button>
                             </div>
                           `
                           }
-                        </td>
+                        </td>`}
                       </tr>
                     `;
                     })
@@ -4234,18 +4200,65 @@ function renderTablesSubtabHtml(): string {
                 </tbody>
               </table>
             </div>
+            ${!state.tableRows.length ? `<p class="empty-state">${state.tableSearch ? "No matching rows." : "No rows yet."}</p>` : ""}
+            ${tableOffset || state.tableTotal > pageSize ? `
+              <div class="toolbar-row card-pad">
+                <button class="btn" type="button" data-page="-1" ${tableOffset ? "" : "disabled"}>Previous</button>
+                <span class="tabular">${state.tableRows.length ? tableOffset+1 : 0}–${state.tableRows.length ? tableOffset+state.tableRows.length : 0} of ${state.tableTotal}</span>
+                <button class="btn" type="button" data-page="1" ${tableOffset+state.tableRows.length >= state.tableTotal ? "disabled" : ""}>Next</button>
+              </div>` : ""}
           `
           }
         </div>
       `
-          : `<div class="card card-pad empty-state">Select a table above to inspect and edit its records.</div>`
-      }
+          : ""
+      }`}
     </div>
   `;
 }
 
 function bindTablesEvents(main: HTMLElement): void {
-  bindTransfer(main);
+  main.querySelectorAll<HTMLButtonElement>("[data-table-source]").forEach(btn => {
+    btn.onclick = () => {
+      const source = btn.dataset.tableSource === "preview" ? "preview" : "live";
+      if (!isStudioAdmin() || state.dataLoading) return;
+      chosenSource = true;
+      if (source === tableSource) return;
+      transferReport = "";
+      selectTable(source, state.selectedTable);
+      void showTable('[data-table-source][aria-pressed="true"]');
+    };
+  });
+  main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach(btn => {
+    btn.onclick = () => {
+      selectTable(tableSource, btn.dataset.selectTable);
+      void showTable('[data-select-table][aria-pressed="true"]');
+    };
+  });
+  main.querySelectorAll<HTMLButtonElement>("[data-page]").forEach(btn => {
+    btn.onclick = () => {
+      tableOffset = Math.max(0, tableOffset + Number(btn.dataset.page) * pageSize);
+      void showTable("[data-page]:enabled");
+    };
+  });
+  main.querySelector("#table-search-form")?.addEventListener("submit", e => {
+    e.preventDefault();
+    tableOffset = 0;
+    state.tableSearch = main.querySelector<HTMLInputElement>("#table-search-input")!.value.trim();
+    void showTable("#table-search-input");
+  });
+  if (tableSource === "preview") {
+    bindTransfer(main, (name, summary) => {
+      if (tableSource !== "preview" || !main.querySelector("#transfer-file")) {
+        addToast("Imported into Preview. Refresh data to see the latest rows.", "success");
+        return;
+      }
+      chosenSource = true;
+      transferReport = summary;
+      void refreshDataTab(name);
+    });
+    return;
+  }
   main.querySelector<HTMLButtonElement>("#review-cleanup")?.addEventListener("click",async () => {
     const name = state.selectedTable;
     if (!name) return;
@@ -4254,7 +4267,7 @@ function bindTablesEvents(main: HTMLElement): void {
       const url = "/api/data/cleanup";
       const plan = await requestJson<TableReview & {revision:string}>(url,post({name}));
       const confirm = window.prompt(`Remove the live table “${name}” and ALL ${plan.rows} rows, including hidden or filtered rows? Studio will take a database snapshot first. Type the exact table name to confirm.`);
-      if (confirm !== name) return;
+      if (confirm !== name || tableSource !== "live" || name !== state.selectedTable) return;
       const result = await requestJson<{snapshot:string}>(url,post({name,revision:plan.revision,confirm}));
       state.selectedTable = "";
       state.tableRows = [];
@@ -4262,30 +4275,6 @@ function bindTablesEvents(main: HTMLElement): void {
       addToast("Removed table. Backup saved as " + result.snapshot,"success");
     } catch(err) { addToast(err instanceof Error ? err.message : "Cleanup failed.","danger"); }
   });
-  main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.selectedTable = btn.dataset.selectTable ?? "";
-      state.tableSearch = "";
-      try {
-        await loadSelectedTableRows();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to load table rows.", "danger");
-      }
-      renderMainBody();
-    });
-  });
-
-  document.getElementById("table-search-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    state.tableSearch = (document.getElementById("table-search-input") as HTMLInputElement).value.trim();
-    try {
-      await loadSelectedTableRows();
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Filter failed.", "danger");
-    }
-    renderMainBody();
-  });
-
   document.getElementById("btn-add-table-row")?.addEventListener("click", () => {
     const schema = getSelectedTableSchema();
     if (schema) {
@@ -4494,6 +4483,7 @@ function getCheckpointOriginMeta(trigger: string): { label: string; ic: IconName
 }
 
 function renderTimeMachineTab(main: HTMLElement): void {
+  const expanded = new Set(Array.from(main.querySelectorAll<HTMLElement>(".checkpoint-files[open]"), d => d.dataset.checkpoint));
   const b = state.bootstrap;
   if (!b) return;
   const live = b.config.publishedCommitSha;
@@ -4560,7 +4550,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
                           </div>
                           <div class="checkpoint-subject">${escapeHtml(cp.subject)}</div>
                           ${cp.reason ? `<p class="checkpoint-reason"><strong>Why</strong> ${escapeHtml(cp.reason)}</p>` : ""}
-                          ${cp.fileCount === 1 && cp.files?.length ? `<div class="checkpoint-files">1 file, ${escapeHtml(cp.files[0])}</div>` : cp.files?.length ? `<details class="checkpoint-files">
+                          ${cp.fileCount === 1 && cp.files?.length ? `<div class="checkpoint-files">1 file, ${escapeHtml(cp.files[0])}</div>` : cp.files?.length ? `<details class="checkpoint-files" data-checkpoint="${escapeHtml(cp.sha)}" ${expanded.has(cp.sha) ? "open" : ""}>
                             <summary>${escapeHtml(cp.fileCount ?? cp.files.length)} ${cp.fileCount === 1 ? "file" : "files"}, ${escapeHtml(cp.files.slice(0,2).join(", "))}${(cp.fileCount ?? 0)>2 ? " …" : ""}</summary>
                             ${cp.files.map(path=>`<code>${escapeHtml(path)}</code>`).join("")}
                             ${(cp.fileCount ?? 0)>cp.files.length ? "Open Diff to see all changes." : ""}
@@ -4854,6 +4844,10 @@ function renderShareAiTab(main: HTMLElement): void {
                 <input id="settings-agent-review" type="checkbox" ${config.agentConfig.agentReviewEnabled ? "checked" : ""} />
                 <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Turbo publishes fixes automatically.</span>
               </label>
+              <label class="check-row">
+                <input id="settings-auto-heal" type="checkbox" ${config.agentConfig.autoHealEnabled ? "checked" : ""} />
+                <span>Automatically repair runtime errors with AI. This can use the site’s account and change the live site. Leave off for manual intervention.</span>
+              </label>
               <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
                 <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
                 <span>Enable Cloudron Mail</span>
@@ -4959,7 +4953,7 @@ function renderShareAiTab(main: HTMLElement): void {
       opsPanelsHost,
       {
         config: b.config,
-        role: b.user.role ?? "admin",
+        role: b.user.role ?? "viewer",
         appSecrets: b.appSecrets ?? [],
         originIsolation: b.originIsolation
       },
@@ -5067,7 +5061,7 @@ function renderShareAiTab(main: HTMLElement): void {
       const agentReviewEnabled = (document.getElementById("settings-agent-review") as HTMLInputElement).checked;
       const res = await studioApi.saveSettings({
         siteName, allowedInternalHosts, safeMode, mailEnabled,
-        agentConfig: { agentReviewEnabled, terminalAutoRepair: (document.getElementById("terminal-auto-repair") as HTMLInputElement).checked, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
+        agentConfig: { agentReviewEnabled, autoHealEnabled: (document.getElementById("settings-auto-heal") as HTMLInputElement).checked, terminalAutoRepair: (document.getElementById("terminal-auto-repair") as HTMLInputElement).checked, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
       });
       b.config = res.config;
       renderTopbar();
@@ -5127,6 +5121,10 @@ function renderShareAiTab(main: HTMLElement): void {
 // ==================== EXPERT MODE DRAWER (</>) ====================
 
 async function toggleExpertDrawer(): Promise<void> {
+  if (!state.expertOpen) {
+    const dialog = document.getElementById("expert-root");
+    if (dialog) dialog.dataset.restore = document.activeElement?.id || "";
+  }
   state.expertOpen = !state.expertOpen;
   renderTopbar();
   renderExpertDrawer();
@@ -5135,7 +5133,11 @@ async function toggleExpertDrawer(): Promise<void> {
   }
 }
 
+let diffRequest = 0;
+let fileRequest = 0;
+let filePending = false;
 async function openDiffInExpert(sha: string): Promise<void> {
+  const revision = ++diffRequest;
   state.expertOpen = true;
   state.expertTab = "diff";
   state.diffSha = sha;
@@ -5145,12 +5147,14 @@ async function openDiffInExpert(sha: string): Promise<void> {
   renderExpertDrawer();
   try {
     const res = await studioApi.getCheckpointDiff(sha);
-    state.diffText = res.diff;
+    if (revision === diffRequest) state.diffText = res.diff;
   } catch (err) {
-    state.diffText = err instanceof Error ? `Error loading diff: ${err.message}` : "Failed to load diff.";
+    if (revision === diffRequest) state.diffText = err instanceof Error ? `Error loading diff: ${err.message}` : "Failed to load diff.";
   } finally {
-    state.diffLoading = false;
-    if (state.expertOpen && state.expertTab === "diff") renderExpertBody();
+    if (revision === diffRequest) {
+      state.diffLoading = false;
+      if (state.expertOpen && state.expertTab === "diff") renderExpertBody();
+    }
   }
 }
 
@@ -5172,23 +5176,36 @@ async function loadExpertFiles(): Promise<void> {
   }
 }
 
+const unsavedFiles = new Map<string,string>();
 async function openExpertFile(path: string): Promise<void> {
-  state.activeFilePath = path;
+  if (state.fileSaving) return;
+  if (state.activeFileDirty) unsavedFiles.set(state.activeFilePath, state.activeFileContent);
+  const revision = ++fileRequest;
   state.gateResult = null;
+  filePending = true;
   try {
     const res = await studioApi.getFileContent(path);
-    state.activeFileContent = res.content;
-    state.activeFileDirty = false;
+    if (revision !== fileRequest) return;
+    state.activeFilePath = path;
+    state.activeFileContent = unsavedFiles.get(path) ?? res.content;
+    state.activeFileDirty = unsavedFiles.has(path);
   } catch (err) {
-    state.activeFileContent = "";
+    if (revision !== fileRequest) return;
     addToast(err instanceof Error ? err.message : `Failed to load ${path}.`, "danger");
-  }
-  if (state.expertOpen && state.expertTab === "files") {
-    renderExpertBody();
+  } finally {
+    if (revision === fileRequest) {
+      filePending = false;
+      if (state.expertOpen && state.expertTab === "files") renderExpertBody();
+    }
   }
 }
 
 function renderExpertDrawer(): void {
+  renderLayer("expert-root", buildExpertDrawer, () => {
+    if (state.expertOpen) void toggleExpertDrawer();
+  });
+}
+function buildExpertDrawer(): void {
   const root = document.getElementById("expert-root");
   if (!root) return;
 
@@ -5199,7 +5216,7 @@ function renderExpertDrawer(): void {
 
   root.innerHTML = `
     <div id="expert-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel is-wide" role="dialog" aria-label="Expert Mode">
+      <aside class="drawer-panel is-wide" aria-label="Expert Mode">
         <div class="drawer-head">
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
             <span class="expert-title">
@@ -5266,12 +5283,12 @@ function renderExpertBody(): void {
         <div class="expert-file-list" aria-label="Application Files">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 6px;font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;">
             <span class="btn-label-desktop">App Files</span>
-            <select id="expert-file-picker" class="select mono" aria-label="Application file" ${state.files.length ? "" : "disabled"}>
+            <select id="expert-file-picker" class="select mono" aria-label="Application file" ${state.files.length && !state.fileSaving ? "" : "disabled"}>
               ${state.files.map(({ path }) =>
                 `<option value="${escapeHtml(path)}" ${path === state.activeFilePath ? "selected" : ""}>${escapeHtml(path)}</option>`
               ).join("")}
             </select>
-            <button id="btn-refresh-files" type="button" class="btn btn-ghost btn-icon btn-sm" title="Refresh files">${icon("refresh", 12)}</button>
+            <button id="btn-refresh-files" type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Refresh files" title="Refresh files">${icon("refresh", 12)}</button>
           </div>
           ${
             state.files.length === 0
@@ -5301,7 +5318,7 @@ function renderExpertBody(): void {
             </button>
           </div>
 
-          <textarea id="expert-code-editor" class="code-editor" spellcheck="false" ${!state.activeFilePath ? "disabled" : ""}>${escapeHtml(state.activeFileContent)}</textarea>
+          <textarea id="expert-code-editor" aria-label="File contents" class="code-editor" spellcheck="false" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>${escapeHtml(state.activeFileContent)}</textarea>
 
           ${state.gateResult ? renderLuaGateHtml(state.gateResult) : ""}
         </div>
@@ -5326,10 +5343,11 @@ function renderExpertBody(): void {
     document.getElementById("expert-code-editor")?.addEventListener("input", (e) => {
       state.activeFileContent = (e.target as HTMLTextAreaElement).value;
       state.activeFileDirty = true;
+      unsavedFiles.set(state.activeFilePath, state.activeFileContent);
     });
 
     document.getElementById("btn-save-file")?.addEventListener("click", async () => {
-      if (!state.activeFilePath) return;
+      if (!state.activeFilePath || filePending || state.fileSaving) return;
       state.fileSaving = true;
       renderExpertBody();
       try {
@@ -5337,6 +5355,7 @@ function renderExpertBody(): void {
         state.gateResult = res.gate ?? null;
         if (res.ok) {
           state.activeFileDirty = false;
+          unsavedFiles.delete(state.activeFilePath);
           if (res.checkpoint) {
             b.checkpoints = [res.checkpoint, ...b.checkpoints.filter((c) => c.sha !== res.checkpoint!.sha)];
           }
@@ -5498,6 +5517,16 @@ function formatDiffHtml(diff: string): string {
 // ==================== MODALS (ONBOARDING, 2-WAY RESTORE, DATA/MAIL/PROFILE) ====================
 
 function renderModal(): void {
+  renderLayer("modal-root", buildModal, () => {
+    if (restoring || state.modal.kind === "onboarding") return;
+    if (state.modal.kind === "cli_terminal") finishLoginTerminal();
+    else {
+      state.modal = {kind:"none"};
+      renderModal();
+    }
+  });
+}
+function buildModal(): void {
   const root = document.getElementById("modal-root");
   if (!root) return;
 
@@ -5512,11 +5541,6 @@ function renderModal(): void {
     return;
   }
 
-  if (m.kind === "agy_login") {
-    renderAgyLoginModal(root);
-    return;
-  }
-
   if (m.kind === "cli_terminal") {
     renderCliTerminalModal(root, m.preset);
     return;
@@ -5528,7 +5552,7 @@ function renderModal(): void {
     const hasDb = Boolean(cp.snapshotDb) && !state.bootstrap?.config.liveHeld;
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <div class="modal-dialog" role="dialog" aria-label="Restore Version">
+        <div class="modal-dialog" aria-label="Restore Version">
           <div class="modal-head">
             <div>
               <h2 class="modal-title">Restore Saved Version</h2>
@@ -5609,7 +5633,7 @@ function renderModal(): void {
   if (m.kind === "create_user") {
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <form id="create-user-form" class="modal-dialog" role="dialog" aria-label="Create Site User">
+        <form id="create-user-form" class="modal-dialog" aria-label="Create Site User">
           <div class="modal-head">
             <h2 class="modal-title">Create Site User</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5667,7 +5691,7 @@ function renderModal(): void {
   if (m.kind === "reset_password") {
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <form id="reset-pw-form" class="modal-dialog" role="dialog" aria-label="Reset Password">
+        <form id="reset-pw-form" class="modal-dialog" aria-label="Reset Password">
           <div class="modal-head">
             <h2 class="modal-title">Reset Password</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5705,7 +5729,7 @@ function renderModal(): void {
   if (m.kind === "delete_user") {
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <div class="modal-dialog" role="dialog" aria-label="Delete User">
+        <div class="modal-dialog" aria-label="Delete User">
           <div class="modal-head">
             <h2 class="modal-title">Delete Site User?</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5742,7 +5766,7 @@ function renderModal(): void {
     const colsToShow = editableCols.length > 0 ? editableCols : m.table.columns;
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <form id="add-row-form" class="modal-dialog" role="dialog" aria-label="Add Row">
+        <form id="add-row-form" class="modal-dialog" aria-label="Add Row">
           <div class="modal-head">
             <h2 class="modal-title">Add Row to ${escapeHtml(m.table.name)}</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5792,7 +5816,7 @@ function renderModal(): void {
   if (m.kind === "import_csv") {
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <form id="import-csv-form" class="modal-dialog is-lg" role="dialog" aria-label="Import CSV">
+        <form id="import-csv-form" class="modal-dialog is-lg" aria-label="Import CSV">
           <div class="modal-head">
             <h2 class="modal-title">Import CSV into ${escapeHtml(m.table)}</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5844,7 +5868,7 @@ function renderModal(): void {
     const defaultTo = b?.user.email || b?.config.mailTo || b?.config.mailFrom || "";
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <form id="test-mail-form" class="modal-dialog" role="dialog" aria-label="Send Test Email">
+        <form id="test-mail-form" class="modal-dialog" aria-label="Send Test Email">
           <div class="modal-head">
             <h2 class="modal-title">Send Test Email</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5896,7 +5920,7 @@ function renderModal(): void {
     const defaultTo = b?.config.mailTo || b?.config.mailFrom || "inbox@example.com";
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <form id="sim-inbound-form" class="modal-dialog" role="dialog" aria-label="Simulate Incoming Email">
+        <form id="sim-inbound-form" class="modal-dialog" aria-label="Simulate Incoming Email">
           <div class="modal-head">
             <h2 class="modal-title">Simulate Incoming Mail (<span class="mono">/_hooks/mail</span>)</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -5951,7 +5975,7 @@ function renderModal(): void {
   if (m.kind === "ai_profile") {
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
-        <div class="modal-dialog is-lg" role="dialog" aria-label="Encrypted AI Profile">
+        <div class="modal-dialog is-lg" aria-label="Encrypted AI Profile">
           <div class="modal-head">
             <h2 class="modal-title">${m.mode === "export" ? "Export Encrypted AI Profile" : "Import Encrypted AI Profile"}</h2>
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
@@ -6065,183 +6089,6 @@ function renderModal(): void {
   }
 }
 
-function renderAgyLoginModal(root: HTMLElement): void {
-  const authed = Boolean(state.agyStatus?.authenticated);
-  const safeLoginUrl = state.agyLoginUrl ? safeUrl(state.agyLoginUrl, "") : "";
-
-  root.innerHTML = `
-    <div id="modal-backdrop" class="modal-backdrop">
-      <div class="modal-dialog is-lg" role="dialog" aria-label="Sign in with Antigravity Account">
-        <div class="modal-head">
-          <div>
-            <h2 class="modal-title">Sign in with Google Antigravity (<span class="mono">agy</span>)</h2>
-            <div class="card-desc">Headless OAuth sign-in stored persistently in the isolated <code class="mono">aloha-agent</code> sandbox (UID 2001).</div>
-          </div>
-          <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-        </div>
-
-        <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
-          ${
-            authed
-              ? `<div class="pill pill-success">${icon("check", 13)} Antigravity CLI is signed in and ready!</div>`
-              : ""
-          }
-          ${
-            state.agyLoginError
-              ? `<div class="pill pill-danger" style="white-space:normal;word-break:break-word;">${icon("alert-triangle", 13)} ${escapeHtml(state.agyLoginError)}</div>`
-              : ""
-          }
-
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="font-size:13px;font-weight:600;">Step 1 — Start login &amp; open Google Antigravity sign-in page</div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <button id="btn-agy-start-flow" type="button" class="btn btn-primary" ${state.agyLoginBusy ? "disabled" : ""}>
-                ${icon("key", 14)}
-                <span>${state.agyLoginBusy ? "Generating sign-in link…" : state.agyLoginSessionId ? "Generate New Link" : "Start agy Sign-In"}</span>
-              </button>
-              <button id="btn-agy-switch-terminal" type="button" class="btn">
-                ${icon("terminal", 14)}
-                <span>Prefer Interactive CLI Terminal</span>
-              </button>
-            </div>
-          </div>
-
-          ${
-            safeLoginUrl
-              ? `
-            <div class="agy-oauth-url-box">
-              <div class="agy-oauth-url-text">${escapeHtml(safeLoginUrl)}</div>
-              <a href="${escapeHtml(safeLoginUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
-                ${icon("external-link", 13)}
-                <span>Open Sign-In Page</span>
-              </a>
-            </div>
-          `
-              : state.agyLoginSessionId
-                ? `<div style="font-size:12px;color:var(--ink-muted);">Waiting for <code class="mono">agy login --no-browser</code> to output the sign-in URL… <button id="btn-agy-poll-now" type="button" class="btn btn-sm" style="margin-left:6px;">Refresh Output</button></div>`
-                : ""
-          }
-
-          ${
-            state.agyLoginSessionId
-              ? `
-            <form id="agy-code-form" style="display:flex;flex-direction:column;gap:8px;">
-              <label class="field">
-                <span class="field-label">Step 2 — Paste the authorization code shown in your browser</span>
-                <div style="display:flex;gap:8px;">
-                  <input id="agy-code-input" class="input mono" type="text" placeholder="Paste authorization code here…" required autocomplete="off" style="flex:1;" />
-                  <button id="btn-agy-submit-code" type="submit" class="btn btn-primary" ${state.agyLoginBusy ? "disabled" : ""}>
-                    ${icon("check", 14)}
-                    <span>Connect Account</span>
-                  </button>
-                </div>
-              </label>
-            </form>
-          `
-              : ""
-          }
-
-          ${
-            state.agyLoginOutput
-              ? `
-            <div>
-              <div class="field-label" style="margin-bottom:4px;">CLI Output</div>
-              <pre class="terminal-screen" style="max-height:180px;min-height:90px;border-radius:var(--radius-sm);">${escapeHtml(state.agyLoginOutput)}</pre>
-            </div>
-          `
-              : ""
-          }
-        </div>
-
-        <div class="modal-foot">
-          <button id="btn-modal-cancel" type="button" class="btn">Close</button>
-        </div>
-      </div>
-    </div>
-  `;
-
-  bindModalClose();
-
-  document.getElementById("btn-agy-switch-terminal")?.addEventListener("click", () => {
-    openCliTerminal("agy-login");
-  });
-
-  document.getElementById("btn-agy-start-flow")?.addEventListener("click", async () => {
-    state.agyLoginBusy = true;
-    state.agyLoginError = null;
-    renderModal();
-    try {
-      const res = await studioApi.agyLoginStart();
-      state.agyLoginSessionId = res.sessionId;
-      state.agyLoginUrl = res.url;
-      state.agyLoginOutput = res.output;
-      if (!res.url && !res.done) {
-        window.setTimeout(async () => {
-          if (state.modal.kind !== "agy_login" || state.agyLoginSessionId !== res.sessionId) return;
-          try {
-            const p = await studioApi.agyLoginPoll(res.sessionId);
-            state.agyLoginUrl = p.url ?? state.agyLoginUrl;
-            state.agyLoginOutput = p.output;
-            renderModal();
-          } catch {
-            // ignore
-          }
-        }, 1800);
-      }
-    } catch (err) {
-      state.agyLoginError = err instanceof Error ? err.message : "Could not start agy login.";
-    } finally {
-      state.agyLoginBusy = false;
-      renderModal();
-    }
-  });
-
-  document.getElementById("btn-agy-poll-now")?.addEventListener("click", async () => {
-    if (!state.agyLoginSessionId) return;
-    try {
-      const p = await studioApi.agyLoginPoll(state.agyLoginSessionId);
-      state.agyLoginUrl = p.url ?? state.agyLoginUrl;
-      state.agyLoginOutput = p.output;
-      if (p.authenticated) {
-        await refreshAgyStatus();
-        addToast("Connected to Google Antigravity!", "success");
-      }
-      renderModal();
-    } catch (err) {
-      state.agyLoginError = err instanceof Error ? err.message : "Poll failed.";
-      renderModal();
-    }
-  });
-
-  document.getElementById("agy-code-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!state.agyLoginSessionId) return;
-    const code = (document.getElementById("agy-code-input") as HTMLInputElement).value.trim();
-    if (!code) return;
-    state.agyLoginBusy = true;
-    state.agyLoginError = null;
-    renderModal();
-    try {
-      const res = await studioApi.agyLoginCode(state.agyLoginSessionId, code);
-      state.agyLoginOutput = res.output;
-      await refreshAgyStatus();
-      if (res.authenticated) {
-        addToast("Signed in to Google Antigravity CLI (agy)!", "success");
-        state.modal = { kind: "none" };
-        renderModal();
-        renderMainBody();
-        return;
-      }
-      state.agyLoginError = res.detail || "Code submitted — check output below or try again.";
-    } catch (err) {
-      state.agyLoginError = err instanceof Error ? err.message : "Failed to submit code.";
-    } finally {
-      state.agyLoginBusy = false;
-      renderModal();
-    }
-  });
-}
-
 function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): void {
   const login = Object.values(AI_ACCOUNTS).find(item => item.preset === preset);
   const presets: Array<{ id: TerminalPresetId; label: string }> = [
@@ -6251,7 +6098,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     { id: "codex", label: "codex" },
     { id: "gemini", label: "gemini" },
     { id: "opencode", label: "opencode" },
-    { id: "shell", label: "bash (sandbox)" }
+    { id: "shell", label: "bash (connected)" }
   ];
 
   // If xterm is already mounted in the modal, just update chrome in place
@@ -6264,7 +6111,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 
   root.innerHTML = `
     <div id="modal-backdrop" class="modal-backdrop">
-      <div class="modal-dialog is-terminal" role="dialog" aria-label="AI CLI Terminal">
+      <div class="modal-dialog is-terminal" aria-label="AI CLI Terminal">
         <div class="modal-head">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;">
             ${icon("terminal", 16)}
@@ -6273,7 +6120,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
                 <span>${login ? login.label : "CLI Terminal"}</span>
                 <span id="cli-terminal-status" class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
               </h2>
-              <div class="card-desc">Click inside the terminal to type directly (↑/↓/←/→, Enter, Tab, Space, Esc), Isolated <code class="mono">aloha-agent</code> (UID 2001)</div>
+              <div class="card-desc">Connected terminal. Admins can edit the draft directly and use the site’s AI accounts.</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
@@ -6301,10 +6148,10 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 
         <div class="terminal-keys-bar" aria-label="Quick TUI navigation keys">
           <button type="button" class="btn btn-sm" id="btn-term-copy">Copy</button>
-          <button type="button" class="btn btn-sm mono" data-term-key="up" title="Arrow Up">↑</button>
-          <button type="button" class="btn btn-sm mono" data-term-key="down" title="Arrow Down">↓</button>
-          <button type="button" class="btn btn-sm mono" data-term-key="left" title="Arrow Left">←</button>
-          <button type="button" class="btn btn-sm mono" data-term-key="right" title="Arrow Right">→</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="up" aria-label="Arrow Up" title="Arrow Up">↑</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="down" aria-label="Arrow Down" title="Arrow Down">↓</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="left" aria-label="Arrow Left" title="Arrow Left">←</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="right" aria-label="Arrow Right" title="Arrow Right">→</button>
           <button type="button" class="btn btn-sm mono" data-term-key="space" title="Space / Toggle">Space</button>
           <button type="button" class="btn btn-sm mono" data-term-key="enter" title="Enter">Enter</button>
           <button type="button" class="btn btn-sm mono" data-term-key="tab" title="Tab">Tab</button>
@@ -6313,7 +6160,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
         </div>
 
         <form id="cli-terminal-form" class="terminal-input-bar">
-          <input id="cli-terminal-input" class="input mono" type="text" placeholder="Paste OAuth code or send a line…" autocomplete="off" style="flex:1;" />
+          <input id="cli-terminal-input" aria-label="Terminal input" class="input mono" type="text" placeholder="Paste OAuth code or send a line…" autocomplete="off" style="flex:1;" />
           <button type="submit" class="btn btn-primary btn-sm">Send Line</button>
         </form>
       </div>
@@ -6322,61 +6169,18 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 
   const container = document.getElementById("cli-terminal-screen");
   if (container) {
-    const term = new XTerm({
-      cursorBlink: true,
-      fontSize: 13,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      theme: {
-        background: "#141311",
-        foreground: "#f3efe6",
-        cursor: "#22b8a8",
-        selectionBackground: "rgba(34, 184, 168, 0.35)",
-        black: "#1c1917",
-        red: "#f87171",
-        green: "#34d399",
-        yellow: "#fbbf24",
-        blue: "#60a5fa",
-        magenta: "#c084fc",
-        cyan: "#2dd4bf",
-        white: "#f5f2ec"
-      },
-      scrollback: 3000,
-      convertEol: false
-    });
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(container);
-    enableTerminalTouch(term, container);
-    activeXterm = term;
-    activeFitAddon = fitAddon;
-
-    const fitAndNotify = () => {
-      if (!activeFitAddon || !activeXterm) return;
-      try {
-        activeFitAddon.fit();
-        wsClient?.send({ type: "terminal:resize", cols: activeXterm.cols, rows: activeXterm.rows });
-      } catch {
-        // ignore layout race
+    container.textContent = "Opening terminal…";
+    void import("./terminal-host.js").then(({createTerminal}) => {
+      if (!container.isConnected || state.modal.kind !== "cli_terminal" || !isStudioAdmin()) return;
+      const term = activeXterm = createTerminal(container, false,
+        data => wsClient?.send({type:"terminal:input",data}),
+        (cols,rows) => wsClient?.send({type:"terminal:resize",cols,rows}));
+      if (state.terminalOutput) {
+        term.write(state.terminalOutput);
+        state.terminalOutput = "";
       }
-    };
-    window.requestAnimationFrame(() => {
-      fitAndNotify();
-      term.focus();
-    });
-
-    if (typeof ResizeObserver !== "undefined") {
-      activeTermResizeObserver = new ResizeObserver(() => fitAndNotify());
-      activeTermResizeObserver.observe(container);
-    }
-
-    term.onData((data) => {
-      wsClient?.send({ type: "terminal:input", data });
-    });
-
-    if (state.terminalOutput) {
-      term.write(state.terminalOutput);
-      state.terminalOutput = "";
-    }
+      if (!container.closest("dialog")?.querySelector("input:focus")) term.focus();
+    }).catch(() => { container.textContent = "Unable to load the terminal. Close and try again."; });
   }
 
   updateTerminalChromeInPlace();
@@ -6467,7 +6271,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
   root.innerHTML = `
     <div class="modal-backdrop">
-      <div class="modal-dialog is-lg" role="dialog" aria-label="ALOHA Studio Setup Wizard">
+      <div class="modal-dialog is-lg" aria-label="ALOHA Studio Setup Wizard">
         <div class="modal-head">
           <div style="display:flex;align-items:center;gap:10px;">
             <div class="brand-mark" aria-hidden="true"></div>
@@ -6800,23 +6604,10 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || restoring) return;
+  if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
   if (state.healthPopoverOpen) {
     state.healthPopoverOpen = false;
     renderTopbar();
-  } else if (state.modal.kind === "cli_terminal") {
-    finishLoginTerminal();
-  } else if (state.modal.kind !== "none" && state.modal.kind !== "onboarding") {
-    state.modal = { kind: "none" };
-    renderModal();
-  } else if (state.skillsDrawerOpen || state.guideDrawerOpen || state.healDrawerOpen) {
-    openSideDrawer(null);
-  } else if (state.appearanceOpen) {
-    closeAppearanceDrawer();
-  } else if (state.expertOpen) {
-    state.expertOpen = false;
-    renderTopbar();
-    renderExpertDrawer();
   }
 });
 

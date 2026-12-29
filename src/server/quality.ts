@@ -69,7 +69,7 @@ export class Quality {
         notes: blank(),
         repairLimit: 2,
         dailyCalls: 0,
-        protectFlows: false
+        protectFlows: true
       }
     );
   }
@@ -188,7 +188,7 @@ export class Quality {
   authorized(header?: string) {
     const stored = this.db.getSetting<string>("quality.bearer");
     return Boolean(
-      stored &&
+      typeof stored === "string" && /^[0-9a-f]{64}$/.test(stored) &&
         header?.startsWith("Bearer ") &&
         timingSafeEqual(Buffer.from(stored), Buffer.from(digest(header.slice(7))))
     );
@@ -252,7 +252,11 @@ export class Quality {
     )
       regressions.add("A published UI test was removed or changed");
     report.warnings.unshift(...regressions);
-    if (enforce && regressions.size && this.preferences().protectFlows)
+    // Heuristic counts on the starter can change during an intentional first import.
+    // Explicitly authored journeys are protected by default. Saving a policy also
+    // allows operators to make the heuristics blocking, or opt out of either.
+    const policy = this.preferences();
+    if (enforce && regressions.size && policy.protectFlows && (policy.revision > 0 || old.flows.length > 0))
       throw new CheckFailure("Protected workflows changed. " + [...regressions].join(". ").slice(0, 500));
   }
   finish(report: Report, passed: boolean, summary: string, repairable = false) {

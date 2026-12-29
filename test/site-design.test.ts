@@ -166,8 +166,12 @@ test(
       const preview = page.waitForResponse(
         (r) => r.request().isNavigationRequest() && r.url().startsWith(platform.liveUrl),
       );
+      const landing = page.waitForResponse(
+        r => r.request().isNavigationRequest() && r.url().startsWith(platform.liveUrl) && r.status() === 200,
+      );
       await page.goto(platform.studioUrl + "/_studio/");
       assert.match((await preview).headers()["x-robots-tag"], /noindex/);
+      assert.match((await landing).headers()["x-robots-tag"], /noindex/);
       const heading = page.frameLocator("#preview-iframe").getByRole("heading", { name: "Repair workshop" });
       await heading.waitFor();
       await page.click("#preview-details");
@@ -193,7 +197,7 @@ test(
       assert.match(tm.readRepoFile("views/index.etlua"), /Piano workshop/);
       assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha, cfg.publishedCommitSha);
       const stale = await page.request.put(platform.studioUrl + "/api/preview/text", {
-        headers: { Origin: platform.studioUrl },
+        headers: { Origin: platform.studioUrl, ...{"x-aloha-tab":(await page.locator('meta[name="aloha-tab"]').getAttribute("content"))!} },
         data: { tag: "h1", before: "Piano workshop", after: "Stale replacement", sha: cp.sha },
       });
       assert.equal(stale.status(), 409);

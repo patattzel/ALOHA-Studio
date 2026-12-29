@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { existsSync, readFileSync } from "node:fs";
+import { firefox, type WebSocketRoute } from "playwright-core";
+import { normalizeThemeTokens, THEME_PRESETS, renderThemeCss } from "../src/shared/theme-presets.js";
+import { safeUrl, cleanPreviewRoute, initPreview, validPreviewMessage } from "../src/web/preview-channel.js";
+import { preferences } from "../src/web/preferences.js";
+import { ApiError, requestJson } from "../src/web/api.js";
+import { normalizeWsEvent } from "../src/web/socket.js";
+
+test("Route URLs stay local and never display preview credentials", () => {
+  for (const url of ["//else.invalid", "/\\else.invalid", "/\t/else.invalid", "https://a@host.invalid", "data:text/html,hidden"]) {
+    assert.equal(safeUrl(url), "#");
+  }
+  assert.equal(safeUrl("https://help.invalid/page"), "https://help.invalid/page");
+  assert.equal(cleanPreviewRoute("//else.invalid/page"), "/");
+  assert.equal(cleanPreviewRoute("/x/..//else.invalid/page"), "/");
+  assert.equal(cleanPreviewRoute("/api/bootstrap"), "/");
+  assert.equal(cleanPreviewRoute("/about?name=b&__aloha_preview_token=secret&_r=2&code=abc"), "/about?name=b");
+  let channel = "";
+  const child = {postMessage: (data: {channel:string}) => {channel=data.channel;}};
+  const frame = {contentWindow:child} as unknown as HTMLIFrameElement;
+  initPreview(frame);
+  const event = {source:child, origin:"null", data:{channel}} as unknown as MessageEvent;
+  assert.ok(validPreviewMessage(frame,event));
+  assert.ok(!validPreviewMessage(frame,{...event, origin:"https://else.invalid"} as MessageEvent));
+  assert.ok(!validPreviewMessage(frame,{...event, source:null} as MessageEvent));
+  initPreview(frame);
+  assert.ok(!validPreviewMessage(frame,event));
+});
+
+test("Appearance validates colors, finite numbers, known presets and plain CSS font names", () => {
+  const base = THEME_PRESETS.clean;
+  for (const fontSans of ["url(example)", "x /*", '"unsafe', "font;display:none", "var(--unsafe)", "</style>"]) {
+    const raw = {preset:"constructor",fontSans, radiusPx:NaN,density:Infinity,accent:3};
+    const checked = normalizeThemeTokens(raw as unknown as typeof base);
+    assert.equal(checked.preset,"clean");
+    assert.equal(checked.radiusPx,base.radiusPx);
+    assert.equal(checked.density,base.density);
+    assert.equal(checked.fontSans,base.fontSans);
+    assert.doesNotMatch(renderThemeCss(checked), /NaN|Infinity/);
+  }
+  for (const preset of Object.values(THEME_PRESETS)) assert.equal(normalizeThemeTokens(preset).fontSans, preset.fontSans);
+});
+
+test("Storage denial keeps tab state, malformed server replies cannot replace Studio state", async t => {
+  const prefs = preferences("sessionStorage");
+  prefs.setItem("example","pending");
+  assert.equal(prefs.getItem("example"),"pending");
+  prefs.removeItem("example");
+  assert.equal(prefs.getItem("example"),null);
+  for(const type of ["text/html","application/json"]) {
+    const fakeFetch = t.mock.method(globalThis, "fetch", async () => new Response("<html>Login", {headers:{"Content-Type":type}}));
+    await assert.rejects(requestJson("/api/test"), ApiError);
+    fakeFetch.mock.restore();
+  }
+  await assert.rejects(requestJson("//else.invalid/api/test"), /must stay/);
+  for (const frame of [{type:"chat",message:{id:"x",content:7}}, {type:"terminal:review",proposal:{}},
+    {type:"config",config:{}}, {type:"bootstrap"}, {type:"terminal:list",sessions:[null]}, {type:"health",health:{}}]) {
+    assert.equal(normalizeWsEvent(frame),null);
+  }
+  const chat = {type:"chat",message:{id:"1",role:"user",content:"ok",createdAt:"now"}};
+  assert.deepEqual(normalizeWsEvent(chat),chat);
+});
+
+// The Vite bundle runs against a local, in-process fixture. No live logins,
+// guest downloads, agent processes, third-party requests or database required.
+test("Studio loads without storage, guards the tab, defers terminals and preserves failed edits",{
+  skip:!existsSync("dist/web/index.html")
+},async () => {
+  const browser = await firefox.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const origin = "https://studio.invalid";
+    const token = "e".repeat(64);
+    const issues: string[] = [];
+    const bundles:string[] = [];
+    let socket: WebSocketRoute | undefined;
+    const frames:string[] = [];
+    const config = {
+      siteName:"Private fixture", onboarded:false, accessMode:"only_me", starterId:"blank", safeMode:true,
+      publishMode:"safe", studioOriginUrl:origin, liveOriginUrl:origin, allowedInternalHosts:[],
+      agentConfig:{ adapter:"direct-llm", provider:"openai",builderModel:"fixture",guardModel:"fixture",autoHealEnabled:false }
+    };
+    const health = {state:"healthy",detail:"",label:"OK",pendingPublishCount:0,openErrorsCount:0,circuitTrippedFingerprints:[]};
+    const bootstrap = {user:{id:"owner",name:"Owner",role:"admin"},config,health,budget:{todayUsd:0,dailyCapUsd:10,totalUsd:0,runCountToday:0}, theme:THEME_PRESETS.clean,
+      cards:[],messages:[],secrets:[],checkpoints:[{sha:"aaaaaaa"}], cliTools:[],
+      previewUrl:origin+"/",previewToken:"preview",liveUrl:origin};
+    page.on("pageerror",e=>issues.push(e.message));
+    await page.addInitScript(() => {
+      for (const key of ["localStorage","sessionStorage"]) Object.defineProperty(window,key,{get(){throw Error("disabled");}});
+    });
+    await page.routeWebSocket("**/ws",ws=>{
+      socket=ws;
+      ws.onMessage(data=>frames.push(String(data)));
+    });
+    await page.route("**/*", async route=>{
+      const request=route.request();
+      const url=new URL(request.url());
+      if(url.origin !== origin) return route.abort();
+      const path = url.pathname;
+      if(path==="/_studio/") {
+        const html=readFileSync("dist/web/index.html","utf8").replace("<head>",'<head><meta name="aloha-tab" content="'+token+'">');
+        return route.fulfill({contentType:"text/html",body:html});
+      }
+      if(/^\/_studio\/assets\/[\w.-]+$/.test(path)){
+        bundles.push(path);
+        return route.fulfill({path:"dist/web/"+path.slice("/_studio/".length)});
+      }
+      if (path.startsWith("/api/")) {
+        if(request.headers()["x-aloha-tab"]!==token)issues.push("Missing tab header "+path);
+        if(path==="/api/bootstrap")return route.fulfill({json:bootstrap});
+        if(path==="/api/guard/status")return route.fulfill({json:{health,cards:[],errorEvents:[]}});
+        if(path==="/api/skills/content")return route.fulfill({json:{content:"Original"}});
+        if(path==="/api/skills" && request.method()==="PUT") return route.fulfill({status:409,json:{error:"Fixture failure"}});
+        if(path==="/api/skills")return route.fulfill({json:{skills:[],hasAgentsMd:true}});
+        if(path==="/api/quality/status")return route.fulfill({json:{phase:"idle"}});
+        return route.fulfill({status:404,json:{error:"Unavailable"}});
+      }
+      if(request.headers()["x-aloha-tab"])issues.push("Unexpected tab header");
+      if(path==="/health")return route.fulfill({json:{openrestyPreview:true}});
+      return route.fulfill({contentType:"text/html",body:"<h1>Preview</h1>"});
+    });
+    await page.goto(origin+"/_studio/");
+    await page.locator("#chat-input").waitFor();
+    await page.click("#chat-template");
+    assert.equal(await page.locator("dialog.studio-layer[open]").count(),1);
+    await page.click("#ob-skip-btn");
+    await page.click("#toggle-terminal");
+    await page.click("#btn-wb-isolate");
+    await page.getByRole("dialog",{name:"Isolated agent"}).waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(bundles.some(url=>url.includes("terminal-host")), false);
+    assert.equal(frames.some(frame=>frame.includes("terminal:attach")),false);
+    const inside = async (selector: string) => {
+      const hidden = await page.evaluate(selectors=> Array.from(document.querySelectorAll(selectors)).filter(el=>{
+        const r=el.getBoundingClientRect();
+        return !r.width || !r.height || r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1;
+      }).map(el=>el.id||el.className),selector);
+      assert.deepEqual(hidden,[]);
+    };
+    await page.setViewportSize({width:320,height:568});
+    await inside("#btn-wb-isolate,#btn-wb-connect,#btn-wb-sandbox");
+    await page.click("#btn-wb-connect");
+    await page.waitForSelector("#workbench-xterm .xterm");
+    assert.ok(bundles.some(url=>url.includes("terminal-host")));
+    for(const [width,height] of [[320,568],[390,844],[430,390],[844,390],[932,430]]) {
+      await page.setViewportSize({width,height});
+      await inside(".nav-tab,.wb-key-btn,.wb-chip,#workbench-xterm,#btn-publish");
+    }
+    await page.setViewportSize({width:1280,height:800});
+    await page.click("#btn-wb-skills");
+    await page.waitForSelector("#skill-editor-textarea:enabled");
+    await page.fill("#skill-editor-textarea","Keep this pending change");
+    await page.click("#btn-skill-save");
+    await page.getByText("Fixture failure").waitFor();
+    assert.equal(await page.inputValue("#skill-editor-textarea"),"Keep this pending change");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#skill-editor-textarea",{state:"detached"});
+    assert.equal(await page.evaluate(()=>document.activeElement?.id),"btn-wb-skills");
+    await page.click('[data-nav-tab="settings"]');
+    await page.fill("#settings-site-name","Draft name");
+    assert.ok(socket);
+    socket.send(JSON.stringify({type:"config",config:{...config,siteName:"Updated elsewhere"}}));
+    await page.getByText("Updated elsewhere",{exact:true}).first().waitFor();
+    assert.equal(await page.inputValue("#settings-site-name"),"Draft name");
+    assert.equal(await page.isChecked("#settings-auto-heal"),false);
+    assert.deepEqual(issues,[]);
+  } finally {
+    await browser.close();
+  }
+});

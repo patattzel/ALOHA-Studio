@@ -85,9 +85,9 @@ test("History holds a live version across Turbo edits, manual selection, restart
     const third = await edit("Still a draft");
     assert.equal(third.isPublished, false);
     assert.match(await live(), /Version two/);
-    assert.equal((await page.request.post(platform.studioUrl + "/api/publish", { data: {} })).status(), 400);
+    assert.equal((await page.request.post(platform.studioUrl + "/api/publish", { headers:{"x-aloha-tab":(await page.locator('meta[name="aloha-tab"]').getAttribute("content"))!}, data: {} })).status(), 400);
     assert.equal((await page.request.post(platform.studioUrl + "/api/restore", {
-      data: { mode: "code_and_data", sha: first }
+      headers:{"x-aloha-tab":(await page.locator('meta[name="aloha-tab"]').getAttribute("content"))!}, data: { mode: "code_and_data", sha: first }
     })).status(), 400);
     const db = new DatabaseSync(platform.timeMachine.options.appDbPath);
     try {

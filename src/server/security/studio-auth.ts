@@ -315,7 +315,7 @@ export class StudioAuth {
   private readonly oidcConfig: OidcConfig | null;
 
   private readonly pendingStates = new Map<string, PendingAuthState>();
-  private readonly devLoginAttempts: number[] = [];
+  private readonly devLoginAttempts = new Map<string,number[]>();
   private discoveryCache: OidcDiscoveryMetadata | null = null;
   private jwksCache: { uri: string; set: ReturnType<typeof createRemoteJWKSet> } | null = null;
 
@@ -400,7 +400,7 @@ export class StudioAuth {
     protocol?: string;
     headers?: Record<string, string | string[] | undefined>;
   }): boolean {
-    if (this.standalone) return this.studioOrigin.startsWith("https://");
+    if (this.standalone || this.studioOrigin.startsWith("https://")) return this.studioOrigin.startsWith("https://");
     if (req) {
       if (req.secure || req.protocol === "https") {
         return true;
@@ -450,9 +450,9 @@ export class StudioAuth {
     return parts.join("; ");
   }
 
-  public extractSessionToken(cookieHeader: string | undefined): string | null {
+  public extractSessionToken(cookieHeader: string | undefined, secure = this.detectHttps()): string | null {
     const cookies = parseCookies(cookieHeader);
-    return cookies[STUDIO_COOKIE_HTTPS] ?? cookies[STUDIO_COOKIE_HTTP] ?? null;
+    return cookies[STUDIO_COOKIE_HTTPS] ?? (secure ? null : cookies[STUDIO_COOKIE_HTTP] ?? null);
   }
 
   public async signSessionToken(
@@ -536,9 +536,9 @@ export class StudioAuth {
   }
 
   public async authenticateCookieHeader(
-    cookieHeader: string | undefined
+    cookieHeader: string | undefined, secure = this.detectHttps()
   ): Promise<StudioUser | null> {
-    const token = this.extractSessionToken(cookieHeader);
+    const token = this.extractSessionToken(cookieHeader,secure);
     if (!token) {
       return null;
     }
@@ -609,6 +609,7 @@ export class StudioAuth {
 
     const discoveryUrl = `${this.oidcConfig.issuer}/.well-known/openid-configuration`;
     const res = await this.fetchImpl(discoveryUrl, {
+          signal: AbortSignal.timeout(12000), redirect:"error",
       headers: { accept: "application/json" }
     });
     if (!res.ok) {
@@ -747,6 +748,7 @@ export class StudioAuth {
     });
 
     const tokenRes = await this.fetchImpl(meta.token_endpoint, {
+          signal: AbortSignal.timeout(12000), redirect:"error",
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
@@ -785,6 +787,7 @@ export class StudioAuth {
     if (meta.userinfo_endpoint && tokenData.access_token) {
       try {
         const uiRes = await this.fetchImpl(meta.userinfo_endpoint, {
+          signal: AbortSignal.timeout(12000), redirect:"error",
           headers: {
             authorization: `Bearer ${tokenData.access_token}`,
             accept: "application/json"
@@ -792,7 +795,7 @@ export class StudioAuth {
         });
         if (uiRes.ok) {
           const uiData = (await uiRes.json()) as Record<string, unknown>;
-          claims = { ...uiData, ...claims };
+          if (typeof payload.sub==="string" && uiData.sub===payload.sub) claims = { ...uiData, ...claims };
         }
       } catch {
         // UserInfo enrichment is best-effort when ID token is already verified
@@ -833,20 +836,17 @@ export class StudioAuth {
   public async loginWithDevAuth(credentials?: {
     username?: string;
     password?: string;
-  }): Promise<{ user: StudioUser; sessionToken: string }> {
+  }, clientIp="local"): Promise<{ user: StudioUser; sessionToken: string }> {
     if (!this.devAuthEnabled) {
       throw new Error("Local dev authentication (ALOHA_DEV_AUTH) is disabled");
     }
 
     const now = Date.now();
     const cutoff = now - DEV_AUTH_RATE_LIMIT_WINDOW_MS;
-    while (this.devLoginAttempts.length > 0 && this.devLoginAttempts[0] <= cutoff) {
-      this.devLoginAttempts.shift();
-    }
-    if (this.devLoginAttempts.length >= DEV_AUTH_RATE_LIMIT_MAX) {
-      throw new Error("Too many dev login attempts; please wait 60 seconds and try again");
-    }
-    this.devLoginAttempts.push(now);
+    const attempts=(this.devLoginAttempts.get(clientIp) || []).filter(n=>n>cutoff);
+    if(attempts.length>=DEV_AUTH_RATE_LIMIT_MAX)throw Error("Too many dev login attempts. Try again after 60 seconds.");
+    if(this.devLoginAttempts.size>=4096)this.devLoginAttempts.delete(this.devLoginAttempts.keys().next().value!);
+    this.devLoginAttempts.set(clientIp,[...attempts,now]);
 
     if (this.standalone && (credentials?.username !== "admin" || !this.devPassword || this.devPassword.length < 16)) {
       throw Error("Invalid owner credentials");

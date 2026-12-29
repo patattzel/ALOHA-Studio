@@ -1,5 +1,7 @@
 import { STUDIO_VERSION } from "../version.js";
+import { detached, killGroup } from "../runtime/child-group.js";
 import { spawn } from "node:child_process";
+import { lstatSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
 export function toolActivity(update: Record<string,unknown>): AcpActivity {
@@ -17,6 +19,7 @@ export interface AcpActivity {
   steps?: {done:number; total:number};
 }
 export interface AcpRunOptions {
+  signal?: AbortSignal;
   command: string;
   args: string[];
   cwd: string;
@@ -37,40 +40,44 @@ export interface AcpRunResult {
   rawLog: string;
 }
 
-function isAcpPermissionAllowed(params: unknown, repoRoot: string): boolean {
-  if (!params || typeof params !== "object") return true;
-  const p = params as {
-    toolCall?: { locations?: Array<{ path?: string }>; rawInput?: Record<string, unknown>; title?: string };
-    path?: string;
+export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boolean {
+  if (!params || typeof params !== "object") return false;
+  const p = params as { path?:unknown; toolCall?:{kind?:unknown; title?:unknown; locations?:unknown; rawInput?:unknown} };
+  const call = p.toolCall;
+  if (!call || typeof call !== "object") return false;
+  const title = typeof call.title === "string" ? call.title.toLowerCase() : "";
+  if (/(?:^|[^a-z])(?:bash|shell|terminal|python|exec(?:ute)?|command|powershell|run)(?:$|[^a-z])/.test(title)) return false;
+  if (call.kind === undefined ? !/^(?:read|edit|write|create|view)(?:[ _-](?:file|to_file))?$/.test(title)
+      : !["edit","read","search"].includes(String(call.kind)) || typeof call.kind !== "string") return false;
+
+  const candidates:unknown[] = [];
+  const collect = (obj:unknown, depth = 0):boolean => {
+    if (depth > 8 || candidates.length > 64) return false;
+    if (!obj || typeof obj !== "object") return true;
+    for (const [key,value] of Object.entries(obj)) {
+      const normalized = key.replace(/[_-]/g,"").toLowerCase();
+      if (/command|^cmd$|^argv$|^args$|^interpreter$|script|shell|terminal|executable/.test(normalized)) return false;
+      if (/path$|file$|^target$|^uri$|^cwd$|^directory$|^destination$|^source$/.test(normalized)) candidates.push(value);
+      if (/paths$|files$/.test(normalized) || !collect(value, depth+1)) return false;
+    }
+    return true;
   };
-  const candidates: string[] = [];
-  if (typeof p.path === "string") candidates.push(p.path);
-  if (p.toolCall?.locations) {
-    for (const loc of p.toolCall.locations) {
-      if (typeof loc?.path === "string") candidates.push(loc.path);
-    }
-  }
-  const rawInput = p.toolCall?.rawInput;
-  if (rawInput && typeof rawInput === "object") {
-    for (const key of ["path", "file", "filePath", "target", "cwd"]) {
-      if (typeof rawInput[key] === "string") candidates.push(rawInput[key] as string);
-    }
-  }
+  if (p.path !== undefined) candidates.push(p.path);
+  if (!collect(call.locations) || !collect(call.rawInput) || !candidates.length) return false;
   const root = resolve(repoRoot);
   for (const cand of candidates) {
-    const abs = isAbsolute(cand) ? resolve(cand) : resolve(root, cand);
-    const rel = relative(root, abs).replace(/\\/g, "/");
-    if (abs !== root && (rel.startsWith("..") || isAbsolute(rel))) {
-      return false;
+    if (typeof cand !== "string" || !cand || /[\\\0]/.test(cand) || cand.includes("://")) return false;
+    const abs = resolve(root,cand);
+    const rel = relative(root, abs);
+    if (isAbsolute(rel) || rel.startsWith("..") || (!rel && call.kind === "edit")) return false;
+    let part = root;
+    for (const component of rel.split("/")) {
+      if ([".git","data","uploads"].includes(component.toLowerCase())) return false;
+      part = resolve(part, component);
+      try {
+        if (lstatSync(part, {throwIfNoEntry:false})?.isSymbolicLink()) return false;
+      } catch { return false; }
     }
-    const first = rel.split("/")[0];
-    if (first === ".git" || first === "data" || first === "uploads") {
-      return false;
-    }
-  }
-  const title = String(p.toolCall?.title ?? "").toLowerCase();
-  if (title.includes("bash") || title.includes("shell") || title.includes("exec")) {
-    return false;
   }
   return true;
 }
@@ -86,15 +93,22 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
         TMPDIR: "/tmp",
         ...opts.env
       },
-      stdio: ["pipe", "pipe", "pipe"]
+      detached, stdio: ["pipe", "pipe", "pipe"]
     });
 
-    child.stdin.on("error", () => child.kill("SIGKILL"));
+    const abort = () => killGroup(child);
+    child.stdin.on("error", abort);
+    opts.signal?.addEventListener("abort", abort, { once: true });
+    child.once("close", () => opts.signal?.removeEventListener("abort", abort));
+    if (opts.signal?.aborted) abort();
     let turnComplete = false;
     let shutdown: NodeJS.Timeout | undefined;
     let nextId = 1;
     let buffer = "";
     let rawLog = "";
+    const keep = (text:string) => {
+      if (!opts.images && !opts.referenceImages) rawLog = (rawLog + text.slice(-32768)).slice(-32768);
+    };
     let assistantText = "";
     let sessionId = "default";
     let closed = false;
@@ -104,7 +118,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     const sendRpc = (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
       const id = nextId++;
       const frame = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
-      if (!opts.images && !opts.referenceImages) rawLog += `-> ${frame}`;
+      keep("-> " + method + "\n");
       return new Promise((resRpc) => {
         pending.set(id, resRpc);
         child.stdin.write(frame);
@@ -117,7 +131,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     const timer = setTimeout(() => {
       if (closed) return;
       stalled = true;
-      child.kill("SIGKILL");
+      killGroup(child);
     }, opts.idleMs ?? opts.timeoutMs ?? 120_000);
     function activity(event: AcpActivity) {
       if (!opts.idleMs || stalled || shutdown) return;
@@ -126,13 +140,13 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     }
 
     child.stderr.on("data", (chunk: Buffer) => {
-      if (!opts.images && !opts.referenceImages) rawLog += chunk.toString("utf8");
+      keep(chunk.toString("utf8"));
     });
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (s: string) => {
       if (closed || shutdown) return;
-      if (!opts.images && !opts.referenceImages) rawLog += s;
+      keep(s);
       buffer += s;
       let idx: number;
       while ((idx = buffer.indexOf("\n")) !== -1) {
@@ -198,7 +212,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       if (!closed) {
         closed = true;
         if (stalled) return resolvePromise({exitCode:124,assistantText:"ACP session timed out",rawLog});
-        resolvePromise({ exitCode: turnComplete ? (code ?? 1) : 1, assistantText, rawLog });
+        resolvePromise({ exitCode: turnComplete ? (code ?? (shutdown ? 0 : 1)) : 1, assistantText, rawLog });
       }
     });
 
@@ -241,9 +255,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       // session/prompt result. Give it a short grace period to close on EOF.
       shutdown = setTimeout(() => {
         if (closed) return;
-        closed = true;
-        child.kill("SIGKILL");
-        resolvePromise({ exitCode: turnComplete ? (child.exitCode ?? 0) : 1, assistantText, rawLog });
+        killGroup(child);
       }, 500);
       child.stdin.end();
     })();

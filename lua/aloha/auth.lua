@@ -12,55 +12,19 @@ local MAGIC_TOKEN_TTL = 15 * 60 -- 15 minutes
 local schema_ready = false
 local pending_schema = false
 
-local cached_fallback_secret = nil
-
-local function generate_fallback_secret()
-  if type(cached_fallback_secret) == "string" and cached_fallback_secret ~= "" then
-    return cached_fallback_secret
-  end
-  local hex = nil
-  local f = io.open("/dev/urandom", "rb")
-  if f then
-    local bytes = f:read(32)
-    f:close()
-    if type(bytes) == "string" and #bytes == 32 then
-      hex = util.to_hex(bytes)
-    end
-  end
-  if not hex or hex == "" then
-    local ok_rand, res = pcall(util.random_hex, 32)
-    if ok_rand and type(res) == "string" and res ~= "" then
-      hex = res
-    end
-  end
-  if not hex or hex == "" then
-    math.randomseed(os.time() + math.floor((os.clock() or 0) * 1000000))
-    local parts = {}
-    for i = 1, 32 do
-      parts[i] = string.format("%02x", math.random(0, 255))
-    end
-    hex = table.concat(parts)
-  end
-  cached_fallback_secret = hex
-  return cached_fallback_secret
+local function configured_secret(value)
+  return type(value) == "string" and util.trim(value) ~= "" and value ~= "please-change-me"
 end
 
 local function get_secret(opts)
-  if opts and opts.secret and opts.secret ~= "" then
+  if opts and configured_secret(opts.secret) then
     return opts.secret
   end
   local env_secret = os.getenv("ALOHA_SESSION_SECRET")
-  if env_secret and env_secret ~= "" then
+  if configured_secret(env_secret) then
     return env_secret
   end
-  local ok_cfg, lapis_config = pcall(require, "lapis.config")
-  if ok_cfg and lapis_config then
-    local cfg = lapis_config.get()
-    if cfg and cfg.secret and cfg.secret ~= "" and cfg.secret ~= "please-change-me" then
-      return cfg.secret
-    end
-  end
-  return generate_fallback_secret()
+  error("Configure ALOHA_SESSION_SECRET before enabling authentication")
 end
 
 local function sanitize_user(row)
@@ -162,6 +126,7 @@ local function create_schema_statements()
 end
 
 function M.ensure_schema()
+  if schema_ready then return true end
   db.setup()
   if ngx and ngx.get_phase and ngx.get_phase() == "init" and db.is_postgres() then
     pending_schema = true
@@ -265,7 +230,7 @@ end
 
 function M.check_rate_limit(self_or_key, action_or_limit, subject_or_window, opts)
   if not bridge.is_configured() then
-    return true
+    return false, 60
   end
   local key, action_str, ip, sub, limit, window_seconds
   if type(self_or_key) == "string" then
@@ -301,9 +266,12 @@ function M.check_rate_limit(self_or_key, action_or_limit, subject_or_window, opt
     if ngx and ngx.log and ngx.WARN then
       ngx.log(ngx.WARN, "aloha.auth rate-limit check failed: " .. tostring(err))
     end
-    return true
+    return false, 60
   end
-  if res.allowed == false then
+  if res.allowed ~= true then
+    if tonumber(res.retryAfterMs) then
+      return false, math.max(1, math.ceil(tonumber(res.retryAfterMs) / 1000))
+    end
     return false, tonumber(res.retry_after or res.retryAfter) or 60
   end
   return true
@@ -470,7 +438,10 @@ local function resolve_cloudron_sso(self, opts)
       if tonumber(existing.disabled) == 1 then
         return { _disabled = true }
       end
-      local updates = { last_login_at = now_iso }
+      local updates = {}
+      if tostring(existing.last_login_at):sub(1, 16) ~= now_iso:sub(1, 16) then
+        updates.last_login_at = now_iso
+      end
       if sso_name ~= "" and existing.display_name ~= sso_name then
         updates.display_name = sso_name
       end
@@ -478,6 +449,11 @@ local function resolve_cloudron_sso(self, opts)
         updates.role = "admin"
       elseif sso_role == "member" and existing.role ~= "member" then
         updates.role = "member"
+      end
+      if not next(updates) then
+        local current = sanitize_user(existing)
+        current.auth_source = "cloudron_sso"
+        return current
       end
       db.update("_aloha_users", updates, { id = existing.id })
       local refreshed = M.find_user_by_id(existing.id)
@@ -729,10 +705,9 @@ function M.install(app, opts)
   if app._aloha_auth_installed then
     return app
   end
+  local secret = get_secret(opts)
   app._aloha_auth_installed = true
   app._aloha_auth_opts = opts
-
-  local secret = get_secret(opts)
   local session_ttl = tonumber(opts.session_ttl) or DEFAULT_SESSION_TTL
 
   app.cookie_attributes = function(req, name, value)
@@ -1216,6 +1191,8 @@ function M.mount_routes(app, opts)
 
     local user = M.find_user_by_email(email)
     if not user or tonumber(user.disabled) == 1 or user.password_hash == "" then
+      -- Perform the same bounded bridge work for unknown and disabled accounts.
+      M.verify_password(password, "scrypt$16384$8$1$" .. string.rep("0", 32) .. "$" .. string.rep("0", 128))
       return render_login_page(self, opts, "danger", "Invalid email or password.", email, 401)
     end
 

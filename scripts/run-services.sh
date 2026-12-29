@@ -10,7 +10,7 @@ for owner in "${CLOUDRON_UID}" "$(id -u aloha-test)"; do
 done
 
 # Install native CLI guidance without writing to agent-controlled paths as root.
-HOME="${DATA_DIR}/agent-home" setpriv --reuid="${AGENT_UID}" --regid="${AGENT_GID}" --clear-groups --no-new-privs \
+env -i PATH="$PATH" HOME="${DATA_DIR}/agent-home" setpriv --reuid="${AGENT_UID}" --regid="${AGENT_GID}" --clear-groups --no-new-privs \
   -- node --input-type=module -e 'import {installGuides} from "./dist/server/agents/workspace-guide.js"; installGuides(process.env.HOME)'
 
 # Ephemeral /run & /tmp directories for --read-only rootfs compatibility
@@ -21,9 +21,9 @@ install -d -m 2750 -o "${CLOUDRON_UID}" -g aloha-guidance "${RUN_DIR}/guidance"
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/live-sockets" "${RUN_DIR}/nginx-live" "${RUN_DIR}/nginx-next"
 install -d -m 2770 -o "${CLOUDRON_UID}" -g "${AGENT_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview"
 install -d -m 2770 -o "${CLOUDRON_UID}" -g aloha-test "${RUN_DIR}/checks" "${RUN_DIR}/nginx-test"
-install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" /tmp/node-compile-cache
-install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" /tmp/aloha-agent-cache
-install -d -m 0700 -o aloha-test -g aloha-test /tmp/aloha-test
+directory 0700 "$CLOUDRON_UID" "$CLOUDRON_GID" "/tmp/node-compile-cache"
+directory 0700 "$AGENT_UID" "$AGENT_GID" "/tmp/aloha-agent-cache"
+directory 0700 aloha-test aloha-test "/tmp/aloha-test"
 
 export ALOHA_DATA_DIR="${DATA_DIR}"
 export ALOHA_RUN_DIR="${RUN_DIR}"

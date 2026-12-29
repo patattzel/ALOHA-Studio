@@ -44,7 +44,15 @@ export function mountMcp(app: express.Express, options: StudioServerOptions) {
       if (version && !protocols.includes(version)) return void res.sendStatus(400);
       next();
     },
-    express.json({ limit: "16kb" }),
+    (req, res, next) => {
+      express.json({ limit: "16kb", strict:false })(req, res, (err?: {status?:number}) => {
+        if (!err) return next();
+        const tooLarge = err.status === 413;
+        res.status(tooLarge ? 413 : 400).json({
+          jsonrpc:"2.0", id:null, error:{code:tooLarge ? -32600 : -32700, message:tooLarge ? "Request too large" : "Parse error"}
+        });
+      });
+    },
     async (req, res) => {
       const { jsonrpc, method, id, params } = req.body ?? {};
       const validId = typeof id === "string" || Number.isSafeInteger(id);

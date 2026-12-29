@@ -16,7 +16,7 @@ type Report = {
   unchanged: number;
   created: boolean;
 };
-export function bindTransfer(el: HTMLElement) {
+export function bindTransfer(el: HTMLElement, onImport: (name: string, summary: string) => void) {
   const file = el.querySelector<HTMLInputElement>("#transfer-file");
   if (!file) return;
   const status = el.querySelector<HTMLElement>("#transfer-result")!;
@@ -62,6 +62,10 @@ export function bindTransfer(el: HTMLElement) {
           )
           .join("\n");
       save.hidden = apply || !r.report.some((t) => t.created || t.added);
+      if (apply) {
+        const first = r.report.find((table) => table.created || table.added);
+        onImport(first?.name ?? "", status.textContent);
+      }
     } catch (e) {
       reviewed = undefined;
       status.textContent =

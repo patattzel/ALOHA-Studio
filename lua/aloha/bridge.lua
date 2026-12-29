@@ -193,11 +193,16 @@ function M.request(method, path, payload, opts)
   end
 
   local token = get_bridge_token(opts)
+  if not http_method:match("^[A-Z]+$") or req_path:find("[%s%c%z]") or
+      type(token) ~= "string" or token:find("[%c%z]") then
+    return nil, "invalid bridge request fields"
+  end
+  local pool = ngx and ngx.socket and ngx.socket.tcp and not ngx._lapis_simulate
   local req_lines = {
     http_method .. " " .. req_path .. " HTTP/1.1",
     "Host: localhost",
     "Accept: application/json",
-    "Connection: close",
+    pool and "Connection: keep-alive" or "Connection: close",
   }
   if token ~= "" then
     req_lines[#req_lines + 1] = "X-Aloha-Bridge-Token: " .. token
@@ -272,7 +277,11 @@ function M.request(method, path, payload, opts)
     resp_body, body_err = read_to_eof(sock)
   end
 
-  pcall(function() sock:close() end)
+  local reusable = pool and sock.setkeepalive and resp_body ~= nil and cl and tonumber(cl) == #resp_body
+    and not te and (resp_headers.connection or ""):lower() ~= "close"
+  if not reusable or not sock:setkeepalive(3000, 8) then
+    pcall(function() sock:close() end)
+  end
 
   if resp_body == nil then
     return nil, "bridge read body failed: " .. tostring(body_err), status_code

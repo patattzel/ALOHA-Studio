@@ -1,3 +1,4 @@
+import { scryptAsync } from "./scrypt.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -125,6 +126,9 @@ export class SecretVault {
   private readonly explicitMasterSecret?: string | Buffer;
   private readonly env: NodeJS.ProcessEnv;
   private derivedKey: Buffer | null = null;
+  // Retain only encrypted entries. Atomic replacement and external rotations
+  // invalidate the cache before the next lookup.
+  private cache?: {identity:string; file:StoredVaultFile};
 
   constructor(vaultPathOrOptions: string | SecretVaultOptions = {}) {
     if (typeof vaultPathOrOptions === "string") {
@@ -186,10 +190,14 @@ export class SecretVault {
   }
 
   private readVaultFile(): StoredVaultFile {
-    if (!fs.existsSync(this.vaultPath)) {
+    const stat = fs.statSync(this.vaultPath, {bigint:true, throwIfNoEntry:false});
+    if (!stat) {
+      this.cache = undefined;
       return { version: 1, entries: Object.create(null) as Record<string, StoredVaultEntry> };
     }
 
+    const identity = [stat.dev,stat.ino,stat.size,stat.ctimeNs,stat.mtimeNs].join(":");
+    if (this.cache?.identity === identity) return this.cache.file;
     const raw = fs.readFileSync(this.vaultPath, "utf8").trim();
     if (!raw) {
       return { version: 1, entries: Object.create(null) as Record<string, StoredVaultEntry> };
@@ -206,7 +214,8 @@ export class SecretVault {
         entries[key] = entry;
       }
     }
-    return { version: 1, entries };
+    this.cache = {identity, file:{version:1, entries}};
+    return this.cache.file;
   }
 
   private writeVaultFile(data: StoredVaultFile): void {
@@ -272,6 +281,7 @@ export class SecretVault {
       throw new Error("Secret value must be a string");
     }
     const file = this.readVaultFile();
+    this.cache = undefined;
     file.entries[name] = this.encryptEntry(name, value);
     this.writeVaultFile(file);
   }
@@ -294,6 +304,7 @@ export class SecretVault {
     if (!Object.prototype.hasOwnProperty.call(file.entries, name)) {
       return false;
     }
+    this.cache = undefined;
     delete file.entries[name];
     this.writeVaultFile(file);
     return true;
@@ -315,16 +326,16 @@ export class SecretVault {
   }
 }
 
-export function exportEncryptedAiProfile(
+export async function exportEncryptedAiProfile(
   passphrase: string,
   payload: AiProfilePayload
-): string {
+): Promise<string> {
   if (typeof passphrase !== "string" || passphrase.length === 0) {
     throw new Error("Passphrase must be a non-empty string");
   }
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
-  const key = crypto.scryptSync(passphrase, salt, PROFILE_KEY_LEN, {
+  const key = await scryptAsync(passphrase, salt, PROFILE_KEY_LEN, {
     N: PROFILE_SCRYPT_N,
     r: PROFILE_SCRYPT_R,
     p: PROFILE_SCRYPT_P
@@ -357,10 +368,10 @@ export function exportEncryptedAiProfile(
   return JSON.stringify(bundle, null, 2);
 }
 
-export function importEncryptedAiProfile(
+export async function importEncryptedAiProfile(
   passphrase: string,
   bundleJson: string
-): AiProfilePayload {
+): Promise<AiProfilePayload> {
   if (typeof passphrase !== "string" || passphrase.length === 0) {
     throw new Error("Passphrase must be a non-empty string");
   }
@@ -392,7 +403,7 @@ export function importEncryptedAiProfile(
     !Number.isInteger(p) ||
     keyLen !== 32 ||
     N < 1024 ||
-    N > 1048576 ||
+    N > 65536 || (N & (N-1)) !== 0 || N * r * p > 524288 ||
     r < 1 ||
     r > 32 ||
     p < 1 ||
@@ -410,7 +421,7 @@ export function importEncryptedAiProfile(
     throw new Error("Invalid salt, IV, or auth tag length in AI profile bundle");
   }
 
-  const key = crypto.scryptSync(passphrase, salt, keyLen, {
+  const key = await scryptAsync(passphrase, salt, keyLen, {
     N,
     r,
     p,
