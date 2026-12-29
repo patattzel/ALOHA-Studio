@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.17.4] - 2026-12-29
+
+- Check visible text and elements even when responsive navigation hides an earlier copy.
+- Follow the first visible copy of a repeated plain local link in browser journeys. Keep ambiguous button clicks and other action selectors strict.
+- Cover responsive navigation, hidden-only assertions and ambiguous actions in Firefox regression tests.
+
 ## [0.17.3] - 2026-12-29
 
 - Recognise direct references to literal Astro links and supported video players during import.

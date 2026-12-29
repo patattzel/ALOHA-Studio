@@ -50,6 +50,8 @@ Place `ui-checks.json` at the app root. Studio asks its managed agents to extend
 ]
 ```
 
+Text and visibility checks wait for a visible match even if an earlier copy is hidden in responsive navigation. A click using a plain local link selector such as `a[href='/shows']` follows the first visible match for that path. Use a unique selector such as `main a[href='/shows']` when testing a particular link. Buttons, form actions and other click selectors still require a unique match. A repair that edits the test plan is blocked.
+
 Use `{{member}}` or `{{admin}}` with `{{password}}` only for standard ALOHA authentication. Manual registration tests without those placeholders keep an empty users table. Use `{{name}}`, `{{email}}` and `{{width}}` for unique synthetic input per viewport. All six widths share a single test database for the run. The stand-alone preview command does not seed accounts.
 
 ## Project memory and limits

@@ -487,3 +487,40 @@ test("aloha-ui selects a required option by value on mobile and desktop", { time
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Responsive journeys find visible duplicates and keep ambiguous actions strict", { timeout: 75000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "responsive-journey-"));
+  const socket = join(root, "preview.sock");
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(`<!doctype html><html lang="en"><title>Programme</title><meta name="viewport" content="width=device-width,initial-scale=1">
+      <style>a,button{display:inline-block;padding:16px;min-height:44px}</style>
+      <header hidden><span class="brand">Festival</span><a href="/shows">Shows</a></header>
+      <main><h1 class="brand">Festival</h1>
+      <a href="/shows">All shows</a>
+      <span hidden class="detail">Evening programme</span>
+      ${req.url === "/shows" ? '<h2 class="detail">Evening programme</h2>' : ''}
+      <button>Book</button><button>Cancel</button><span hidden>Hidden only</span></main>
+      <footer><a href="/shows">Shows</a></footer></html>`);
+  });
+  const run = (plan: object) => {
+    writeFileSync(join(root, "ui-checks.json"), JSON.stringify([{ path: "/", ...plan }]));
+    return new Promise<void>((done, fail) => execFile(
+      process.execPath, [resolve("scripts/aloha-ui.mjs"), socket, "--flow", "1"],
+      { cwd: root, timeout: 20000 },
+      (err, stdout, stderr) => err ? fail(Error(stdout + stderr)) : done(),
+    ));
+  };
+  try {
+    await new Promise<void>(done => server.listen(socket, done));
+    await run({ steps: [
+      { visible: ".brand" }, { text: "Festival" }, { click: "a[href='/shows']" },
+      { visible: ".detail" }, { text: "Evening programme" },
+    ], visible: ".detail", text: "Evening programme" });
+    await assert.rejects(run({ steps: [{ click: "button" }] }), /strict mode violation/);
+    await assert.rejects(run({ steps: [{ text: "Hidden only" }] }), /Timeout.*exceeded/);
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

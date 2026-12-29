@@ -286,9 +286,12 @@ async function audit(width, plan, discover) {
     const steps = plan.steps ?? [];
     if (!Array.isArray(steps) || steps.length > 30) throw Error("Expected up to 30 steps");
     // A leading visibility assertion marks readiness for apps that fetch their initial data.
+    // Desktop and mobile navigation can coexist in the DOM. Find a visible
+    // match before choosing the first element, including during hydration.
+    const expectVisible = locator => locator.filter({ visible: true }).first().waitFor({ state: "visible" });
     const ready = steps[0]?.visible && !steps[0].click && !steps[0].fill && !steps[0].select;
     if (ready) {
-      await page.locator(steps[0].visible).first().waitFor({ state: "visible" });
+      await expectVisible(page.locator(steps[0].visible));
       metrics.steps++;
     }
     const audit = await page.evaluate(() => {
@@ -338,7 +341,11 @@ async function audit(width, plan, discover) {
     };
     await inspect();
     const click = async selector => {
-      const el = page.locator(selector);
+      // A bare local href is a destination check. It can occur in the menu,
+      // the body and the footer. Keep all other action selectors strict.
+      const localLink = /^a\[href=(["'])\/(?!\/)[\w./-]*\1\]$/.test(selector);
+      const matches = page.locator(selector);
+      const el = localLink ? matches.filter({ visible: true }).first() : matches;
       if (width <= 768) await el.tap();
       else await el.click();
     };
@@ -348,13 +355,13 @@ async function audit(width, plan, discover) {
       if (step.fill) await page.locator(step.fill).fill(expand(step.value));
       else if (step.select) await page.locator(step.select).selectOption({value: expand(step.value)});
       else if (step.click) await click(step.click);
-      else if (step.visible) await page.locator(step.visible).first().waitFor({ state: "visible" });
-      else if (step.text) await page.getByText(expand(step.text)).first().waitFor({ state: "visible" });
+      else if (step.visible) await expectVisible(page.locator(step.visible));
+      else if (step.text) await expectVisible(page.getByText(expand(step.text)));
       else throw Error("Unknown UI step");
     }
     if (plan.click) { metrics.steps++; await click(plan.click); }
-    await page.locator(plan.visible || "body").first().waitFor({ state: "visible" });
-    if (plan.text) await page.getByText(plan.text).first().waitFor({ state: "visible" });
+    await expectVisible(page.locator(plan.visible || "body"));
+    if (plan.text) await expectVisible(page.getByText(plan.text));
     if (steps.length || plan.click) await page.waitForLoadState("networkidle");
     else await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     await inspect();
