@@ -1,4 +1,5 @@
-import { countPage } from "./insights.js";
+import {pathIndex} from "./insight-navigation.js";
+import { countPage, countStep } from "./insights.js";
 import { sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
 import crypto from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -286,6 +287,7 @@ export interface AppRouterOptions {
   previewSocketPath: string;
   ensurePreview?: () => Promise<boolean>;
   getLiveSocketPath: () => string;
+  liveRoot?: () => string | undefined;
   studioAuth: StudioAuth;
   vault: SecretVault;
   selfHeal: SelfHealService;
@@ -370,7 +372,17 @@ export class AppRouterServer {
     return true;
   }
 
+  private readonly pageNames = pathIndex();
   private setupRoutes(): void {
+    this.app.post("/__aloha/step", express.json({limit:"256b"}), (req,res)=>{
+      const config=this.options.getSiteConfig();
+      const db=this.options.eventsDb;
+      if(db && config.accessMode==="public" && req.get("origin")===new URL(config.liveOriginUrl).origin &&
+         req.get("x-aloha-funnel")==="1" && !req.headers.cookie && !req.headers.authorization) {
+        try { countStep(db,req.body,req.headers); } catch { /* analytics are optional */ }
+      }
+      res.set("Cache-Control","no-store").status(204).end();
+    });
     // Allow studio owners opening "Live Site" in a new tab to clear any active preview cookie cleanly
     this.app.use((req, res, next) => {
       if (req.method === "GET" && req.query.__aloha_live === "1") {
@@ -910,11 +922,14 @@ export class AppRouterServer {
               return;
             }
 
-            const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
+            let script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
             if(this.options.eventsDb && status===200 && !opts.previewAuthorized && opts.site.accessMode==="public" &&
               !sensitivePage.test(targetPath) && !/noindex|none/i.test(String(upstreamRes.headers["x-robots-tag"]||"")) &&
               !/<meta\b[^>]*\b(?:noindex|none)\b/i.test(rawHtml)){
-              try {countPage(this.options.eventsDb,req.method,targetPath,req.headers);}catch{/* Counting must never interfere with serving a page. */}
+              try {
+                script += countPage(this.options.eventsDb,req.method,targetPath,req.headers,Date.now(),opts.site.liveOriginUrl,
+                  ()=>this.pageNames(this.options.liveRoot?.(),opts.site.publishedCommitSha||""));
+              }catch{/* Counting must never interfere with serving a page. */}
             }
             let page = rawHtml;
             if (status === 200 && req.method === "GET" && !req.headers["hx-request"] &&

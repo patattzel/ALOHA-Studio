@@ -64,10 +64,16 @@ test("agy Chat checks and saves a single focused response, charges for explicit 
     platform.eventsDb.saveSiteConfig(cfg);
     mkdirSync(join(root,"tools/bin"),{recursive:true});
     writeFileSync(join(root,"tools/bin/agy"),"#!/bin/sh\nexit 1\n",{mode:0o755});
+    const {configureInsights}=await import("../src/server/insights.js");
+    configureInsights(platform.eventsDb,[],{whole:true, exclusions:["/internal-project"], retention:90, breakdowns:true});
     const calls:RuntimeAcpSpec[] = [];
     const outcome = (assistantText:string)=>({exitCode:0,assistantText,rawLog:""});
     t.mock.method(LocalDirectRuntimeBackend.prototype,"runAcpTask",async (spec:RuntimeAcpSpec)=>{
       calls.push(spec);
+      if (calls.length <= 3) {
+        assert.match(spec.prompt, /90 UTC calendar days/);
+        assert.doesNotMatch(spec.prompt, /internal-project/);
+      }
       if (calls.length===1) {
         assert.notEqual(spec.cwd,repo);
         assert.deepEqual(spec.images,["mock-image"]);

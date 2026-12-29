@@ -63,7 +63,7 @@ export function installGuides(home: string) {
   }
 }
 
-export function projectContext(quality: Quality, root: string, kernbox: boolean) {
+export function projectContext(quality: Quality, root: string, kernbox: boolean, privacy?: string) {
   const { preferences, facts, notebook } = quality.state();
   const files = ["app.lua", "ui-checks.json", "tests/kernbox.sql", "tests/kernbox.lua"]
     .filter(file => existsSync(join(root, file)));
@@ -78,7 +78,7 @@ export function projectContext(quality: Quality, root: string, kernbox: boolean)
     } catch { /* A project can omit any of these directories. */ }
   }
   return {
-    notebook,
+    notebook, privacy,
     tools: ["aloha-agent", "aloha-ui", "luajit", "curl", ...(kernbox ? ["Kernbox via Studio"] : [])],
     files,
     owner: Object.fromEntries(Object.entries(preferences.notes).filter(([,v]) => v)),

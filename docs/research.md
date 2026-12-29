@@ -47,13 +47,34 @@ Connected CLI agents can call `aloha-agent research "violin making" en` or use t
 
 ## Insights
 
-Counting starts **off**. Enter fixed, public paths such as `/` and `/workshops` and choose **Start counting**. Use only non-sensitive pages. Avoid names, identifiers, private sections and paths that reveal sensitive interests.
+In Chat, open **Insights** as an administrator. Counting starts **off**. Open **Set up Insights** to review the defaults. Nothing is sent to an external analytics service.
 
-Studio counts successful public HTML requests at the server. It excludes previews, private sites, common account routes, known bot patterns, prefetches, HTMX requests and requests carrying Do Not Track or Global Privacy Control. Repeated loads count again. Browser caches and unrecognised bots can affect the numbers.
+### Choose coverage
 
-Insights stores daily totals per selected path for 30 UTC calendar days. It sets no tracking cookie, adds no script and stores no visitor ID, IP address, query string, user agent or referrer in the counter. Separate reverse proxy logs, hosting logs, backups and tools added by the site owner have their own policies. Removing a path clears its active counts. Remove all paths and save to switch off.
+**Whole public site** counts eligible pages without requiring a list. Enter exclusions one per line. Use `/thanks` for an exact path and `/team/*` for a section including its root. Exclude pages about sensitive subjects, personal profiles, search, payment and personalised pages before starting. Choose **Selected paths only** for sites that need a strict allowlist. Upgrades keep existing selections and the existing 30-day retention period.
 
-Totals below five are hidden per time window. **Suggest changes** sends eligible aggregate data to the configured model for ideas in Chat. **Improve draft** asks the workspace agent for one checked improvement. Each action is explicit. Results and drafts follow normal Studio history retention. Only request analysis if you are comfortable sharing those aggregates and normal task context with your provider.
+Only successful public HTML requests count. Preview pages, access-controlled sites, recognised sensitive paths, likely identifiers, nonstandard paths, pages marked noindex, requests with authorisation headers, common bots, prefetches, HTMX requests, Do Not Track and Global Privacy Control are excluded. Caching and bots can skew counts. A reload counts again. The server labels literal public routes in the published app.lua, static journal articles, explicit goal and funnel paths and selected paths. Eligible unrecognised routes share **Other public pages**. This avoids recording arbitrary names from requested URLs. There are up to 512 automatic labels.
 
-Compare the last seven UTC days including today with the prior seven. Count changes can guide a navigation or content experiment. They cannot identify visitors, show individual journeys, prove causes or measure conversion rates.
+### Read the dashboard
 
+Select **Period** and **Page**. Choose 7, 30, 90 or 365 days, **All retained history**, or **Custom dates** with inclusive UTC dates. The dashboard clips presets to available history. It compares the same number of preceding days only when available. Today is incomplete. Hover, tap or use the arrow keys on the chart. For long ranges, one bar covers several days.
+
+- **Views** counts page loads. A **goal** is a page you want readers to reach. Loading a thank-you page does not prove a purchase.
+- **Traffic sources** and **Devices** are optional coarse classifications from request headers. No referrer address, raw user agent, search term or campaign parameter is kept in Insights. Missing referrers appear under direct or unknown.
+- **Funnels** are optional. Enter one sequence per line, for example `/ > /workshops > /contact`. Define up to five funnels of two to six distinct, included pages. Use All pages to see them. Each step counts once per browser tab in order. Reloads do not repeat a step. Other pages in between are allowed. A step reached next week falls into next week's totals. Comparing step counts does not establish how many distinct people completed a journey.
+
+If the workshop step has 120 views and the contact step has 36, inspect the link text and position on mobile. Change one thing and compare equivalent periods. Traffic mix and promotions may also affect the result.
+
+### Storage and privacy
+
+Daily counters live in Studio's SQLite database. Choose **Keep daily totals** for 30, 90, 180 or 365 UTC days, or **No expiry**. This is independent of the display range. The default is 30. Shortening retention removes older totals. Removing paths, breakdowns or funnels erases their active counts. New exclusions also clear the unlabelled group because it cannot be split retrospectively. Choose **Stop and erase counts** to clear all counters. Backups, hosting logs and chat history have their own retention policies.
+
+Page counts alone require no browser storage. Insights stores no visitor identifier, IP, query string or individual request log. With funnels enabled, a script remembers the next step for each configured funnel in tab session storage. On a matching step, it sends a shared funnel key and step number to the same site without credentials or referrer. There is no unique tab or user key. Browser restrictions, copied tabs, script blockers and synthetic submissions can affect the result. Review your notice and consent requirements before enabling this option. Disabling it stops new measurements. Previously opened tabs can retain local progress until closed.
+
+Counts below five are hidden per group and window. This is a display threshold. Overlapping date ranges may still reveal small differences. Only grant administrator access to trusted people.
+
+### Ask the agent
+
+**Suggest changes** requests experiments in Chat. **Improve draft** requests one reversible change in preview. These explicit actions send aggregate totals for the selected dates, up to twelve eligible page names, visible categories and fully visible funnel results to your chosen model. No step sequence is sent for a single-page filter. Normal task context and provider policies apply.
+
+For privacy notices, the writing agent receives configuration facts separately, without traffic figures or a list of exclusions. It can distinguish disabled, private and public counting, retention, device and source groups, tab storage and optional model analysis. New isolated agent helpers receive the settings at launch. Start a fresh session after changes. Review the notice before publishing. Studio does not automatically rewrite your legal pages. Check forms, hosting, backups, embedded media and external scripts separately.

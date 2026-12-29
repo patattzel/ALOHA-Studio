@@ -105,7 +105,7 @@ export function checkInGuest(directory: string, command: string) {
 }
 
 export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers,
-    idleMs = 300_000, tool?: {name:GuestAgent; cache:string}): Promise<TerminalHandle> {
+    idleMs = 300_000, tool?: {name:GuestAgent; cache:string; privacy?:string}): Promise<TerminalHandle> {
   if (terminalActive) throw Error("A guest is already running. Close the other guest tab first.");
   terminalActive = true;
   let agent: (typeof guestAgents)[GuestAgent] & {name:GuestAgent;dir:string} | undefined;
@@ -187,6 +187,6 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
         else handlers.onData(msg.data);
       }
     });
-    send({ kind:"terminal", agent, files, cols:spec.cols, rows:spec.rows });
+    send({ kind:"terminal", agent, privacy:tool?.privacy, files, cols:spec.cols, rows:spec.rows });
   });
 }

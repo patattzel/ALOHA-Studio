@@ -54,6 +54,7 @@ test("Existing app keeps its own instructions and reads private context after a 
     assert.equal(readFileSync(guide, "utf8"), "Owner rules");
     const context = JSON.parse((await execute(join(root,"tools/bin/aloha-context"), [], {cwd})).stdout);
     assert.equal(context.owner.DESIGN, "Use teal");
+    assert.match(context.privacy, /Studio Insights is off/);
     assert.ok(context.files.includes("app.lua"));
     assert.ok(context.observations.ARCHITECTURE.includes("Lapis"));
     assert.ok(!context.tools.some((s:string) => s.includes("Kernbox")));

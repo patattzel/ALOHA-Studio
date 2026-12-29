@@ -175,7 +175,7 @@ interface PersistentTerminalSession {
 }
 
 import {engine,parseResearch} from "./agents/research.js";
-import {configureInsights,insights} from "./insights.js";
+import {configureInsights,insights,trimInsights,insightNotice} from "./insights.js";
 import {schedules,saveSchedule,cancelSchedule,runDue} from "./loops/editorial-scheduler.js";
 export class StudioServer {
   private editorialTimer?:NodeJS.Timeout;
@@ -839,9 +839,13 @@ export class StudioServer {
       cancelSchedule(this.options.eventsDb,req.params.id);
       res.json({ok:true});
     });
-    this.app.get("/api/insights",(_req,res)=>{res.json(insights(this.options.eventsDb));});
+    this.app.get("/api/insights",(req,res)=>{
+      res.setHeader("Cache-Control", "no-store");
+      try { res.json(insights(this.options.eventsDb, Date.now(), req.query)); }
+      catch(err){ res.status(400).json({error:(err as Error).message}); }
+    });
     this.app.put("/api/insights",(req,res)=>{
-      try {configureInsights(this.options.eventsDb,req.body?.paths);res.json(insights(this.options.eventsDb));}
+      try {configureInsights(this.options.eventsDb,req.body?.paths,req.body);this.options.refreshContext();res.json(insights(this.options.eventsDb));}
       catch(err){res.status(400).json({error:(err as Error).message});}
     });
 
@@ -879,10 +883,17 @@ export class StudioServer {
         const body = (upload?.body ?? req.body ?? {}) as Record<string, unknown>;
         let research;
         const insightsAction=body.insights==="suggest"||body.insights==="edit"?body.insights:undefined;
+        let insightRange;
         if(body.research||insightsAction){
           if(migration || getReqUser(req).role!=="admin"){res.status(403).json({error:"Administrator required."});return;}
           if((body.research&&insightsAction)||(Array.isArray(body.attachments)&&body.attachments.length)){
             res.status(400).json({error:"Use one task without file attachments."});return;
+          }
+          if (insightsAction && body.insightRange !== undefined) {
+            try {
+              const {from,to,page} = insights(this.options.eventsDb, Date.now(), body.insightRange as Partial<import("../shared/insights.js").InsightRange>);
+              insightRange = {from,to,page};
+            } catch { res.status(400).json({error:"Invalid insights period or path."});return; }
           }
           if(body.research){
             try{research=parseResearch(body.research);}catch(err){res.status(400).json({error:(err as Error).message});return;}
@@ -954,7 +965,7 @@ export class StudioServer {
         const autoName = migration && body.nameProject === true && getReqUser(req).role === "admin" &&
           defaultProjectName(this.options.getSiteConfig().siteName);
         const pending = this.options.orchestrator.enqueueRun({
-          draftOnly,research,insights:insightsAction,
+          draftOnly,research,insights:insightsAction,insightRange,
           prompt: messageText,
           attachments,
           migration, migrationMedia: upload?.files, migrationChecks: upload?.checks,
@@ -2900,7 +2911,8 @@ export class StudioServer {
 
                 const open: typeof this.options.runtimeBackend.openTerminal = agent
                   ? (spec, handlers) => openGuest(spec,handlers,900_000,
-                    {name:agent,cache:resolve(this.options.toolsDir,"../studio/guest-tools")})
+                    {name:agent,cache:resolve(this.options.toolsDir,"../studio/guest-tools"),
+                     privacy: insightNotice(this.options.eventsDb,this.options.getSiteConfig().accessMode==="public")})
                   : preset === "sandbox" ? openGuest :
                   this.options.runtimeBackend.openTerminal.bind(this.options.runtimeBackend);
                 void open(
@@ -3117,7 +3129,7 @@ export class StudioServer {
     });
     const addr = this.server.address() as AddressInfo;
     this.editorialTimer=setInterval(()=>{
-      try {insights(this.options.eventsDb);}catch{}
+      try {trimInsights(this.options.eventsDb);}catch{}
       void runDue(this.options.eventsDb,this.options.orchestrator,message=>this.broadcast({type:"chat",message})).catch(()=>undefined);
     },60000);
     this.editorialTimer.unref();

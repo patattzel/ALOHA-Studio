@@ -88,6 +88,7 @@ async function run(job) {
       seed.writeFile("/runtime.tgz", readFileSync(vendor("kernbox-runtime.tar.gz")));
       if (agent) {
         seed.writeFile("/guest-name",Buffer.from(agent.name));
+        if (job.privacy) seed.writeFile("/studio-privacy.txt",Buffer.from(job.privacy));
         seed.writeFile("/guest-edit",readFileSync(new URL("./guest-edit.sh",import.meta.url)));
         // One LuaJIT reader per find batch. Keep raw bytes until the server
         // validates lengths, paths and UTF-8, including embedded newlines.
