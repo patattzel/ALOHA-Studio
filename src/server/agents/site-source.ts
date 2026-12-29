@@ -526,7 +526,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       if (schemas.length || robots || trap || (menu && route === "/") || p.scrollTable || player || (footerSpacing && footerSpacing.length) || p.inheritHeading.length)
         checks.push({path: route, schemas, robots, trap, menu: menu && route === "/",
           ...(trapLabel ? {trapLabel}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
-          ...(player ? {player}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
+          ...(player ? {player,playerUrls:p.externalLinks.filter(l=>l.kind==="player").map(l=>l.url)}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
           ...(p.inheritHeading.length ? {inheritHeading:p.inheritHeading.slice(0,8)}:{}), ...(shape.length ? {schemaShape:shape}:{})});
     }
     if (blocks.length) plan.push(route + " = " + blocks.map(b => b.split(" | ")[0].slice(14)
@@ -857,6 +857,11 @@ export async function readMigrationBuild(bytes: Buffer, contentType: string) {
   // Apply only to an unedited faithful reference. Never trust client-supplied paths.
   const checks = typeof message === "string" && message.includes("Faithful migration.") &&
     message.includes(JSON.stringify({reference:report.reference.trim().split("\n")},null,2))
-    ? report.checks : undefined;
+    ? report.checks?.map(({playerUrls,...check})=>{
+        if (playerUrls && !playerUrls.some(url=>report.externalLinks?.some(link=>
+          link.kind==="player" && link.url===url && message.includes(JSON.stringify(link)))))
+          delete check.player;
+        return check;
+      }) : undefined;
   return { ...(checks?.length ? { checks } : {}), body: { message, requestId, ...(nameProject === true ? { nameProject } : {}) }, files };
 }

@@ -707,6 +707,12 @@ test("Faithful plans retain scroll, footer, player, labels and structured arrays
   assert.deepEqual(c.inheritHeading,["Office"]);
   assert.ok(c.scrollTable);
   assert.ok(c.player);
+  const chosen=[report.media![0].url];
+  const approved=await upload(zip,chosen,migrationPrompt(report.reference,[],[],true,report.externalLinks));
+  const declined=await upload(zip,chosen,migrationPrompt(report.reference,[],[],true,[]));
+  assert.equal(approved.checks?.find(c=>c.path==="/about")?.player,true);
+  assert.equal(declined.checks?.find(c=>c.path==="/about")?.player,undefined);
+  assert.doesNotMatch(JSON.stringify(approved.checks),/youtube/);
   assert.deepEqual(c.schemaShape,["about=First","about=Second","makesOffer=array","WebPage.areaServed"]);
   const data=schemaHints('<script type="application/ld+json" set:html={JSON.stringify({"@type":"WebSite","headline":title,"image":imageUrl,"about":["Test"]})}></script>',"").join("");
   assert.match(data,/headline=page title.*image=URL string.*about=Test/);

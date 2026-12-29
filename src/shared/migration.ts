@@ -42,6 +42,7 @@ export interface MigrationCheck {
   trapLabel?: string;
   scrollTable?: boolean;
   player?: boolean;
+  playerUrls?: string[];
   footerSpacing?: string[];
   inheritHeading?: string[];
   schemaShape?: string[];
