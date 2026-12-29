@@ -913,7 +913,7 @@ function handleWsEvent(event: StudioWsEvent): void {
         if (event.sessionId === "sandbox" && state.wbActiveSessionId === "sandbox") {
           wbAttaching = true;
           wbXterm?.reset();
-          wbXterm?.writeln("Offline shell unavailable. Select Back to Shell to return.");
+          wbXterm?.writeln("Offline shell unavailable. Select Connected shell to work directly on the draft.");
           addToast(event.error, "danger");
           renderWorkbenchTabs();
           break;
@@ -3680,18 +3680,60 @@ function closeAppearanceDrawer(): void {
 type TableReview = {name:string; rows:number; candidate:boolean; brokenLinks:number; references:string[]};
 let reviewedTables: TableReview[] | null = null;
 
-async function refreshDataTab(): Promise<void> {
+type TableSource = "preview" | "live";
+const pageSize = 100;
+let previewTables: TableSchemaInfo[] | null = null;
+let tableSource: TableSource = "live";
+let chosenSource = false;
+let tableOffset = 0;
+let tableRequest = 0;
+let tableLoading = false;
+let tableError = "";
+let transferReport = "";
+
+function currentTables() {
+  return tableSource === "preview" ? (previewTables ?? []) : state.tables;
+}
+
+function selectTable(source: TableSource, requested = "") {
+  ++tableRequest;
+  tableSource = source;
+  const list = currentTables();
+  const preferred = list.find(t => t.name === requested) ?? list.find(t => !t.name.startsWith("_aloha_")) ?? list[0];
+  state.selectedTable = preferred?.name ?? "";
+  state.tableSearch = "";
+  tableOffset = 0;
+  clearTableRows();
+}
+
+function clearTableRows() {
+  tableError = "";
+  tableLoading = false;
+  state.tableRows = [];
+  state.tableTotal = 0;
+  state.editingRowPk = null;
+  state.editingRowDraft = {};
+}
+
+async function refreshDataTab(importedTable?: string): Promise<void> {
+  if (state.dataLoading) return;
+  if (importedTable === undefined) transferReport = "";
   state.dataLoading = true;
+  ++tableRequest;
+  clearTableRows();
   renderMainBody();
   try {
-    const [tables, users, mail, review] = await Promise.all([
+    const admin = isStudioAdmin();
+    const [tables, preview, users, mail, review] = await Promise.all([
       studioApi.listTables(),
+      admin ? studioApi.listTables("preview").catch(() => null) : null,
       studioApi.listUsers(),
       studioApi.getMailFeed(),
       requestJson<TableReview[]>("/api/data/review").catch(()=>null)
     ]);
     reviewedTables = review;
     state.tables = tables;
+    previewTables = preview;
     state.users = users;
     state.mailLogs = mail.logs;
     if (state.bootstrap && mail.mailEnabled !== undefined) {
@@ -3699,13 +3741,12 @@ async function refreshDataTab(): Promise<void> {
       if (mail.mailFrom) state.bootstrap.config.mailFrom = mail.mailFrom;
       if (mail.mailTo) state.bootstrap.config.mailTo = mail.mailTo;
     }
-    if (!state.selectedTable && tables.length > 0) {
-      const preferred = tables.find((t) => !t.name.startsWith("_aloha_")) ?? tables[0];
-      state.selectedTable = preferred.name;
+    const preferPreview = state.bootstrap?.config.accessMode === "only_me" && (preview === null || preview.length > 0 || !tables.length);
+    const source = !admin ? "live" : chosenSource ? tableSource : preferPreview ? "preview" : "live";
+    if (importedTable || source !== tableSource || !currentTables().some(t => t.name === state.selectedTable)) {
+      selectTable(source, importedTable);
     }
-    if (state.selectedTable) {
-      await loadSelectedTableRows();
-    }
+    if (state.selectedTable) await loadSelectedTableRows();
     state.dataLoaded = true;
   } catch (err) {
     addToast(err instanceof Error ? err.message : "Failed to load Data, Users & Mail.", "danger");
@@ -3717,14 +3758,35 @@ async function refreshDataTab(): Promise<void> {
 
 async function loadSelectedTableRows(): Promise<void> {
   if (!state.selectedTable) return;
-  const res = await studioApi.getTableRows(state.selectedTable, {
-    search: state.tableSearch || undefined,
-    limit: 150
-  });
-  state.tableRows = res.rows;
-  state.tableTotal = res.total;
-  state.editingRowPk = null;
-  state.editingRowDraft = {};
+  const revision = ++tableRequest;
+  clearTableRows();
+  tableLoading = true;
+  try {
+    const res = await studioApi.getTableRows(state.selectedTable, {
+      source: tableSource,
+      search: state.tableSearch || undefined,
+      offset: tableOffset,
+      limit: pageSize
+    });
+    if (revision !== tableRequest) return;
+    state.tableRows = res.rows;
+    state.tableTotal = res.total;
+  } catch (err) {
+    if (revision !== tableRequest) return;
+    tableError = err instanceof Error ? err.message : "Failed to load table rows.";
+  } finally {
+    if (revision === tableRequest) tableLoading = false;
+  }
+}
+
+async function showTable(focus: string) {
+  const loaded = loadSelectedTableRows();
+  const revision = tableRequest;
+  renderMainBody();
+  await loaded;
+  if (revision !== tableRequest || state.activeTab !== "data" || state.dataSubTab !== "tables") return;
+  renderMainBody();
+  document.querySelector<HTMLElement>(focus)?.focus({preventScroll:true});
 }
 
 function renderDataTab(main: HTMLElement): void {
@@ -3737,7 +3799,7 @@ function renderDataTab(main: HTMLElement): void {
         <div class="page-header">
           <div>
             <h1 class="page-title">${state.bootstrap?.standalone ? "Data &amp; Users" : "Data, Users &amp; Cloudron Mail"}</h1>
-            <p class="page-subtitle">Manage registered app users and inspect or edit tables.</p>
+            <p class="page-subtitle">Manage registered app users and inspect site data.</p>
           </div>
           <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
             <div class="subtabs" role="tablist" aria-label="Data subsections">
@@ -3749,7 +3811,7 @@ function renderDataTab(main: HTMLElement): void {
               <button type="button" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
                 ${icon("table", 14)}
                 <span>Tables</span>
-                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.tables.length)}</span>
+                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(currentTables().length)}</span>
               </button>
               <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
                 ${icon("mail", 14)}
@@ -3973,7 +4035,7 @@ function bindUsersEvents(main: HTMLElement): void {
 }
 
 function getSelectedTableSchema(): TableSchemaInfo | undefined {
-  return state.tables.find((t) => t.name === state.selectedTable);
+  return currentTables().find((t) => t.name === state.selectedTable);
 }
 
 function getRowPk(schema: TableSchemaInfo | undefined, row: Record<string, unknown>, idx: number): { pkCol: string; pkVal: unknown } {
@@ -3990,6 +4052,10 @@ function getRowPk(schema: TableSchemaInfo | undefined, row: Record<string, unkno
 }
 
 function renderTablesSubtabHtml(): string {
+  const preview = tableSource === "preview";
+  const writable = !preview && canEdit();
+  const tables = currentTables();
+  const unavailable = preview && !previewTables;
   const schema = getSelectedTableSchema();
   const rawCols =
     schema?.columns.length
@@ -3998,13 +4064,25 @@ function renderTablesSubtabHtml(): string {
         ? Object.keys(state.tableRows[0]).map((name) => ({ name, type: "TEXT", pk: name === "id", notnull: false }))
         : [];
   const cols = rawCols.filter((c) => c.name !== "_aloha_rowid");
-  const flagged = reviewedTables?.filter(t => t.candidate || t.brokenLinks);
-  const selected = flagged?.find(t=>t.name===schema?.name);
+  const flagged = preview ? undefined : reviewedTables?.filter(t => t.candidate || t.brokenLinks);
+  const selected = isStudioAdmin() ? flagged?.find(t=>t.name===schema?.name) : undefined;
 
   return `
-    <div style="display:flex;flex-direction:column;gap:14px;">
-      ${isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
-      ${!flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
+    <div class="table-browser">
+      <div class="toolbar-row">
+        ${isStudioAdmin() ? `
+          <div class="subtabs" role="group" aria-label="Database">
+            <button type="button" class="subtab ${preview ? "is-active" : ""}" data-table-source="preview" aria-pressed="${preview}" ${state.dataLoading ? "disabled" : ""}>Preview <span class="tabular">${previewTables?.length ?? "–"}</span></button>
+            <button type="button" class="subtab ${!preview ? "is-active" : ""}" data-table-source="live" aria-pressed="${!preview}" ${state.dataLoading ? "disabled" : ""}>Live <span class="tabular">${state.tables.length}</span></button>
+          </div>` : ""}
+        <p class="card-desc" role="status">${state.dataLoading ? "Loading tables…" : preview
+          ? "Preview rows are read-only. Publishing does not copy them to Live."
+          : writable ? "Live database. Changes affect visitor data immediately." : "Live database. You have read-only access."}</p>
+      </div>
+      ${state.dataLoading ? "" : `
+      ${preview && isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
+      ${preview && transferReport ? `<p class="transfer-report" role="status">${escapeHtml(transferReport)}</p>` : ""}
+      ${preview || !isStudioAdmin() ? "" : !flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
         <section class="card card-pad data-review">
           <strong>Review live data</strong>
           <p class="card-desc">These tables have broken links or no direct references in the live app and draft. Check dynamic queries, integrations and backups before removing anything.</p>
@@ -4012,12 +4090,12 @@ function renderTablesSubtabHtml(): string {
         </section>` : ""}
       <div class="table-pills">
         ${
-          state.tables.length === 0
-            ? `<span class="pill">No tables found yet</span>`
-            : state.tables
+          tables.length === 0
+            ? `<span class="card-desc">${unavailable ? "Preview unavailable. Open the draft and refresh data." : preview ? "No preview tables yet. Open the draft or import sample tables." : "No live tables yet."}</span>`
+            : tables
                 .map(
                   (t) => `
-              <button type="button" class="table-pill ${t.name === state.selectedTable ? "is-active" : ""}" data-select-table="${escapeHtml(t.name)}">
+              <button type="button" class="table-pill ${t.name === state.selectedTable ? "is-active" : ""}" aria-pressed="${t.name === state.selectedTable}" data-select-table="${escapeHtml(t.name)}">
                 <span>${escapeHtml(t.name)}</span>
                 <span class="tabular" style="opacity:0.75;">${escapeHtml(t.rowCount)}</span>
               </button>
@@ -4035,47 +4113,47 @@ function renderTablesSubtabHtml(): string {
             <div>
               <h2 class="card-title">${escapeHtml(schema.name)}</h2>
               ${selected?.candidate && selected.rows <= 2000 ? '<button id="review-cleanup" class="btn btn-sm" type="button">Review table removal</button>' : ""}
-              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"}, ${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
+              <p class="card-desc tabular">${tableLoading || tableError ? "" : `${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"}, `}${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
             </div>
             <div class="toolbar-actions">
               <form id="table-search-form" class="search-box">
                 ${icon("search", 14)}
-                <input id="table-search-input" class="input" type="search" value="${escapeHtml(state.tableSearch)}" placeholder="Filter rows…" />
+                <input id="table-search-input" class="input" type="search" maxlength="256" aria-label="Filter rows" value="${escapeHtml(state.tableSearch)}" placeholder="Filter rows…" />
+                <button class="btn" type="submit">Search</button>
               </form>
-              <button id="btn-add-table-row" type="button" class="btn btn-primary">
+              ${!writable ? "" : `<button id="btn-add-table-row" type="button" class="btn btn-primary">
                 ${icon("plus", 14)}
                 <span>Add Row</span>
               </button>
               <button id="btn-import-csv" type="button" class="btn">
                 ${icon("upload", 14)}
                 <span>Import CSV</span>
-              </button>
-              <button id="btn-export-csv" type="button" class="btn">
+              </button>`}
+              ${preview ? "" : `<button id="btn-export-csv" type="button" class="btn">
                 ${icon("download", 14)}
                 <span>Export CSV</span>
-              </button>
+              </button>`}
             </div>
           </div>
 
           ${
-            state.tableRows.length === 0
-              ? `<div class="empty-state">No rows in <strong>${escapeHtml(schema.name)}</strong>${state.tableSearch ? ` matching "${escapeHtml(state.tableSearch)}"` : ""}.</div>`
-              : `
+            tableLoading ? '<p role="status" class="card-pad">Loading rows…</p>' :
+            tableError ? `<p role="alert" class="card-pad">${escapeHtml(tableError)}</p>` : `
             <div class="data-table-wrap">
-              <table class="data-table">
+              <table class="data-table" aria-label="${preview ? "Preview" : "Live"} rows in ${escapeHtml(schema.name)}">
                 <thead>
                   <tr>
                     ${cols
                       .map(
                         (c) => `
-                      <th>
-                        <span>${escapeHtml(c.name)}</span>
+                      <th scope="col">
+                        <span>${escapeHtml(c.name)}</span> <span class="column-type">${escapeHtml(c.type)}</span>
                         ${c.pk ? '<span class="pk-tag">PK</span>' : ""}
                       </th>
                     `
                       )
                       .join("")}
-                    <th style="text-align:right;">Actions</th>
+                    ${!writable ? "" : '<th scope="col" style="text-align:right;">Actions</th>'}
                   </tr>
                 </thead>
                 <tbody>
@@ -4083,7 +4161,7 @@ function renderTablesSubtabHtml(): string {
                     .map((row, idx) => {
                       const { pkCol, pkVal } = getRowPk(schema, row, idx);
                       const rowKey = `${pkCol}:${String(pkVal)}`;
-                      const isEditing = state.editingRowPk === rowKey;
+                      const isEditing = writable && state.editingRowPk === rowKey;
                       return `
                       <tr>
                         ${cols
@@ -4097,7 +4175,7 @@ function renderTablesSubtabHtml(): string {
                             return `<td title="${escapeHtml(strVal)}">${rawVal === null || rawVal === undefined ? '<span style="color:var(--ink-faint);">NULL</span>' : escapeHtml(strVal)}</td>`;
                           })
                           .join("")}
-                        <td style="text-align:right;">
+                        ${!writable ? "" : `<td style="text-align:right;">
                           ${
                             isEditing
                               ? `
@@ -4113,7 +4191,7 @@ function renderTablesSubtabHtml(): string {
                             </div>
                           `
                           }
-                        </td>
+                        </td>`}
                       </tr>
                     `;
                     })
@@ -4121,18 +4199,65 @@ function renderTablesSubtabHtml(): string {
                 </tbody>
               </table>
             </div>
+            ${!state.tableRows.length ? `<p class="empty-state">${state.tableSearch ? "No matching rows." : "No rows yet."}</p>` : ""}
+            ${tableOffset || state.tableTotal > pageSize ? `
+              <div class="toolbar-row card-pad">
+                <button class="btn" type="button" data-page="-1" ${tableOffset ? "" : "disabled"}>Previous</button>
+                <span class="tabular">${state.tableRows.length ? tableOffset+1 : 0}–${state.tableRows.length ? tableOffset+state.tableRows.length : 0} of ${state.tableTotal}</span>
+                <button class="btn" type="button" data-page="1" ${tableOffset+state.tableRows.length >= state.tableTotal ? "disabled" : ""}>Next</button>
+              </div>` : ""}
           `
           }
         </div>
       `
-          : `<div class="card card-pad empty-state">Select a table above to inspect and edit its records.</div>`
-      }
+          : ""
+      }`}
     </div>
   `;
 }
 
 function bindTablesEvents(main: HTMLElement): void {
-  bindTransfer(main);
+  main.querySelectorAll<HTMLButtonElement>("[data-table-source]").forEach(btn => {
+    btn.onclick = () => {
+      const source = btn.dataset.tableSource === "preview" ? "preview" : "live";
+      if (!isStudioAdmin() || state.dataLoading) return;
+      chosenSource = true;
+      if (source === tableSource) return;
+      transferReport = "";
+      selectTable(source, state.selectedTable);
+      void showTable('[data-table-source][aria-pressed="true"]');
+    };
+  });
+  main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach(btn => {
+    btn.onclick = () => {
+      selectTable(tableSource, btn.dataset.selectTable);
+      void showTable('[data-select-table][aria-pressed="true"]');
+    };
+  });
+  main.querySelectorAll<HTMLButtonElement>("[data-page]").forEach(btn => {
+    btn.onclick = () => {
+      tableOffset = Math.max(0, tableOffset + Number(btn.dataset.page) * pageSize);
+      void showTable("[data-page]:enabled");
+    };
+  });
+  main.querySelector("#table-search-form")?.addEventListener("submit", e => {
+    e.preventDefault();
+    tableOffset = 0;
+    state.tableSearch = main.querySelector<HTMLInputElement>("#table-search-input")!.value.trim();
+    void showTable("#table-search-input");
+  });
+  if (tableSource === "preview") {
+    bindTransfer(main, (name, summary) => {
+      if (tableSource !== "preview" || !main.querySelector("#transfer-file")) {
+        addToast("Imported into Preview. Refresh data to see the latest rows.", "success");
+        return;
+      }
+      chosenSource = true;
+      transferReport = summary;
+      void refreshDataTab(name);
+    });
+    return;
+  }
   main.querySelector<HTMLButtonElement>("#review-cleanup")?.addEventListener("click",async () => {
     const name = state.selectedTable;
     if (!name) return;
@@ -4141,7 +4266,7 @@ function bindTablesEvents(main: HTMLElement): void {
       const url = "/api/data/cleanup";
       const plan = await requestJson<TableReview & {revision:string}>(url,post({name}));
       const confirm = window.prompt(`Remove the live table “${name}” and ALL ${plan.rows} rows, including hidden or filtered rows? Studio will take a database snapshot first. Type the exact table name to confirm.`);
-      if (confirm !== name) return;
+      if (confirm !== name || tableSource !== "live" || name !== state.selectedTable) return;
       const result = await requestJson<{snapshot:string}>(url,post({name,revision:plan.revision,confirm}));
       state.selectedTable = "";
       state.tableRows = [];
@@ -4149,30 +4274,6 @@ function bindTablesEvents(main: HTMLElement): void {
       addToast("Removed table. Backup saved as " + result.snapshot,"success");
     } catch(err) { addToast(err instanceof Error ? err.message : "Cleanup failed.","danger"); }
   });
-  main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.selectedTable = btn.dataset.selectTable ?? "";
-      state.tableSearch = "";
-      try {
-        await loadSelectedTableRows();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to load table rows.", "danger");
-      }
-      renderMainBody();
-    });
-  });
-
-  document.getElementById("table-search-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    state.tableSearch = (document.getElementById("table-search-input") as HTMLInputElement).value.trim();
-    try {
-      await loadSelectedTableRows();
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Filter failed.", "danger");
-    }
-    renderMainBody();
-  });
-
   document.getElementById("btn-add-table-row")?.addEventListener("click", () => {
     const schema = getSelectedTableSchema();
     if (schema) {

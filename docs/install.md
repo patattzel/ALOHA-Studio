@@ -22,6 +22,20 @@ Add this URL to the Community App catalogs in Cloudron.
 https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.json
 ```
 
-Choose **ALOHA Studio**, select the domain and limit access to trusted editors. Open `/_studio/` on that domain and sign in through Cloudron. Check visitor access separately in **Site & Access**. Use the Cloudron dashboard to update or back up the installation.
+Choose **ALOHA Studio**, select the domain and limit access to trusted editors. The app requires Cloudron OpenID Connect (OIDC). Missing provider settings stop startup. Check the add-on configuration if that happens.
+
+### Administrator access
+
+On a new installation, have the designated administrator open `/_studio/` and sign in through Cloudron first. A normal Cloudron login alone cannot claim ownership.
+
+- For explicit access, configure `ALOHA_STUDIO_ALLOWED_USERS` with comma-separated OIDC subject IDs, usernames or email addresses, or `ALOHA_STUDIO_ALLOWED_GROUPS` with comma-separated group names. Use the exact values sent by your identity provider. Every match has administrator privileges.
+- Without either list, members of the `admin`, `admins` or `owners` group qualify as administrators. The first qualifying login can claim an unset owner. An existing owner keeps access under this default policy.
+- Setting either list replaces the fallback group and owner rules. Include the intended owner before switching policies. Review explicit Studio role assignments separately, as those still apply.
+
+Confirm you can reach **Site & Access** before inviting others. Check visitor access separately in a private window at `/`. Use the Cloudron dashboard to update or back up the installation.
+
+### Memory planning
+
+The Cloudron manifest allocates 1 GiB by default. An [isolated CLI](isolated-agents.md) checks for available memory equal to guest RAM plus 160 MiB. Allow extra space for Firefox and model runs. If the guest cannot start, close idle sessions, let active checks finish or increase the app memory limit.
 
 Continue with [your first app](getting-started.md).

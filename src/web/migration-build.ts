@@ -14,12 +14,13 @@ export async function startMigration(
   archive?: File,
   selected: string[] = [],
   nameProject = false,
+  rehearsal = "",
 ) {
   const fields = { message, requestId, ...(nameProject ? { nameProject } : {}) };
   const upload = archive && selected.length ? new FormData() : undefined;
   if (upload && archive) {
     upload.set("archive", archive, "site.zip");
-    upload.set("manifest", JSON.stringify({ ...fields, selected }));
+    upload.set("manifest", JSON.stringify({ ...fields, selected, ...(rehearsal ? {rehearsal} : {}) }));
   }
   try {
     const result = await requestJson<{ ok?: boolean; requestId?: string }>(endpoint, {

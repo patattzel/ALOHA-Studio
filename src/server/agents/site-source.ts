@@ -6,7 +6,7 @@ import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { bundledInter, mediaExtension, mediaLimit, readMedia, type MediaFile } from "./migration-media.js";
-import { maxReference, type ExternalLink, type SourceReport } from "../../shared/migration.js";
+import { maxReference, rehearsalDecision, reviewedSource, type ExternalLink, type SourceReport } from "../../shared/migration.js";
 import { ssrfSafeFetch } from "../security/ssrf.js";
 
 const MiB = 1024 * 1024;
@@ -196,7 +196,9 @@ function extract(source: Source) {
   let schemas: string[] = [];
   const order: number[] = [];
   const refs = new Set<string>();
-  let trapLabel = "", scrollTable = false, gate = false;
+  let trapLabel = "", trapTiming = false, scrollTable = false, gate = false;
+  const postGateLinks = new Set<string>();
+  let hasPublicLink = false;
   const inheritHeading: string[] = [];
   const footerSpacing: string[] = [];
   const mediaRef = (raw: string) => {
@@ -336,6 +338,12 @@ function extract(source: Source) {
           c.attrs.some(a => a.name === "tabindex" && a.value === "-1") &&
           c.attrs.some(a => a.name === "name" && /^(website|honeypot|botcheck|company_url)$/.test(a.value))))
         {
+          const form = node.parentNode;
+          if (form && "tagName" in form && form.tagName === "form")
+            trapTiming ||= form.childNodes.slice(form.childNodes.indexOf(node) + 1).some(c =>
+              "tagName" in c && c.tagName === "input" &&
+              c.attrs.some(a=>a.name==="name" && a.value==="form_start") &&
+              c.attrs.some(a=>a.name==="type" && a.value==="hidden"));
           const label = node.childNodes.find(c => "tagName" in c && c.tagName === "label" &&
             c.attrs.some(a=>a.name==="for" && /^(website|honeypot|botcheck|company_url)$/.test(a.value)));
           const text = label && "childNodes" in label && label.childNodes.find(c=>"value" in c);
@@ -452,6 +460,9 @@ function extract(source: Source) {
           links.add(attr("href"));
           const path = attr("href").split(/[?#]/, 1)[0];
           if (/^(?!\/\/)[/\w.-]{1,120}$/.test(path)) lines.push("Link " + path);
+          if (!gate && path && path !== "/" && !/^[a-z]+:/i.test(path)) hasPublicLink = true;
+          if (gate && path.length <= 120 && /^\/[\w-]+(?:\/[\w-]+)*\/?$/.test(path))
+            postGateLinks.add(path.replace(/\/?$/, "/"));
         }
         if (tag === "link" && attr("rel") === "stylesheet" && attr("href") && sheets.size < 3)
           sheets.add(attr("href"));
@@ -467,7 +478,8 @@ function extract(source: Source) {
     externalLinks,
     sheets,
     forms,
-    layout: [...layout], gate, trapLabel, scrollTable, inheritHeading, footerSpacing, contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
+    postGateLinks, hasPublicLink,
+    layout: [...layout], gate, trapLabel, trapTiming, scrollTable, inheritHeading, footerSpacing, contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
     order,
     body: [
       ...lines,
@@ -482,6 +494,25 @@ function extract(source: Source) {
 }
 
 type Page = ReturnType<typeof extract>;
+// Rehearse only a local, unambiguous navigation path. Never trust a route
+// or instruction embedded in copy. Public links or mixed sites opt out.
+function gatedNavigation(pages: Page[]) {
+  const index = /(?:^|\/)public\/(?:([\w/-]+)\/)?index\.(?:html?|php)$/i;
+  const routes = pages.filter(p => index.test(p.name));
+  const root = routes.find(p => !p.name.match(index)?.[1]);
+  if (!root?.gate || root.hasPublicLink || routes.length < 2 ||
+      pages.some(p => /(?:^|\/)pages\/.*\.astro$/i.test(p.name))) return;
+  let next: string | undefined;
+  for (const page of routes) {
+    if (page === root) continue;
+    const path = "/" + page.name.match(index)?.[1] + "/";
+    if (path.length > 120 || !root.postGateLinks.has(path) ||
+        /logout|sign.?out|delete|remove|reset|destroy|unsubscribe/i.test(path)) return;
+    next ??= path;
+  }
+  return next;
+}
+
 function report(pages: Page[], fallback: string, notes: string[]): SourceReport {
   const useful = pages.filter((p) => p.body || p.layout.length);
   if (!useful.length)
@@ -518,7 +549,8 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
         .split(/[ ,|]/)[0]).filter(k => /^[A-Z][a-zA-Z0-9]{1,59}$/.test(k));
       const robots = Boolean((p.usesSeo || (p.usesLayout && layoutSeo)) && shared?.body.match(/^robots: /m));
       const trap = Boolean(hasTrap && rendersForm(p));
-      const trapLabel = trap && useful.find(c=>c.trapLabel && (c===p || p.contactComponent))?.trapLabel;
+      const trapSource = trap ? useful.find(c=>(c.trapLabel || c.trapTiming) && (c===p || p.contactComponent)) : undefined;
+      const trapLabel = trapSource?.trapLabel;
       const footerSpacing = p.footerSpacing.length ? p.footerSpacing : p.usesLayout && useful.find(c=>/\/Footer\.astro$/i.test(c.name))?.footerSpacing;
       const player = p.externalLinks.some(l=>l.kind==="player");
       const shape = blocks.flatMap(b=>b.split(" | ").filter(v=>/^(?:headline=page title|image=URL string|makesOffer=array|about=)/.test(v))).slice(0,20);
@@ -526,7 +558,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
         shape.push("WebPage.areaServed");
       if (schemas.length || robots || trap || (menu && route === "/") || p.scrollTable || player || (footerSpacing && footerSpacing.length) || p.inheritHeading.length)
         checks.push({path: route, schemas, robots, trap, menu: menu && route === "/",
-          ...(trapLabel ? {trapLabel}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
+          ...(trapLabel ? {trapLabel}:{}), ...(trapSource?.trapTiming ? {trapTiming:true}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
           ...(player ? {player,playerUrls:p.externalLinks.filter(l=>l.kind==="player").map(l=>l.url)}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
           ...(p.inheritHeading.length ? {inheritHeading:p.inheritHeading.slice(0,8)}:{}), ...(shape.length ? {schemaShape:shape}:{})});
     }
@@ -566,6 +598,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   });
   if (clipped || styled.some(p => p.layout.length >= 96))
     notes.push("Some layout details were shortened. Review shared components and narrow screens.");
+  const gatedPath = gatedNavigation(useful);
   const ref = intro + useful.map((p) => p.name + "\n" + p.body.slice(0, sizes.get(p)) + (hints.get(p) ?? "")).join("\n\n");
   if (useful.some((p) => p.body.length > sizes.get(p)!))
     notes.push("Long pages were shortened. Add missing details before sending.");
@@ -573,6 +606,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
     title: useful.find((p) => p.title)?.title || fallback,
     files: useful.map((p) => p.name),
     ...(useful.some(p=>p.gate)?{gate:true}:{}),
+    ...(gatedPath ? {gatedPath} : {}),
     ...(checks.length ? { checks } : {}),
     notes,
     reference: ref.slice(0, maxReference),
@@ -849,7 +883,7 @@ export async function inspectSite(input: string, fetchPage = ssrfSafeFetch): Pro
 
 // Only the approved build sends the archive again. No server-side source store,
 // cross-user cache or writable path supplied by the browser.
-export async function readMigrationBuild(bytes: Buffer, contentType: string) {
+export async function readMigrationBuild(bytes: Buffer, contentType: string, privateDraft = false) {
   const form = await new Response(new Uint8Array(bytes), {
     headers: { "content-type": contentType },
   }).formData();
@@ -857,7 +891,7 @@ export async function readMigrationBuild(bytes: Buffer, contentType: string) {
   const manifest = form.get("manifest");
   if (!archive || typeof archive === "string" || typeof manifest !== "string" || manifest.length > 300_000)
     throw Error("Invalid migration upload.");
-  const { message, requestId, selected, nameProject } = JSON.parse(manifest);
+  const { message, requestId, selected, nameProject, rehearsal } = JSON.parse(manifest);
   if (
     !Array.isArray(selected) ||
     !selected.length ||
@@ -875,6 +909,10 @@ export async function readMigrationBuild(bytes: Buffer, contentType: string) {
   const checks = typeof message === "string" && message.includes("Faithful migration.") &&
     message.includes(JSON.stringify({reference:report.reference.trim().split("\n")},null,2))
     ? report.checks?.map(({playerUrls,...check})=>{
+        if (check.gate && check.path === "/" && privateDraft && report.gatedPath &&
+            typeof rehearsal === "string" && /^[1-9]\d{3}$/.test(rehearsal) &&
+            message.endsWith(reviewedSource(report.reference.trim(), [rehearsalDecision(rehearsal, report.gatedPath)])))
+          check.rehearsal = {code: rehearsal, path: report.gatedPath};
         if (playerUrls && !playerUrls.some(url=>report.externalLinks?.some(link=>
           link.kind==="player" && link.url===url && message.includes(JSON.stringify(link)))))
           delete check.player;

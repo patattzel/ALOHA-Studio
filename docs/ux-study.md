@@ -86,7 +86,7 @@ flowchart TD
   - **Context Chips above composer:** Clicking an element in the preview pins a removable chip (`[🎯 Button "Sign up now" ×]`), passing its route, CSS selector, and HTML snippet directly to the agent.
   - **Quick Follow-Up Chips:** Contextual suggestions (*“Adjust colors”*, *“Add email confirmation”*, *“Add CSV export”*).
 - **Right Pane (~60%): Real Interactive Live Preview**
-  - Served from the isolated live origin (`httpPorts: 3001`) with Desktop / Mobile viewport switchers.
+  - Draft in a sandboxed iframe with desktop and mobile viewport switchers. See [current browser boundaries](architecture.md#browser-boundaries).
   - **🎯 Click-to-Edit Mode:** Hover highlights sections with human-readable labels (*“Header”*, *“Search bar”*, *“Signup form”*); clicking pins it straight into the chat composer.
 
 ### Journey 3: Designing Trust for Autonomous Self-Healing & Auto-Review

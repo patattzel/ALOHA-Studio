@@ -8,6 +8,7 @@ import {
   interviewTopics,
   maxReference,
   migrationPrompt,
+  rehearsalDecision,
   validContactRecipient,
   type Exchange,
   type SourceReport,
@@ -304,10 +305,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     const assets = selectedMedia();
     const brief = migrationPrompt(
       reference,
-      faithful ? (rehearsal ? [{
-        question: "How should this private rehearsal exercise the access gate?",
-        answer: "Use synthetic example code " + rehearsal + " exclusively for this private test, verified server-side. Show only the login form when locked. Test incorrect and correct access and protected navigation. Require replacement before publication. Use local synthetic fixtures only, no external services or real payments."
-      }] : []) : exchanges,
+      faithful ? (rehearsal ? [rehearsalDecision(rehearsal, report.gatedPath)] : []) : exchanges,
       assets,
       faithful,
       report.externalLinks?.filter((_, i) => approved.has(i)),
@@ -335,6 +333,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
           archive ? file : undefined,
           assets.map((item) => item.url),
           nameProject,
+          faithful && report.gatedPath ? rehearsal : "",
         );
         if (result === "completed") complete();
         else {

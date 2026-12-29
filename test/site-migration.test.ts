@@ -174,7 +174,7 @@ test(
       const { requestId } = await response.json();
       const statusUrl = platform.studioUrl + "/api/migration/build/" + requestId;
       await page.waitForSelector("dialog.migration", { state: "detached", timeout: 60000 });
-      assert.equal((await (await page.request.get(statusUrl)).json()).status, "completed");
+      assert.equal((await (await page.request.get(statusUrl,{headers:{"x-aloha-tab":(await page.locator('meta[name="aloha-tab"]').getAttribute("content"))!}})).json()).status, "completed");
       assert.equal(prompts.length, 6);
       const media = (await inspectArchive(source)).media![0];
       assert.ok(prompts.at(-1)!.includes(media.url));

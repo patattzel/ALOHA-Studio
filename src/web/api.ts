@@ -420,22 +420,25 @@ export const studioApi = {
     });
   },
 
-  async listTables(): Promise<TableSchemaInfo[]> {
-    const raw = await requestJson<{ tables?: TableSchemaInfo[] } | TableSchemaInfo[]>("/api/data/tables");
+  async listTables(source: "live" | "preview" = "live"): Promise<TableSchemaInfo[]> {
+    const raw = await requestJson<{ tables?: TableSchemaInfo[] } | TableSchemaInfo[]>(
+      source === "preview" ? "/api/data/preview/tables" : "/api/data/tables"
+    );
     if (Array.isArray(raw)) return raw;
     return Array.isArray(raw.tables) ? raw.tables : [];
   },
 
   async getTableRows(
     table: string,
-    opts: { search?: string; limit?: number; offset?: number } = {}
+    opts: { search?: string; limit?: number; offset?: number; source?: "live" | "preview" } = {}
   ): Promise<TableRowsResponse> {
     const params = new URLSearchParams();
     if (opts.search) params.set("search", opts.search);
     if (opts.limit !== undefined) params.set("limit", String(opts.limit));
     if (opts.offset !== undefined) params.set("offset", String(opts.offset));
     const qs = params.toString();
-    const url = `/api/data/tables/${encodeURIComponent(table)}/rows${qs ? `?${qs}` : ""}`;
+    const path = opts.source === "preview" ? "/api/data/preview/tables" : "/api/data/tables";
+    const url = `${path}/${encodeURIComponent(table)}/rows${qs ? `?${qs}` : ""}`;
     const raw = await requestJson<TableRowsResponse | Record<string, unknown>[]>(url);
     if (Array.isArray(raw)) {
       return { rows: raw, total: raw.length };

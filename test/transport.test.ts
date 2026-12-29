@@ -139,6 +139,46 @@ test("Inference proxy checks routes and models, reserves spend, streams usage an
   }
 });
 
+test("Custom LLM requests require an explicit host before any secret lookup", async () => {
+  let calls = 0;
+  const secrets: string[] = [];
+  const server = http.createServer((req, res) => {
+    ++calls;
+    res.end(JSON.stringify({ authenticated: req.headers.authorization === "Bearer fixture" }));
+  });
+  const url = "http://127.0.0.1:" + (await listen(server));
+  const fixed = { openai: url, custom: "" };
+  const proxy = new LlmProxyServer({
+    vault: { getSecret(name) { secrets.push(name); return "fixture"; } },
+    upstreamBaseUrl: fixed,
+    getDynamicUpstreams: () => ({ custom: "   " })
+  });
+  try {
+    await proxy.start();
+    const token = proxy.mintRunToken({provider: "custom", model: "local", runId: "test", dailyCapUsd: 1});
+    const send = () => fetch(proxy.getBaseUrl() + "/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({model: "local"}),
+      signal: AbortSignal.timeout(5000)
+    });
+    const missing = await send();
+    assert.equal(missing.status, 503);
+    assert.equal((await missing.json()).error.type, "configuration_error");
+    assert.equal(calls, 0);
+    assert.deepEqual(secrets, []);
+    fixed.custom = url;
+    const configured = await send();
+    assert.equal(configured.status, 200);
+    assert.deepEqual(await configured.json(), { authenticated: true });
+    assert.equal(calls, 1);
+    assert.deepEqual(secrets, ["CUSTOM_API_KEY"]);
+  } finally {
+    await proxy.stop();
+    server.close();
+  }
+});
+
 test("ACP approves only recognised local file requests", () => {
   const root = mkdtempSync(join(tmpdir(), "acp-review-"));
   try {

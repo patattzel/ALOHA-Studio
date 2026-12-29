@@ -26,7 +26,7 @@ if (mode === "--flow") {
 }
 if (focused && (typeof plans[0].path !== "string" || !/^\/(?![\/\\])/.test(plans[0].path))) throw Error("Expected local path");
 
-async function serve(route) {
+async function serve(route, localRedirect) {
   const request = route.request();
   const url = new URL(request.url());
   const methods = writable ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] : ["GET", "HEAD"];
@@ -69,6 +69,10 @@ async function serve(route) {
         ([307,308].includes(response.statusCode) && request.method() !== "GET")) return route.abort();
     const headers = { "content-type": "text/html", "cache-control":"no-store" };
     if (outgoing["set-cookie"]) headers["set-cookie"] = outgoing["set-cookie"];
+    if (localRedirect) {
+      localRedirect(target.href);
+      return route.fulfill({ status:200, headers, body:"<!doctype html>" });
+    }
     return route.fulfill({ status:200, headers,
       body:"<!doctype html><script>location.replace(" + JSON.stringify(target.href).replaceAll("<","\\u003c") + ")</script>" });
   }
@@ -248,6 +252,77 @@ async function sampleScreenshots() {
       }, image.data);
     }
   } finally { await sampler.close(); }
+}
+
+// This check submits two synthetic values only to the disposable test app.
+// Never navigate to a URL supplied by the model outside the guarded socket,
+// run page scripts, take screenshots or print the code or browser diagnostics.
+async function rehearseGate({code, path}) {
+  if (!socketPath.endsWith("/checks/test.sock") || !/^[1-9]\d{3}$/.test(code) ||
+      !/^\/[\w-]+(?:\/[\w-]+)*\/$/.test(path)) throw Error("Invalid private gate check");
+  const context = await browser.newContext({ javaScriptEnabled:false, serviceWorkers:"block", acceptDownloads:false });
+  let failure = "protect the imported subpage before login";
+  try {
+    let redirect, allowPost = false;
+    await context.route("**/*", route => {
+      const req = route.request();
+      if (req.resourceType() !== "document" || req.frame() !== req.frame().page().mainFrame() ||
+          !(req.method() === "GET" || (allowPost && req.method() === "POST"))) return route.abort();
+      allowPost = false;
+      return serve(route, url => {redirect = url;}).catch(() => route.abort());
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(4000);
+    const navigate = async (url) => {
+      for (let hop=0; hop<4; hop++) {
+        redirect = undefined;
+        const response = await page.goto(url, { waitUntil:"domcontentloaded" });
+        if (!redirect) return response.status();
+        url = redirect;
+      }
+      throw Error();
+    };
+    const locked = () => page.evaluate(() => [...document.forms].some(f =>
+      f.querySelector('input[inputmode="numeric"],input[type="password"]') &&
+      !f.querySelector('textarea,input[type="email"]')));
+    const denied = async () => {
+      const status = await navigate(origin + path);
+      if (![401,403].includes(status) && (status !== 200 || !await locked())) throw Error();
+      if (await page.locator("video, form textarea").count()) throw Error();
+    };
+    await denied();
+    for (const correct of [false,true]) {
+      failure = correct ? "accept the approved test code and retain access on reload" :
+        "reject the incorrect test code and keep protected navigation locked";
+      if (await navigate(origin + "/") !== 200 || !await locked()) throw Error();
+      const value = correct ? code : (code[0] === "1" ? "2" : "1") + code.slice(1);
+      allowPost = true;
+      const [submitted] = await Promise.all([
+        page.waitForNavigation({ waitUntil:"domcontentloaded" }),
+        page.evaluate(value => {
+          const fields = [...document.querySelectorAll('form input[inputmode="numeric"],form input[type="password"]')];
+          const form = fields[0]?.form;
+          if (!form || form.method !== "post" || new URL(form.action).origin !== location.origin ||
+              ![1,4].includes(fields.length) || fields.some(el=>el.form!==form)) throw Error();
+          fields.forEach((el,i)=>{ el.value = fields.length===1 ? value : value[i]; });
+          form.requestSubmit(form.querySelector('button:not([type]),button[type="submit"],input[type="submit"]') ?? undefined);
+        },value)
+      ]);
+      if (allowPost || !submitted || !(correct ? submitted.ok() : [200,401,403,422].includes(submitted.status()))) throw Error();
+      if (redirect) await navigate(redirect);
+      if (await navigate(origin + "/") !== 200 || (await locked()) === correct) throw Error();
+      if (!correct) await denied();
+    }
+    failure = "link and serve the protected subpage after login";
+    const linked = await page.evaluate(path => [...document.links].some(a =>
+      a.origin === location.origin && a.pathname.replace(/\/?$/, "/") === path),path);
+    if (!linked || await navigate(origin + path) !== 200 || await locked() ||
+        new URL(page.url()).pathname.replace(/\/?$/, "/") !== path || !(await page.locator("body").innerText()).trim())
+      throw Error();
+    console.log("PASS Private gate rehearsal");
+  } catch {
+    throw Error("Migration comparison failed. " + failure);
+  } finally { await context.close(); }
 }
 
 async function audit(width, plan, discover) {
@@ -451,11 +526,11 @@ try {
       });
       const page = await ctx.newPage();
       const errors = [];
-      for (const check of expected) {
+      for (const {rehearsal, ...check} of expected) {
         if (!/^\/(?!\/)[a-zA-Z0-9_/-]{0,139}$/.test(check.path)) throw Error("Invalid migration path");
         const response = await page.goto(origin + check.path,{timeout:5500});
         if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
-        const missing = await page.evaluate(({schemas, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, inheritHeading=[], player}) => {
+        const missing = await page.evaluate(({schemas, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, trapTiming, inheritHeading=[], player}) => {
           const failures = [];
           if (gate && (!document.querySelector('form input[inputmode="numeric"],form input[type="password"]') ||
             document.querySelectorAll("h1").length>1 || document.querySelector("video,form textarea")))
@@ -493,10 +568,11 @@ try {
             if (!h || getComputedStyle(h).color!==getComputedStyle(h.parentElement).color)
               failures.push("restore inherited h3 color");
           }
-          if (trapLabel) {
+          if (trapLabel || trapTiming) {
             const trapInput = document.querySelector("form input:is([name=website],[name=honeypot],[name=botcheck],[name=company_url])");
-            if (![...trapInput?.labels??[]].some(l=>l.textContent.trim()===trapLabel)) failures.push("restore original spam trap label");
+            if (trapLabel && ![...trapInput?.labels??[]].some(l=>l.textContent.trim()===trapLabel)) failures.push("restore original spam trap label");
             const timing = trapInput?.form?.querySelector("input[name=form_start]");
+            if (trapTiming && (!timing || timing.type!=="hidden" || timing.disabled)) failures.push("restore hidden form_start field");
             if (timing && !(trapInput.compareDocumentPosition(timing)&Node.DOCUMENT_POSITION_FOLLOWING))
               failures.push("place original trap before form_start");
           }
@@ -527,6 +603,7 @@ try {
           if (!kept) missing.push("restore locally scrollable mobile table, auto layout and normal cell type");
         }
         if (missing.length) errors.push(check.path + " " + missing.join(", "));
+        else if (rehearsal && check.gate && check.path === "/") await rehearseGate(rehearsal);
       }
       if (errors.length) throw Error("Migration comparison failed. " + errors.join(". ").slice(0,850));
       console.log("PASS Migration comparison on " + expected.length + " routes");

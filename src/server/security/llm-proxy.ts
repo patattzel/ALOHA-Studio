@@ -441,10 +441,11 @@ export class LlmProxyServer {
   private async resolveUpstreamTarget(spec: RunTokenSpec, suffixPath: string, params: URLSearchParams) {
     const provider = spec.provider.trim().toLowerCase() as keyof LlmProxyUpstreamUrls;
     const dynamic = this.getDynamicUpstreams?.()[provider]?.trim();
-    const fixed =
-      this.upstreamBaseUrl[provider] ?? (provider === "custom" ? this.upstreamBaseUrl.openai : undefined);
-    const base =
-      dynamic || fixed || (provider === "custom" ? DEFAULT_UPSTREAMS.openai : DEFAULT_UPSTREAMS[provider]);
+    const fixed = this.upstreamBaseUrl[provider]?.trim();
+    // A custom provider may speak the OpenAI protocol but its key and prompts
+    // must never be forwarded to OpenAI when the endpoint is unset.
+    const base = dynamic || fixed || (provider === "custom" ? undefined : DEFAULT_UPSTREAMS[provider]);
+    if (!base) throw Error("Configure a custom provider URL");
     const query = new URLSearchParams();
     for (const key of ["alt", "beta", "api-version", "pageSize", "pageToken"]) {
       const value = params.get(key);

@@ -3449,3 +3449,28 @@ a:hover {
   outline-offset: -2px;
 }
 .workbench-pane :focus-visible { outline-color: #86e6d7; }
+
+.table-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.table-browser .subtab { min-height: 36px; font-size: 14px; }
+.table-browser .table-pill { min-height: 34px; max-width: 100%; }
+.table-browser .column-type { font-weight: 400; color: var(--ink-muted); margin-inline-start: 4px; }
+.table-browser .card-desc { margin: 0; }
+.table-browser .search-box { gap: 6px; }
+.table-browser .input { min-width: 0; }
+.table-browser .transfer-report { white-space: pre-wrap; margin: 0; line-height: 1.5; }
+.table-browser [hidden] { display: none; }
+.table-browser details > summary { cursor: pointer; font-weight: 600; }
+.table-browser details[open] > .card-desc { margin-block: 10px; }
+.table-browser input[type=file] { display: block; max-width: 100%; margin-block: 6px; }
+@media (max-width: 600px) {
+  .table-browser .toolbar-actions { width: 100%; }
+  .table-browser :is(.table-pill, .subtab) { min-height: 44px; }
+  .table-browser .subtabs { display: flex; flex: 1 1 100%; }
+  .table-browser .subtab { flex: 1; justify-content: center; }
+}

@@ -33,6 +33,8 @@ https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.j
 
 Each installation hosts **one web app**. You can back up, restore or clone it independently in Cloudron. Open `/_studio` on the app’s domain and sign in with Cloudron to edit it. Visitors use `/`.
 
+On a fresh installation, sign in first as the designated administrator. Studio requires Cloudron OIDC and an explicit administrator allow-list or a qualifying group. [Check the Cloudron access rules](docs/install.md#cloudron) before inviting editors. Treat anyone who can publish site code as trusted. The editor and visitor site share a public origin.
+
 ## Build your first app
 
 1. Choose **Safe Preview** and [connect your AI account](#connect-an-ai-account-without-a-model-api-key). You can also use a provider API or Ollama.
@@ -43,6 +45,10 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 3. Try booking a shift in **Preview**. Pick an element to attach it to a follow-up message. Check the publishing setting below the message box before sending. Preview has its own database and uploads.
 4. Choose **Test draft** beside **Publish** (on a phone, **Tests → Test draft**) to check the app. Use **Fix with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
 5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
+
+### Check imported tables
+
+As an administrator, open **Data & Mail → Tables** (or **Data → Tables** on standalone). Switch between **Preview** and **Live** to see separate counts and search the rows. The preview grid is read-only. [Import synthetic records](docs/migrate.md#transfer-application-tables-into-a-private-preview) on an **Only me** site and test the draft before publication. Publishing leaves the preview records in place and does not copy them to the live site.
 
 ## Research and Insights
 
@@ -56,13 +62,13 @@ Start from the visitor’s task and your own material. Studio gives the agent pr
 
 Studio tests managed AI edits before saving. After a pause in terminal edits it checks the latest draft, even when the preview fails to load. Switch between **Chat**, **Preview** and **Tests** at the bottom of the phone screen. A failed check leaves the public app running. On desktop the report opens beside Chat. If a request loses its connection, use **Check status** to look up the original job.
 
-Choose **Fix with AI** on a failing draft to request a repair and a fresh check. Under **Site & Access**, you can opt in to automatic repairs of terminal edits with a connected AI account. This setting is separate from runtime self-healing. Automatic checks continue when automatic terminal repairs are off. Provider usage limits and screenshot sharing still apply.
+Choose **Fix with AI** on a failing draft to request a repair and a fresh check. Under **Site & Access**, you can opt in to automatic repairs of terminal edits with a connected AI account. AI review of saved code and automatic repair of runtime errors are separate choices. New sites leave both off. Check these settings when upgrading, as runtime repairs can change the live site. Automatic checks continue when automatic terminal repairs are off. Provider usage limits and screenshot sharing still apply.
 
 **Preview unavailable** means the editor could not reach its own worker. Choose **Reload preview** to retry. Draft checks use a separate worker and can still pass. See [how to diagnose a preview outage](docs/architecture.md#when-the-preview-is-unavailable).
 
 ## Faster edits in the terminal
 
-Administrators can expand **Terminal** from Chat. Closing the panel keeps the session running. On a phone, tap **Chat** to return to your messages. Automated requests use one-shot editing modes. A manually launched CLI may still prompt for permissions.
+Administrators can expand **Terminal** from Chat. On first use, choose **Isolate** to review changes in a temporary copy or **Offline shell** to experiment without network access. **Connected shell** gives direct access to the working draft and shared AI accounts. Chat also works directly on the draft. Use a connected agent only with trusted code and instructions. Closing the panel keeps the session running. On a phone, tap **Chat** to return to your messages. Automated requests use one-shot editing modes. A manually launched CLI may still prompt for permissions.
 
 Try [Atlas Festival Operations](docs/atlas.md) on a fresh private site to dispatch crews, inspect the timeline and test a focused edit.
 
@@ -87,7 +93,7 @@ Choose **History → Hold live version** before a larger change, especially if y
 **Publish & hold** checks a saved version and switches the live code without replacing your draft. The live database and uploads stay active, so check that older code still works with the current data. **Release hold** resumes normal publishing for future changes. [How holds and restores work](docs/aloha-review.md#hold-a-live-version)
 
 - [Local Firefox checks](docs/aloha-review.md#ui-tests-available-to-agents) run at six screen widths with fresh SQLite data and an empty uploads directory for each release check. Add `ui-checks.json` to test specific tasks such as submitting a form or signing in. With an AI account selected, Studio sends screenshots of test pages to the provider for visual review.
-- [Isolate](docs/isolated-agents.md) runs your choice of Antigravity, Claude Code, Codex, Gemini CLI or OpenCode in a temporary Debian guest. Sign in separately and review changes before applying them to the draft. For small Antigravity edits, [send a line range with agy-quick](docs/isolated-agents.md#quick-edits-with-antigravity).
+- [Isolate](docs/isolated-agents.md) runs your choice of Antigravity, Claude Code, Codex, Gemini CLI or OpenCode in a temporary Debian guest. Sign in separately and review changes before applying them to the draft. For small Antigravity edits, [send a line range with agy-quick](docs/isolated-agents.md#quick-edits-by-line-range).
 - [Offline shell](docs/offline.md) opens a throwaway Linux copy of the draft. Try `aloha-agent sandbox "luajit -v"` from a connected terminal. Signed-in agent CLIs stay connected. Only the requested experiment runs offline.
 - Lua and SQL fixture tests run locally in a disposable Unkernel guest. A separate token is needed only for [remote Kernbox checks](docs/aloha-review.md#automated-kernbox-release-checks).
 
@@ -101,6 +107,8 @@ Choose **History → Hold live version** before a larger change, especially if y
 The provider's plan, usage limits and any enabled overage charges apply. ALOHA’s API budget only covers metered proxy requests. **Sign out** pauses account runs for the whole site until someone signs in again. Switching back to **Use configured adapter** explicitly restores the previous adapter and its billing settings.
 
 The CLI stores its session in the site's agent home, outside the app repository. Anyone with Studio terminal access can use that session. Only connect accounts on trusted installations and protect Cloudron backups. The AI profile export does not include CLI session files.
+
+For direct API access to a custom OpenAI-compatible host, configure its own `CUSTOM_API_KEY`. Studio reserves `OPENAI_API_KEY` for OpenAI. Check the provider and key before resuming automated tasks after an upgrade.
 
 ## Manage CLI versions
 
@@ -123,7 +131,8 @@ Swipe vertically inside the workspace or login terminal. Full-screen tools handl
 ## Documentation
 
 - [Release checks, UI tests and Kernbox setup](docs/aloha-review.md)
-- [Architecture and security](docs/architecture.md)
+- [Architecture](docs/architecture.md) and [security policy](SECURITY.md)
+- [Diagnostic data and retention](docs/operations.md#diagnostic-data)
 - [Design, editing and sharing](docs/design-system.md)
 - [UX study](docs/ux-study.md) and [interactive prototype source](docs/ux-prototype.html)
 - [Roadmap](ROADMAP.md) and [credits](CREDITS.md)
@@ -145,7 +154,7 @@ npm run cloudron:verify
 
 For the additional iPhone-profile test, install Playwright WebKit and run `ALOHA_TEST_WEBKIT=1 node --import tsx --test test/terminal-touch.test.ts` after building.
 
-Use local sign-in only in a private development environment.
+Use local sign-in only in a private development environment. This development command runs the two listeners separately on loopback. Cloudron and standalone deployments use one public URL.
 
 ```bash
 ALOHA_DEV_AUTH=1 ALOHA_DATA_DIR=./data ALOHA_RUN_DIR=/tmp/aloha-run npm run start

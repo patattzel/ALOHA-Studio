@@ -1,3 +1,4 @@
+import {previewTables} from "./preview-tables.js";
 import {editorDocument,validTab} from "./security/studio-tab.js";
 import {getTrustedClientIp} from "./app-router.js";
 import { editLiteral } from "./inline-text.js";
@@ -216,7 +217,7 @@ export class StudioServer {
         res.setHeader("Cross-Origin-Opener-Policy","same-origin");
         res.setHeader("X-Frame-Options", "DENY");
         res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
-        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("Referrer-Policy", "same-origin");
       }
       res.setHeader("X-Content-Type-Options", "nosniff");
       next();
@@ -349,7 +350,7 @@ export class StudioServer {
       path === "/restore" ||
       path === "/export" ||
       path === "/terminals" ||
-      path === "/data/cleanup" ||
+      path === "/data/cleanup" || path.startsWith("/data/preview/") ||
       path === "/quality/mcp" ||
       path === "/alerts/test" ||
       path.startsWith("/cli/") ||
@@ -890,7 +891,7 @@ export class StudioServer {
         let upload: Awaited<ReturnType<typeof readMigrationBuild>> | undefined;
         if (migration && Buffer.isBuffer(req.body)) {
           try {
-            upload = await readMigrationBuild(req.body, req.get("content-type") || "");
+            upload = await readMigrationBuild(req.body, req.get("content-type") || "", this.options.getSiteConfig().accessMode==="only_me");
           } catch {
             res.status(400).json({error: "Media could not be verified. Inspect the ZIP again and review your selection."});
             return;
@@ -1272,6 +1273,7 @@ export class StudioServer {
         res.json({report});
       } catch(err) {res.status(400).json({error:err instanceof Error ? err.message:"Check table export."});}
     });
+    previewTables(this.app,this.options.previewDbPath);
     this.app.get("/api/data/tables", (_req, res) => {
       try {
         const tables = this.options.dataInspector.listTables();

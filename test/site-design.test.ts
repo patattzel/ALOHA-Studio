@@ -193,7 +193,7 @@ test(
       assert.match(tm.readRepoFile("views/index.etlua"), /Piano workshop/);
       assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha, cfg.publishedCommitSha);
       const stale = await page.request.put(platform.studioUrl + "/api/preview/text", {
-        headers: { Origin: platform.studioUrl },
+        headers: { Origin: platform.studioUrl, ...{"x-aloha-tab":(await page.locator('meta[name="aloha-tab"]').getAttribute("content"))!} },
         data: { tag: "h1", before: "Piano workshop", after: "Stale replacement", sha: cp.sha },
       });
       assert.equal(stale.status(), 409);

@@ -1,3 +1,4 @@
+import {DraftLinks,draftCss,draftPage,localLink} from "./security/preview-links.js";
 import {pathIndex} from "./insight-navigation.js";
 import { countPage, countStep } from "./insights.js";
 import { sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
@@ -347,6 +348,7 @@ export class AppRouterServer {
     return true;
   }
 
+  private readonly grants = new DraftLinks();
   private readonly pageNames = pathIndex();
   private setupRoutes(): void {
     this.app.post("/__aloha/step", express.json({limit:"256b"}), (req,res)=>{
@@ -398,7 +400,7 @@ export class AppRouterServer {
         const route = typeof body.route === "string" ? body.route.split(/[?#]/)[0].slice(0, 180) : "/";
         const status = typeof body.status === "number" ? body.status : 500;
         const errorClass = typeof body.errorClass === "string" ? body.errorClass.slice(0, 80) : "BrowserError";
-        const message = "Preview browser error";
+        const message = typeof body.message==="string" && /^(?:TypeError|ReferenceError|SyntaxError|RangeError|Script error|ResizeObserver|Uncaught (?:TypeError|ReferenceError|SyntaxError|RangeError))/.test(body.message) ? body.message.split(/[:(]/)[0].slice(0,32) : "Preview browser error";
 
         await this.options.selfHeal
           .reportError({
@@ -542,10 +544,13 @@ export class AppRouterServer {
       // Verify Preview Token (query param or cookie)
       const queryToken = typeof req.query.__aloha_preview_token === "string" ? req.query.__aloha_preview_token : null;
       const cookieToken = cookies.aloha_preview_token ?? null;
-      const previewToken = queryToken ?? cookieToken;
+      const incoming=typeof req.query.__aloha_draft==="string"?req.query.__aloha_draft:"";
+      const previewToken = queryToken ?? (incoming ? this.grants.resolve(incoming) : cookieToken);
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
+      if((queryToken || incoming) && !previewClaims){res.status(403).set("Cache-Control","no-store").send("Reload the draft in Studio.");return}
+      let grant=previewClaims && incoming?incoming:"";
       if (queryToken && previewClaims) {
         const isHttps = this.options.studioAuth.detectHttps(req);
         res.append(
@@ -554,6 +559,21 @@ export class AppRouterServer {
         );
       }
 
+      if(queryToken && previewClaims && req.method==="GET" && ["iframe","document"].includes(req.get("sec-fetch-dest")||"")){
+        const url=new URL(req.originalUrl,"http://localhost");
+        url.searchParams.delete("__aloha_preview_token");
+        url.searchParams.set("__aloha_draft",this.grants.issue(queryToken));
+        res.set("Referrer-Policy","no-referrer").set("Cache-Control","no-store").redirect(303,sanitizeRelativeReturnTo(url.pathname+url.search));
+        return;
+      }
+      if(grant && req.headers.origin==="null"){
+        res.set("Access-Control-Allow-Origin","null").set("Vary","Origin");
+        if(req.method==="OPTIONS"){
+          res.set("Access-Control-Allow-Methods","GET,POST,PUT,DELETE,PATCH");
+          res.set("Access-Control-Allow-Headers","Content-Type, HX-Request, HX-Target, HX-Trigger, HX-Trigger-Name, HX-Current-URL");
+          res.sendStatus(204); return;
+        }
+      }
       if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
       if ((req.method === "GET" || req.method === "HEAD") && req.path.startsWith("/__aloha/share-") && req.path === sharePath(config)) {
         if (config.accessMode !== "public" && !previewAuthorized) { res.sendStatus(404); return; }
@@ -572,7 +592,7 @@ export class AppRouterServer {
       this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
       try {
         await this.proxyToOpenResty(req, res, {
-          socketPath,
+          socketPath, grant,
           studioOrigin: config.studioOriginUrl,
           site:config,
           previewAuthorized,
@@ -682,18 +702,22 @@ export class AppRouterServer {
       studioOrigin: string;
       site: SiteConfig;
       previewAuthorized: boolean;
+      grant:string;
       trustedUserHeaders: Record<string, string>;
     }
   ): Promise<void> {
     // Remove preview query parameters before passing URL to app
     let targetPath = req.originalUrl || "/";
-    if (targetPath.includes("__aloha_preview_token=") || targetPath.includes("aloha_preview=")) {
+    if (opts.grant || targetPath.includes("__aloha_preview_token=") || targetPath.includes("aloha_preview=")) {
       const u = new URL(targetPath, "http://localhost");
       u.searchParams.delete("__aloha_preview_token");
       u.searchParams.delete("aloha_preview");
+      u.searchParams.delete("__aloha_draft");
       targetPath = `${u.pathname}${u.search}`;
     }
 
+    const draftBase=new URL(opts.site.liveOriginUrl);
+    draftBase.pathname=targetPath.split("?")[0];
     const forwardHeaders: http.OutgoingHttpHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue;
@@ -713,6 +737,7 @@ export class AppRouterServer {
     if (opts.previewAuthorized) {
       delete forwardHeaders.authorization;
       delete forwardHeaders.referer;
+      delete forwardHeaders["hx-current-url"];
     }
     forwardHeaders["accept-encoding"] = "identity";
     for (const [k, v] of Object.entries(opts.trustedUserHeaders)) {
@@ -755,10 +780,17 @@ export class AppRouterServer {
             delete upstreamRes.headers["content-security-policy"];
             res.set("Content-Security-Policy","sandbox allow-scripts allow-forms allow-same-site-none-cookies; frame-ancestors "+new URL(opts.studioOrigin).origin);
           }
+          if(opts.grant){
+            delete upstreamRes.headers["cache-control"];
+            delete upstreamRes.headers.etag;
+            delete upstreamRes.headers["last-modified"];
+            res.set("Cache-Control","private, no-store");
+            if(upstreamRes.headers.location)upstreamRes.headers.location=localLink(upstreamRes.headers.location,draftBase,opts.grant);
+          }
           const cookies = upstreamRes.headers["set-cookie"];
           if (cookies) {
             const appCookies = cookies.filter(cookie => !reserved.test(cookie) && !cookie.startsWith(prefix));
-            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => opts.previewAuthorized ? prefix + cookie : cookie));
+            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => opts.previewAuthorized ? prefix + (opts.grant && draftBase.protocol==="https:" ? cookie.replace(/;\s*SameSite=[^;]*/gi,"")+"; Secure; SameSite=None; Partitioned" : cookie) : cookie));
             delete upstreamRes.headers["set-cookie"];
           }
           const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
@@ -789,7 +821,8 @@ export class AppRouterServer {
           };
 
           const isSse = ct.includes("text/event-stream");
-          if (!isHtml) {
+          const css=Boolean(opts.grant && ct.includes("text/css") && !disp.includes("attachment"));
+          if (!isHtml && !css) {
             res.status(status);
             for (const [k, v] of Object.entries(upstreamRes.headers)) {
               const lower = k.toLowerCase();
@@ -845,6 +878,10 @@ export class AppRouterServer {
           upstreamRes.once("end", async () => {
             if(settled)return;
             const rawHtml = Buffer.concat(htmlChunks).toString("utf8");
+            if(css){
+              res.status(status).type("text/css").send(draftCss(rawHtml,draftBase,opts.grant));
+              done();return;
+            }
             const isRawOpenResty500 =
               opts.previewAuthorized &&
               status >= 500 &&
@@ -938,6 +975,10 @@ export class AppRouterServer {
                 !sensitivePage.test(targetPath)) {
               try { page = withPageMetadata(rawHtml, opts.site, targetPath); }
               catch { /* Malformed page metadata must never interrupt a response. */ }
+            }
+            if (opts.grant) {
+              try{page=draftPage(page,draftBase,opts.grant)}
+              catch{res.status(502).end("Unable to prepare this preview.");done();return;}
             }
             const injected = page.includes("</body>")
               ? page.replace("</body>", () => `${script}</body>`)

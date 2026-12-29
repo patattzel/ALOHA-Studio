@@ -220,17 +220,19 @@ export class EventsDb {
       CREATE INDEX IF NOT EXISTS idx_mail_logs ON mail_logs(created_at);
       CREATE INDEX IF NOT EXISTS idx_cron_runs ON cron_runs(started_at);
     `);
+    this.maintain();
   }
 
   private readonly cache = new Map<string,unknown>();
   private readonly logs = new Map<string,string>();
   private flushTimer?:NodeJS.Timeout;
-  private readonly housekeeping=setInterval(()=>{
+  private readonly housekeeping=setInterval(()=>this.maintain(),86400000).unref();
+  private maintain(){
     // Keep history, chat, invoices and drafts. Only retire operational diagnostics.
     try{
       this.db.exec("UPDATE agent_runs SET raw_log='' WHERE raw_log<>'' AND finished_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days'); DELETE FROM activity_cards WHERE timestamp<strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days'); DELETE FROM mail_logs WHERE created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days'); PRAGMA wal_checkpoint(PASSIVE)");
     }catch{console.warn("Diagnostic retention deferred")}
-  },86400000).unref();
+  }
 
   close(): void {
     clearInterval(this.housekeeping);
