@@ -94,7 +94,7 @@ export class DataInspector {
         if(file&&(!file.isFile()||file.nlink!==1))throw Error("Unsafe preview database");
       }
       const db = new DatabaseSync(this.appDbPath, { readOnly: true });
-      try { db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");return fn(db); } finally { db.close(); }
+      try { db.exec("PRAGMA busy_timeout=250; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");return fn(db); } finally { db.close(); }
     }
     if (!existsSync(this.appDbPath)) {
       const db = new DatabaseSync(this.appDbPath);

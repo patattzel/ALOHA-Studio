@@ -119,3 +119,21 @@ test("Preview data is separate from live, searchable, admin-only, read-only and 
  assert.deepEqual((await res.json()).rows,[{id:"01",name:"Zoë",session_id:"[hidden]",_aloha_rowid:1}]);
  assert.deepEqual(await (await fetch(root+"tables")).json(),{tables:[]});
 });
+
+test("A preview reader tolerates a short database lock during worker handover",async t=>{
+ const {Worker}=await import("node:worker_threads");
+ const {once}=await import("node:events");
+ const {DataInspector}=await import("../src/server/data-inspector.js");
+ const dir=mkdtempSync(join(tmpdir(),"preview-handover-"));
+ const file=join(dir,"app.db");
+ const worker=new Worker(`
+   const {parentPort,workerData}=require("node:worker_threads");
+   const db=new (require("node:sqlite").DatabaseSync)(workerData);
+   db.exec("CREATE TABLE responses(id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE; INSERT INTO responses VALUES(1)");
+   parentPort.postMessage("writing");
+   setTimeout(()=>{db.exec("COMMIT");db.close()},40);
+ `,{eval:true,workerData:file});
+ t.after(async()=>{await worker.terminate();rmSync(dir,{recursive:true,force:true})});
+ await once(worker,"message");
+ assert.equal(new DataInspector(file,true).listTables()[0]?.rowCount,1);
+});
