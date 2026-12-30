@@ -2,6 +2,8 @@
 
 ## [0.19.1] - 2026-12-30
 
+- Separate HTTPS frame cookies from direct preview sessions so Chrome sends the matching CSRF cookie when a form is submitted. Match preview personas with the Lua session cookie.
+- Tell the migration agent how to split long browser journeys and size full-screen access forms.
 - Let Antigravity apply a matching file diff when the original text contains CSS comments, escapes or URLs. Studio continues to check the project path and blocks inconsistent edit requests.
 - Keep following a long publication through proxy timeouts. Studio submits the selected rows once and checks progress until the server returns the result.
 

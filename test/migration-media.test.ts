@@ -659,6 +659,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
 
 test("SQL advice checks only the new row after six synthetic form submissions", () => {
   assert.ok(migrationPrompt("Form", [], [], true).includes(sqlFixtureExample));
+  assert.match(migrationPrompt("Form", [], [], true), /30 steps per journey/);
   for (const previous of [0,1,6]) {
     const db = new DatabaseSync(":memory:");
     try {

@@ -2376,12 +2376,7 @@ export class StudioServer {
         let previewSessionCookie: string | null = null;
         const previewDbPath = this.options.previewDbPath;
 
-        if (persona === "guest") {
-          res.append(
-            "Set-Cookie",
-            `aloha_draft_aloha_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
-          );
-        } else if (previewDbPath && existsSync(previewDbPath)) {
+        if (persona !== "guest" && previewDbPath && existsSync(previewDbPath)) {
           const personaPassword=await hashScryptPassword(crypto.randomBytes(16).toString("hex"));
           const db = new DatabaseSync(previewDbPath);
           try {
@@ -2421,15 +2416,17 @@ export class StudioServer {
                 "INSERT INTO _aloha_sessions (user_id, token_hash, csrf_token, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)"
               ).run(userId, tokenHash, csrfToken, expiresAt, nowIso, nowIso);
               previewSessionCookie = rawToken;
-              res.append(
-                "Set-Cookie",
-                `aloha_draft_aloha_session=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? "; Secure" : ""}`
-              );
             }
           } finally {
             db.close();
           }
         }
+
+        // ALOHA auth reads aloha_app_sid. Reset both preview contexts on logout
+        // or if the requested persona is unavailable in this draft.
+        const session = `aloha_app_sid=${encodeURIComponent(previewSessionCookie ?? "")}; Path=/; HttpOnly; Max-Age=${previewSessionCookie ? 43200 : 0}`;
+        res.append("Set-Cookie", `aloha_draft_${session}; SameSite=Lax${isHttps ? "; Secure" : ""}`);
+        if (isHttps) res.append("Set-Cookie", `aloha_frame_${session}; Secure; SameSite=None; Partitioned`);
 
         const liveUrl = this.options.getLiveOriginUrl().replace(/\/+$/, "");
         const previewUrl = `${liveUrl}/?__aloha_preview_token=${encodeURIComponent(previewToken)}`;
