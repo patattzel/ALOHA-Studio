@@ -6,6 +6,9 @@ import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
   chownSync,
+  closeSync,
+  fchmodSync,
+  openSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -930,12 +933,29 @@ export class TimeMachine {
     trigger?: string;
     subject?: string;
   }): Promise<CheckpointSummary> {
+    await this.options.prepareWorkspace?.();
     const abs = this.resolveSafeRepoPath(opts.relPath);
     const hadFile = existsSync(abs);
-    const prevContent = hadFile ? readFileSync(abs, "utf8") : null;
+    const prevContent = hadFile ? readFileSync(abs) : null;
 
     mkdirSync(dirname(abs), { recursive: true, mode: 0o2770 });
-    writeFileSync(abs, opts.content, { encoding: "utf8", mode: 0o660 });
+    // A managed CLI may own a readable 0640 file. Replace the directory
+    // entry atomically instead of truncating the agent's inode.
+    const replace = (content: string | Buffer) => {
+      const temp = join(dirname(abs), ".studio-edit-" + crypto.randomUUID());
+      const fd = openSync(temp, "wx", 0o600);
+      try {
+        try {
+          writeFileSync(fd, content);
+          fchmodSync(fd, 0o660);
+        } finally { closeSync(fd); }
+        renameSync(temp, abs);
+      } catch (err) {
+        rmSync(temp, {force:true});
+        throw err;
+      }
+    };
+    replace(opts.content);
 
     try {
       return await this.createCheckpoint({
@@ -951,7 +971,7 @@ export class TimeMachine {
       if (err instanceof WorkspaceChanged) throw err;
       // Revert invalid edit so workspace never remains broken
       if (hadFile && prevContent !== null) {
-        writeFileSync(abs, prevContent, { encoding: "utf8", mode: 0o660 });
+        replace(prevContent);
       } else {
         rmSync(abs, { force: true });
       }

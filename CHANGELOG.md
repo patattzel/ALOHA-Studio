@@ -2,6 +2,7 @@
 
 ## [0.19.1] - 2026-12-30
 
+- Save edits to agent-created read-only project files through an atomic replacement and restore the original bytes when a check fails.
 - Separate HTTPS frame cookies from direct preview sessions so Chrome sends the matching CSRF cookie when a form is submitted. Match preview personas with the Lua session cookie.
 - Tell the migration agent how to split long browser journeys and size full-screen access forms.
 - Let Antigravity apply a matching file diff when the original text contains CSS comments, escapes or URLs. Studio continues to check the project path and blocks inconsistent edit requests.
