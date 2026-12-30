@@ -24,13 +24,13 @@ export function editorDocument(req:Request,res:Response,html:string,secure:boole
   res.send(html.replace("<head>",'<head><meta name="aloha-tab" content="'+proof(seed)+'">'));
 }
 
-export function validTab(req:IncomingMessage,ws=false){
+export function validTab(req:IncomingMessage,ws=false,requireSecureProof=false){
   const cookies=parseCookies(req.headers.cookie);
-  const seed=cookies["__Host-aloha_tab"]||cookies.aloha_tab;
+  const seed=cookies["__Host-aloha_tab"]||(requireSecureProof ? undefined : cookies.aloha_tab);
   const site=req.headers["sec-fetch-site"];
   // Non-browser tooling uses signed session authentication and the existing
   // origin guard. Browser requests must have a navigation proof.
-  if(!seed && !site && !req.headers["sec-fetch-dest"])return true;
+  if(!requireSecureProof && !seed && !site && !req.headers["sec-fetch-dest"])return true;
   if(!seed || (site && site!=="same-origin"))return false;
   const supplied=ws?String(req.headers["sec-websocket-protocol"]||"").replace(/^aloha\./,""):String(req.headers["x-aloha-tab"]||"");
   return /^[a-f0-9]{64}$/.test(supplied)&&timingSafeEqual(Buffer.from(supplied),Buffer.from(proof(seed)));

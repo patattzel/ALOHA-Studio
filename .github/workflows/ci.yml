@@ -78,7 +78,7 @@ jobs:
           cache-from: type=gha,scope=aloha-studio-v1
           cache-to: type=gha,scope=aloha-studio-v1,mode=max
 
-      - name: Run read-only Cloudron container smoke test
+      - name: Check read-only container upgrades and isolation with local dev auth
         shell: bash
         run: |
           set -euo pipefail
@@ -98,7 +98,7 @@ jobs:
             -v "${DATA_DIR}:/app/data" \
             --name aloha-ci \
             -e ALOHA_DEV_AUTH=1 \
-            -e CLOUDRON=1 \
+            -e CLOUDRON= -e HOST=0.0.0.0 \
             -p 127.0.0.1:4300:3000 \
             -p 127.0.0.1:4301:3001 \
             aloha-studio:ci
@@ -155,6 +155,33 @@ jobs:
             setpriv --reuid="$(id -u cloudron)" --regid=2001 --clear-groups test -w /app/data/app/repo/check-folder
             echo "Verified OpenResty UID 2000 isolation!"
           '
+
+      - name: Check separate Studio and Live listeners with Cloudron OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATA_DIR=$(mktemp -d)
+          docker run -d \
+            --read-only \
+            --tmpfs /run:rw,exec,size=256m \
+            --tmpfs /tmp:rw,nosuid,size=256m \
+            -v "${DATA_DIR}:/app/data" \
+            --name aloha-cloudron \
+            -e CLOUDRON=1 \
+            -e CLOUDRON_APP_ORIGIN=https://studio.example.invalid \
+            -e LIVE_DOMAIN=site.example.invalid \
+            -e CLOUDRON_OIDC_ISSUER=https://identity.example.invalid \
+            -e CLOUDRON_OIDC_CLIENT_ID=studio-ci \
+            -e CLOUDRON_OIDC_CLIENT_SECRET=synthetic \
+            -e CLOUDRON_OIDC_AUTH_ENDPOINT=https://identity.example.invalid/authorize \
+            -e CLOUDRON_OIDC_TOKEN_ENDPOINT=https://identity.example.invalid/token \
+            -e CLOUDRON_OIDC_JWKS_URI=https://identity.example.invalid/jwks \
+            -p 127.0.0.1:4300:3000 \
+            -p 127.0.0.1:4301:3001 \
+            aloha-studio:ci
+          trap 'docker logs aloha-cloudron; docker rm -f aloha-cloudron; sudo rm -rf "${DATA_DIR}"' EXIT
+          curl --fail --retry 25 --retry-all-errors --retry-delay 1 http://127.0.0.1:4300/health | grep -q '"ok":true'
+          node scripts/cloudron-smoke.mjs
 
   catalog:
     # The only automated main update contains the catalog and no executable changes.

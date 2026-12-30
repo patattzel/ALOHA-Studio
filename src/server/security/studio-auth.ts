@@ -300,7 +300,34 @@ export async function verifyVisitorToken(
   }
 }
 
+type LiveMode = "only_me" | "cloudron_team";
+type LiveHandoff = { user: StudioUser; mode: LiveMode; sessionVersion: string };
+
+// Both HTTP ports run in the same process. Keep credentials off URLs and
+// expire unredeemed handoffs, including when there is no subsequent traffic.
+class Transfers<T> {
+  private readonly entries = new Map<string, { value: T; expires: number; timer: NodeJS.Timeout }>();
+
+  put(key: string, value: T): void {
+    if (this.entries.size >= MAX_PENDING_STATES) this.take(this.entries.keys().next().value!);
+    const timer = setTimeout(() => this.entries.delete(key), 60_000).unref();
+    this.entries.set(key, { value, expires: Date.now() + 60_000, timer });
+  }
+
+  take(key: string): T | undefined {
+    const item = this.entries.get(key);
+    if (!item) return;
+    this.entries.delete(key);
+    clearTimeout(item.timer);
+    return item.expires > Date.now() ? item.value : undefined;
+  }
+}
+
 export class StudioAuth {
+  private readonly liveHandoffs = new Transfers<LiveHandoff>();
+  private readonly previewSessions = new Transfers<string | null>();
+  private readonly liveVersions = new Map<string, string>();
+  readonly cloudron: boolean;
   private readonly env: NodeJS.ProcessEnv;
   private readonly sessionSecret: Uint8Array;
   private readonly previewSecret: Uint8Array;
@@ -323,6 +350,7 @@ export class StudioAuth {
 
   constructor(options: StudioAuthOptions = {}) {
     this.env = options.env ?? process.env;
+    this.cloudron = Boolean(this.env.CLOUDRON_APP_ORIGIN);
     const rawSessionSecret =
       options.sessionSecret ??
       this.env.ALOHA_SESSION_SECRET ??
@@ -346,6 +374,13 @@ export class StudioAuth {
 
     this.defaultRedirectUri =
       options.redirectUri ?? `${this.studioOrigin}/auth/callback`;
+    if (this.cloudron) {
+      const expected = new URL(this.env.CLOUDRON_APP_ORIGIN!);
+      if (expected.protocol !== "https:" || expected.origin !== this.studioOrigin ||
+          this.defaultRedirectUri !== expected.origin + "/auth/callback") {
+        throw Error("Cloudron Studio requires its configured HTTPS origin and callback");
+      }
+    }
     this.sessionTtlSeconds = options.sessionTtlSeconds ?? DEFAULT_SESSION_TTL_SECONDS;
     this.fetchImpl = options.fetchImpl ?? fetch;
 
@@ -374,7 +409,7 @@ export class StudioAuth {
 
     const envDevAuth = this.env.ALOHA_DEV_AUTH;
     this.devAuthEnabled =
-      options.devAuth ?? (envDevAuth === "1" || envDevAuth === "true");
+      !this.cloudron && (options.devAuth ?? (envDevAuth === "1" || envDevAuth === "true"));
     this.devUsername = options.devUsername ?? this.env.ALOHA_DEV_USERNAME ?? "dev";
     this.devName = options.devName ?? this.env.ALOHA_DEV_NAME ?? "Local Developer";
     this.devEmail = options.devEmail ?? this.env.ALOHA_DEV_EMAIL ?? "dev@localhost";
@@ -490,6 +525,10 @@ export class StudioAuth {
       claims.inviteId = user.inviteId;
     }
 
+    if (this.cloudron) {
+      claims.aud = this.studioOrigin;
+      claims.sessionVersion = this.liveSessionVersion(user.id);
+    }
     return new SignJWT(claims)
       .setProtectedHeader({ alg: "HS256" })
       .setIssuedAt()
@@ -503,11 +542,14 @@ export class StudioAuth {
     }
     try {
       const { payload } = await jwtVerify(token, this.sessionSecret, {
-        algorithms: ["HS256"]
+        algorithms: ["HS256"],
+        ...(this.cloudron ? { audience: this.studioOrigin, requiredClaims: ["iat", "exp"] } : {})
       });
       if (
         payload.typ !== TYP_STUDIO_SESSION ||
+        (this.cloudron && payload.authMode === "dev") ||
         typeof payload.sub !== "string" ||
+        (this.cloudron && payload.sessionVersion !== this.liveSessionVersion(payload.sub)) ||
         typeof payload.username !== "string" ||
         typeof payload.name !== "string" ||
         (payload.authMode !== "oidc" && payload.authMode !== "dev" && payload.authMode !== "invite")
@@ -547,15 +589,55 @@ export class StudioAuth {
     return this.verifySessionToken(token);
   }
 
+  // Rotate all three Cloudron contexts together on logout. After a restart
+  // or an eviction the user must also log in again through OIDC.
+  public liveSessionVersion(id: string): string {
+    let version = this.liveVersions.get(id);
+    if (!version) {
+      if (this.liveVersions.size >= 10_000) this.liveVersions.delete(this.liveVersions.keys().next().value!);
+      version = crypto.randomBytes(24).toString("base64url");
+      this.liveVersions.set(id, version);
+    }
+    return version;
+  }
+
+  public invalidateLiveSessions(id: string): void {
+    this.liveVersions.delete(id);
+  }
+
+  public issueLiveHandoff(user: StudioUser, mode: LiveMode): string {
+    const handle = crypto.randomBytes(32).toString("base64url");
+    this.liveHandoffs.put(handle, { user, mode, sessionVersion: this.liveSessionVersion(user.id) });
+    return handle;
+  }
+
+  public takeLiveHandoff(handle: string): LiveHandoff | undefined {
+    const transfer = this.liveHandoffs.take(handle);
+    if (transfer && transfer.sessionVersion === this.liveSessionVersion(transfer.user.id)) return transfer;
+  }
+
+  public registerPreviewPersonaSession(token: string, session: string | null): void {
+    this.previewSessions.put(token, session);
+  }
+
+  public takePreviewPersonaSession(token: string): string | null | undefined {
+    return this.previewSessions.take(token);
+  }
+
   public async signPreviewToken(
     payload: PreviewTokenPayload = {},
     expiresInSeconds = DEFAULT_PREVIEW_TTL_SECONDS
   ): Promise<string> {
+    if (this.cloudron && payload.sub) {
+      payload = { ...payload, jti: crypto.randomUUID(), sessionVersion: this.liveSessionVersion(payload.sub) };
+    }
     return signPreviewToken(payload, this.previewSecret, expiresInSeconds);
   }
 
   public async verifyPreviewToken(token: string): Promise<PreviewTokenClaims | null> {
-    return verifyPreviewToken(token, this.previewSecret);
+    const claims = await verifyPreviewToken(token, this.previewSecret);
+    if (this.cloudron && claims?.sub && claims.sessionVersion !== this.liveSessionVersion(claims.sub)) return null;
+    return claims;
   }
 
   public async signVisitorToken(
@@ -685,6 +767,7 @@ export class StudioAuth {
       .digest("base64url");
 
     const redirectUri = options?.redirectUri ?? this.defaultRedirectUri;
+    if (this.cloudron && redirectUri !== this.defaultRedirectUri) throw Error("Invalid Studio OIDC redirect URI");
     const safeReturnTo = sanitizeReturnTo(options?.returnTo);
     this.pendingStates.set(state, {
       codeVerifier,
@@ -732,8 +815,11 @@ export class StudioAuth {
       throw new Error("OIDC state cookie mismatch");
     }
 
+    if (params.redirectUri !== undefined && params.redirectUri !== pending.redirectUri) {
+      throw Error("OIDC redirect URI mismatch");
+    }
     const meta = await this.getOidcDiscovery();
-    const redirectUri = params.redirectUri ?? pending.redirectUri;
+    const redirectUri = pending.redirectUri;
 
     const tokenBody = new URLSearchParams({
       grant_type: "authorization_code",
@@ -774,6 +860,10 @@ export class StudioAuth {
       requiredClaims: ["exp", "iat", "sub"]
     });
 
+    if ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1)) &&
+        payload.azp !== this.oidcConfig.clientId) {
+      throw Error("OIDC authorized party mismatch");
+    }
     if (payload.nonce === undefined) {
       throw new Error("OIDC id_token missing required nonce claim");
     }

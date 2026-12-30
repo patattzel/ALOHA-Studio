@@ -1,3 +1,5 @@
+import { cloudronOrigins } from "./cloudron-origins.js";
+import { initialBlankKey } from "./coming-soon.js";
 import { watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
 import { applySelection, compareSchema, reviewMigration, schema, schemaForAgent, shape, type Rehearsal } from "./versioning/publish-data.js";
 import { insightNotice } from "./insights.js";
@@ -134,7 +136,7 @@ function buildDefaultConfig(env: NodeJS.ProcessEnv, studioOrigin: string, liveOr
 
 export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): Promise<AlohaPlatformHandle> {
   const env = options.env ?? process.env;
-  const cloudron = Boolean(env.CLOUDRON_APP_ORIGIN || env.CLOUDRON_OIDC_ISSUER || env.CLOUDRON);
+  const cloudron = Boolean(env.CLOUDRON_APP_ORIGIN || env.CLOUDRON_OIDC_ISSUER || env.CLOUDRON || env.LIVE_DOMAIN);
   const host = options.host ?? env.HOST ?? (cloudron ? "0.0.0.0" : "127.0.0.1");
   const requestedStudioPort = options.studioPort ?? Number.parseInt(env.PORT || "3000", 10);
   const requestedLivePort = options.livePort ?? Number.parseInt(env.LIVE_PORT || "3001", 10);
@@ -142,10 +144,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const origin = standaloneOrigin(env,requestedStudioPort);
   if (origin && options.devAuth) throw Error("Standalone cannot use dev auth");
   const explicitDevAuth = options.devAuth ?? (env.ALOHA_DEV_AUTH === "1" || env.ALOHA_DEV_AUTH === "true");
-  if (env.CLOUDRON_APP_ORIGIN && (!env.CLOUDRON_OIDC_ISSUER?.trim() || explicitDevAuth))
+  if (cloudron && (!env.CLOUDRON_OIDC_ISSUER?.trim() || explicitDevAuth))
     throw Error("Cloudron requires OIDC. Check the app's OpenID Connect add-on.");
-  if (!origin && !explicitDevAuth && !env.CLOUDRON_OIDC_ISSUER &&
-      (cloudron || !["localhost","127.0.0.1","::1"].includes(host)))
+  const split = cloudron ? cloudronOrigins(env) : undefined;
+  if (split && (!env.CLOUDRON_OIDC_CLIENT_ID?.trim() || !env.CLOUDRON_OIDC_CLIENT_SECRET?.trim()))
+    throw Error("Cloudron requires the OIDC client ID and client secret.");
+  if (!origin && !explicitDevAuth && !split && !["localhost","127.0.0.1","::1"].includes(host))
     throw Error("Local bootstrap requires loopback or a configured standalone installation.");
   const dataDir = resolve(options.dataDir ?? env.ALOHA_DATA_DIR ?? "/app/data");
   const runDir = resolve(options.runDir ?? env.ALOHA_RUN_DIR ?? "/run/aloha");
@@ -180,40 +184,24 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     env
   });
 
-  const baseStudioOrigin = origin || env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedStudioPort || 3000}`;
-  const baseLiveOrigin = origin ?? (env.LIVE_DOMAIN
-    ? `https://${env.LIVE_DOMAIN}`
-    : env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedLivePort || 3001}`);
+  let studioOriginResolved = origin ?? split?.studioOriginUrl ?? `http://127.0.0.1:${requestedStudioPort || 3000}`;
+  let liveOriginResolved = origin ?? split?.liveOriginUrl ?? `http://127.0.0.1:${requestedLivePort || 3001}`;
 
-  let siteConfig = eventsDb.getSiteConfig();
-  if (!siteConfig) {
-    siteConfig = buildDefaultConfig(env, baseStudioOrigin, baseLiveOrigin, options.safeMode ?? true);
-    eventsDb.saveSiteConfig(siteConfig);
-  } else {
-    if (options.safeMode !== undefined) {
-      siteConfig.safeMode = options.safeMode;
-    }
-    if (env.CLOUDRON_APP_ORIGIN) siteConfig.studioOriginUrl = env.CLOUDRON_APP_ORIGIN;
-    if (env.LIVE_DOMAIN) {
-      siteConfig.liveOriginUrl = `https://${env.LIVE_DOMAIN}`;
-    } else if (env.CLOUDRON_APP_ORIGIN) {
-      siteConfig.liveOriginUrl = env.CLOUDRON_APP_ORIGIN;
-    }
-    eventsDb.saveSiteConfig(siteConfig);
-  }
-
-  if (origin) {
-    siteConfig.studioOriginUrl = siteConfig.liveOriginUrl = origin;
-    eventsDb.saveSiteConfig(siteConfig);
-  }
-  const getSiteConfig = (): SiteConfig => eventsDb.getSiteConfig() ?? siteConfig!;
+  // Addresses are deployment settings. Restores and project settings cannot
+  // override the two listeners or redirect sign-in and preview tokens.
+  const withOrigins = (cfg: SiteConfig): SiteConfig => ({
+    ...cfg, studioOriginUrl: studioOriginResolved, liveOriginUrl: liveOriginResolved
+  });
+  let siteConfig = eventsDb.getSiteConfig() ??
+    buildDefaultConfig(env, studioOriginResolved, liveOriginResolved, options.safeMode ?? true);
+  if (options.safeMode !== undefined) siteConfig.safeMode = options.safeMode;
+  siteConfig = withOrigins(siteConfig);
+  eventsDb.saveSiteConfig(siteConfig);
+  const getSiteConfig = (): SiteConfig => withOrigins(eventsDb.getSiteConfig() ?? siteConfig);
   const saveSiteConfig = (cfg: SiteConfig): void => {
-    siteConfig = cfg;
-    eventsDb.saveSiteConfig(cfg);
+    siteConfig = withOrigins(cfg);
+    eventsDb.saveSiteConfig(siteConfig);
   };
-
-  let studioOriginResolved = siteConfig.studioOriginUrl;
-  let liveOriginResolved = siteConfig.liveOriginUrl;
 
   let effectiveDevAuth = explicitDevAuth;
   let resolvedDevPassword = env.ALOHA_DEV_PASSWORD;
@@ -763,6 +751,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         publishMode: getSiteConfig().publishMode
       });
       const cfg = getSiteConfig();
+      if (!cfg.onboarded && cfg.starterId === "blank") eventsDb.setSetting(initialBlankKey, initialCp.sha);
       cfg.publishedCommitSha = initialCp.sha;
       cfg.lastGoodCommitSha = initialCp.sha;
       saveSiteConfig(cfg);
@@ -889,7 +878,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     });
     const liveStarted = await appRouter.start();
 
-    if (!origin && !env.LIVE_DOMAIN && !env.CLOUDRON_APP_ORIGIN) {
+    if (!origin && !split) {
       liveOriginResolved = `http://127.0.0.1:${liveStarted.port}`;
     }
 
@@ -1001,8 +990,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       getStudioOriginUrl: () => studioOriginResolved,
       allowedStudioUsers,
       allowedStudioGroups,
-      liveAppHandler: appRouter.getExpressApp(),
-      liveUpgradeHandler: (req, socket, head) => appRouter!.handleUpgrade(req, socket, head),
+      liveAppHandler: split ? undefined : appRouter.getExpressApp(),
+      liveUpgradeHandler: split ? undefined : (req, socket, head) => appRouter!.handleUpgrade(req, socket, head),
       getOpenRestySocketsHealth: () => probeServicePair(
         probeUnixHealth(active!.socketPath), openresty.ensurePreview()
       )
@@ -1012,17 +1001,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     stopAgent = await serveAgent(agentSocket,studioOptions);
     const studioStarted = await studioServer.start();
 
-    if (origin) {
-      studioOriginResolved = liveOriginResolved = origin;
-    } else if (!env.CLOUDRON_APP_ORIGIN) {
-      studioOriginResolved = `http://127.0.0.1:${studioStarted.port}`;
-    } else if (!env.LIVE_DOMAIN) {
-      liveOriginResolved = env.CLOUDRON_APP_ORIGIN;
-    }
-    const latestCfg = getSiteConfig();
-    latestCfg.studioOriginUrl = studioOriginResolved;
-    latestCfg.liveOriginUrl = liveOriginResolved;
-    saveSiteConfig(latestCfg);
+    if (!origin && !split) studioOriginResolved = `http://127.0.0.1:${studioStarted.port}`;
+    saveSiteConfig(getSiteConfig());
 
     mailService.startImapPolling(() => active!.socketPath, 30_000);
     startedMailPolling = true;

@@ -3693,8 +3693,8 @@ function renderDataTab(main: HTMLElement): void {
       <div class="page-container">
         <div class="page-header">
           <div>
-            <h1 class="page-title">${state.bootstrap?.standalone ? "Data &amp; Users" : "Data, Users &amp; Cloudron Mail"}</h1>
-            <p class="page-subtitle">Manage registered app users and inspect site data.</p>
+            <h1 class="page-title">${state.bootstrap?.standalone ? "Data &amp; Users" : "Data &amp; Mail"}</h1>
+            <p class="page-subtitle">Manage site users, databases and operations.</p>
           </div>
           <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
             <div class="subtabs" role="tablist" aria-label="Data subsections">
@@ -4051,7 +4051,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
 
   main.innerHTML = `
     <div class="scroll-page">
-      <div class="page-container is-narrow">
+      <div class="page-container">
         <div class="page-header">
           <div>
             <h1 class="page-title">Time Machine</h1>
@@ -4278,6 +4278,8 @@ function renderShareAiTab(main: HTMLElement): void {
   const current = config.agentConfig.accountAdapter;
   const selected = pendingAccount !== undefined ? pendingAccount : isAiAccount(current) ? current : null;
 
+  const live = new URL(safeUrl(config.liveOriginUrl, "/"), location.origin);
+  const studio = new URL("/_studio/", location.origin);
   const accessCards: Array<{ id: AccessMode; title: string; desc: string; ic: IconName }> = [
     { id: "only_me", title: "Only Me", desc: "Protected by your Studio owner login", ic: "lock" },
     { id: "cloudron_team", title: "Cloudron Team", desc: "Signed-in users on your Cloudron server", ic: "users" },
@@ -4288,48 +4290,34 @@ function renderShareAiTab(main: HTMLElement): void {
 
   main.innerHTML = `
     <div class="scroll-page">
-      <div class="page-container is-narrow">
+      <div class="page-container settings-page">
         <div class="page-header">
           <div>
             <h1 class="page-title">Site &amp; Access</h1>
-            <p class="page-subtitle">Your live website is served at <code class="mono">/</code> and this console at <code class="mono">/_studio</code> with ${state.bootstrap?.standalone ? "local sign-in" : "Cloudron OIDC"}.</p>
+            <p class="page-subtitle">Control visitor access, publishing and Studio connections.</p>
           </div>
         </div>
 
-        <section class="card card-pad" style="display:grid;gap:12px;">
-          <h2 class="card-title">AI account</h2>
-          <p class="card-desc">Use your existing subscription without entering a model API key. Currently using ${isAiAccount(current) ? AI_ACCOUNTS[current].label : escapeHtml(config.agentConfig.adapter)}.</p>
-          <label class="field">
-            <span class="field-label">Connection for automatic tasks</span>
-            <select class="select" id="ai-account">
-              <option value="">Configured adapter, ${escapeHtml(config.agentConfig.adapter)}</option>
-              ${Object.entries(AI_ACCOUNTS).map(([id, item]) => `<option value="${id}" ${selected === id ? "selected" : ""}>${item.label}</option>`).join("")}
-            </select>
-          </label>
-          ${selected ? accountControls(selected, b.cliTools.some(tool => tool.id === selected && tool.installed)) : ""}
-          <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
-        </section>
-
-        <details class="card card-pad cli-manager" id="cli-manager">
-          <summary class="card-title">CLI Manager</summary>
-          <p class="card-desc">Studio checks installed tools daily. Auto-update is optional for each tool. A pin pauses updates. Switching or rolling back to a specific version pins it. Finish active commands before updating.</p>
-          <output role="status"></output>
-          <div data-tools></div>
-        </details>
-        ${panels}
-        <!-- 1. Site Access & Publishing -->
-        <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
-          <div>
-            <h2 class="card-title">1. Who can open this site?</h2>
-            <p class="card-desc">Controls visitor access to <code class="mono">/</code>. The console at <code class="mono">/_studio</code> requires a Studio login.</p>
+        <section class="card card-pad site-access">
+          <div class="site-addresses">
+            <div>
+              <h2 class="card-title">${icon("globe", 17)} Live site</h2>
+              <a href="${escapeHtml(live.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(live.href)} ${icon("external-link", 13)}</a>
+            </div>
+            <div>
+              <h2 class="card-title">${icon("lock", 17)} Studio · ${b.standalone ? "Local sign-in" : "Cloudron OIDC"}</h2>
+              <span>${escapeHtml(studio.href)}</span>
+            </div>
           </div>
-
+          ${live.origin === studio.origin ? '<p class="origin-note">Live and Studio share a domain. Only grant publishing access to people you trust.</p>' : ""}
+          <div class="divider"></div>
+          <h2 class="card-title">Who can open this site?</h2>
           <div class="access-grid">
             ${accessCards
               .filter(c => !state.bootstrap?.standalone || c.id !== "cloudron_team")
               .map(
                 (c) => `
-              <button type="button" class="access-card ${config.accessMode === c.id ? "is-active" : ""}" data-access-mode="${escapeHtml(c.id)}">
+              <button type="button" class="access-card ${config.accessMode === c.id ? "is-active" : ""}" aria-pressed="${config.accessMode === c.id}" data-access-mode="${escapeHtml(c.id)}">
                 <div class="access-title">${icon(c.ic, 14)} <span>${escapeHtml(c.title)}</span></div>
                 <div class="access-desc">${escapeHtml(c.desc)}</div>
               </button>
@@ -4356,23 +4344,56 @@ function renderShareAiTab(main: HTMLElement): void {
 
           <div class="toolbar-row">
             <div>
-              <div style="font-weight:600;font-size:13px;">Publishing Mode</div>
-              <div style="font-size:12px;color:var(--ink-muted);">Safe mode waits for you to publish. Instant Live publishes automatically after checks pass.</div>
+              <h2 class="card-title">Publishing mode</h2>
+              <div class="card-desc">Safe mode waits for you to publish. Instant Live publishes automatically after checks pass.</div>
             </div>
             <div class="segmented">
-              <button type="button" class="seg-btn ${config.publishMode === "safe" ? "is-active" : ""}" data-publish-mode="safe">
+              <button type="button" class="seg-btn ${config.publishMode === "safe" ? "is-active" : ""}" aria-pressed="${config.publishMode === "safe"}" data-publish-mode="safe">
                 ${icon("shield", 13)}
                 <span>Safe Preview &rarr; Publish</span>
               </button>
-              <button type="button" class="seg-btn ${config.publishMode === "turbo" ? "is-active" : ""}" data-publish-mode="turbo">
+              <button type="button" class="seg-btn ${config.publishMode === "turbo" ? "is-active" : ""}" aria-pressed="${config.publishMode === "turbo"}" data-publish-mode="turbo">
                 ${icon("zap", 13)}
                 <span>Instant Live</span>
               </button>
             </div>
           </div>
 
-          <section class="field">
-            <strong>Automatic draft checks</strong>
+        </section>
+
+        <div class="settings-pair">
+          <section class="card card-pad" style="display:grid;gap:12px;">
+            <h2 class="card-title">AI account</h2>
+            <p class="card-desc">Use your existing subscription without entering a model API key. Currently using ${isAiAccount(current) ? AI_ACCOUNTS[current].label : escapeHtml(config.agentConfig.adapter)}.</p>
+            <label class="field">
+              <span class="field-label">Connection for automatic tasks</span>
+              <select class="select" id="ai-account">
+                <option value="">Configured adapter, ${escapeHtml(config.agentConfig.adapter)}</option>
+                ${Object.entries(AI_ACCOUNTS).map(([id, item]) => `<option value="${id}" ${selected === id ? "selected" : ""}>${item.label}</option>`).join("")}
+              </select>
+            </label>
+            ${selected ? accountControls(selected, b.cliTools.some(tool => tool.id === selected && tool.installed)) : ""}
+            <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
+          </section>
+
+
+          <section class="card card-pad studio-tools">
+            <h2 class="card-title">Developer tools</h2>
+            <details class="card card-pad cli-manager" id="cli-manager">
+              <summary class="card-title">CLI Manager</summary>
+              <p class="card-desc">Studio checks installed tools daily. Auto-update is optional for each tool. A pin pauses updates. Switching or rolling back to a specific version pins it. Finish active commands before updating.</p>
+              <output role="status"></output>
+              <div data-tools></div>
+            </details>
+            ${panels}
+          </section>
+        </div>
+
+        <section class="card card-pad site-defaults">
+          <h2 class="card-title">Site settings</h2>
+          <div class="settings-pair">
+          <section class="field draft-checks">
+            <h3 class="card-title">Automatic draft checks</h3>
             <p>The preview refreshes as you edit. Studio groups terminal changes after a pause and checks managed AI edits at the end of each turn. Open Tests for the results.</p>
             <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "Optional tests/kernbox.lua and tests/kernbox.sql run offline in Unkernel."}</p>
             <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
@@ -4382,7 +4403,7 @@ function renderShareAiTab(main: HTMLElement): void {
             <p>Optional. Uses your account quota and the repair limit in Project memory. Leave off to choose Fix with AI yourself.</p>
           </section>
 
-          <form id="site-meta-form" class="form-grid-2">
+          <form id="site-meta-form" class="site-form">
             <label class="field">
               <span class="field-label">Site Name</span>
               <input id="settings-site-name" class="input" type="text" value="${escapeHtml(config.siteName)}" required />
@@ -4391,7 +4412,7 @@ function renderShareAiTab(main: HTMLElement): void {
               <span class="field-label">Allowed Internal Hosts (Optional)</span>
               <input id="settings-allowed-hosts" class="input mono" type="text" value="${escapeHtml((config.allowedInternalHosts ?? []).join(", "))}" placeholder="ollama.internal, api.local" />
             </label>
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">
+            <div class="site-checks">
               <label class="check-row">
                 <input id="settings-safe-mode" type="checkbox" ${config.safeMode ? "checked" : ""} />
                 <span>Lua Sandbox Safe Mode (blocks <code class="mono">ffi</code> / <code class="mono">os.execute</code>)</span>
@@ -4413,13 +4434,14 @@ function renderShareAiTab(main: HTMLElement): void {
               <button type="submit" class="btn btn-primary">Save Site Settings</button>
             </div>
           </form>
+          </div>
         </section>
 
-        <!-- 2. App Secrets Vault -->
+        <!-- App Secrets Vault -->
         <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">2. App Secrets Vault (AES-256-GCM)</h2>
+              <h2 class="card-title">App secrets vault (AES-256-GCM)</h2>
               <p class="card-desc">Store encrypted app secrets (e.g. webhook tokens or third-party API keys). Values are write-only and never readable by visitors.</p>
             </div>
           </div>
@@ -4485,7 +4507,7 @@ function renderShareAiTab(main: HTMLElement): void {
         <!-- 3. Zero Lock-in Export -->
         <section class="card card-pad toolbar-row">
           <div>
-            <h2 class="card-title">3. Standalone App Export (.tar.gz)</h2>
+            <h2 class="card-title">Standalone app export (.tar.gz)</h2>
             <p class="card-desc">Download your app, Dockerfile and live ${b.config.postgresConfigured ? 'PostgreSQL backup' : 'SQLite database'}. This archive can contain personal data. Keep it private.</p>
           </div>
           <button id="btn-download-tar" type="button" class="btn">
@@ -4526,7 +4548,10 @@ function renderShareAiTab(main: HTMLElement): void {
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
     pendingAccount = isAiAccount(id) ? id : null;
+    const offset = main.querySelector(".scroll-page")?.scrollTop ?? 0;
     renderShareAiTab(main);
+    main.querySelector(".scroll-page")?.scrollTo(0, offset);
+    main.querySelector<HTMLElement>("#ai-account")?.focus({preventScroll:true});
   });
   if (selected) bindAccountControls(main, selected, false);
   main.querySelector("#save-ai-account")?.addEventListener("click", async () => {

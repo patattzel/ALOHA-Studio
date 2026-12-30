@@ -1,6 +1,6 @@
 # UX Study — ALOHA Studio for Non-Programmers on Cloudron
 
-> Historical design proposal. See the [current architecture](architecture.md) for the single-origin Cloudron deployment and [the user guide](../README.md) for available controls.
+> Historical design proposal. See the [current architecture](architecture.md) for the two-host Cloudron deployment and [the user guide](../README.md) for available controls.
 
 ---
 

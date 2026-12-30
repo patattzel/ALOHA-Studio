@@ -22,7 +22,12 @@ Add this URL to the Community App catalogs in Cloudron.
 https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.json
 ```
 
-Choose **ALOHA Studio**, select the domain and limit access to trusted editors. The app requires Cloudron OpenID Connect (OIDC). Missing provider settings stop startup. Check the add-on configuration if that happens.
+Choose **ALOHA Studio** and limit Studio access to trusted editors. For versions with a **Live site domain** field, configure two distinct HTTPS hostnames.
+
+- **Main app location** opens Studio, for example `studio.example.org`. Cloudron sends the OpenID Connect (OIDC) callback here. Reserve this hostname for Studio.
+- **Live site domain** serves visitors, for example `www.example.org`. It also serves the private draft inside the sandboxed preview. A new public installation shows an ALOHA coming soon page until you publish.
+
+Studio refuses to start if the two addresses share a hostname, either address is missing or the OIDC credentials are incomplete. The single-domain 0.19.1 package uses the older layout. Plan both locations before switching versions. When moving an existing site, keep the visitor address for Live and choose a fresh hostname for Studio. Check the two addresses under **Site & Access**.
 
 ### Administrator access
 

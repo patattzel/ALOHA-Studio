@@ -1,6 +1,6 @@
 **ALOHA Studio** is an open-source workspace for building and hosting web apps on your own Cloudron. Describe what you need in plain language, try the result in a private preview and decide when visitors see it.
 
-Each installation hosts one app, such as a volunteer sign-up page, a member portal or a booking calendar. You can back up, restore and clone each app separately in Cloudron.
+Use two different hostnames for Studio and the public site. Each installation hosts one app, such as a volunteer sign-up page, a member portal or a booking calendar. You can back up, restore and clone each app separately in Cloudron.
 
 ### From a first draft to a live app
 

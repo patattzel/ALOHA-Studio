@@ -21,6 +21,7 @@ test("Turbo isolates partial writes, checks a real UI before switching and recov
     config.publishMode = "turbo";
     platform.eventsDb.saveSiteConfig(config);
     const orig = await home();
+    assert.match(orig, /Coming <em>soon/);
     assert.doesNotMatch(orig, /Ready to Build|aloha-hero|Built with ALOHA/);
     const appPath = join(repo, "app.lua");
     const app = readFileSync(appPath, "utf8");

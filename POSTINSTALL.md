@@ -1,6 +1,6 @@
 # Welcome to ALOHA Studio
 
-Your live app is at `/`. Open `/_studio/` and sign in first as the designated Cloudron administrator. Check the [administrator allow-list or group](https://patattzel.github.io/ALOHA-Studio/install.html#cloudron) and restrict Studio access to trusted people. Visitor access is a separate setting. The site and editor share a domain.
+Open the main Cloudron app location and sign in first as the designated administrator. Visitors use the separate **Live site domain**. A new public site shows an ALOHA coming soon page until the first publication. Check the [administrator allow-list or group](https://patattzel.github.io/ALOHA-Studio/install.html#cloudron) and restrict Studio access to trusted people. Visitor access is a separate setting. Check both addresses in **Site & Access**.
 
 Check **Site & Access** after an upgrade. New sites leave AI review of saved code and automatic runtime repair off. Enabled repairs can use your account and affect the live site.
 

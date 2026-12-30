@@ -193,6 +193,7 @@ export class StudioServer {
   private closeInspector?: () => Promise<void>;
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WebSocket>();
+  private readonly wsUsers = new WeakMap<WebSocket, string>();
   private readonly wsTerminals = new Map<WebSocket, TerminalHandle>();
   private readonly persistentTerminals = new Map<string, PersistentTerminalSession>();
   private readonly agyLoginSessions = new Map<string, AgyLoginSession>();
@@ -209,6 +210,26 @@ export class StudioServer {
     this.app.disable("x-powered-by");
     this.app.use((req, res, next) => {
       const p = req.path.toLowerCase() || "/";
+      if (this.options.studioAuth.cloudron) {
+        // Cloudron checks the internal port directly, without the external Host.
+        const probe = req.path === "/health" && (req.method === "GET" || req.method === "HEAD");
+        if (!/^\/(?![\/\\])/.test(req.originalUrl)) {
+          res.sendStatus(400);
+          return;
+        }
+        if (!probe && !this.isStudioHost(req)) {
+          res.sendStatus(421);
+          return;
+        }
+        if (req.headers.origin !== undefined && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+          res.sendStatus(403);
+          return;
+        }
+        res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+        if (p.startsWith("/auth/") || p.startsWith("/api/")) {
+          res.setHeader("Cache-Control", "private, no-store");
+        }
+      }
       if(req.get("service-worker") || req.get("sec-fetch-dest")==="serviceworker"){
         res.sendStatus(403);return;
       }
@@ -222,13 +243,18 @@ export class StudioServer {
         res.setHeader("Cross-Origin-Opener-Policy","same-origin");
         res.setHeader("X-Frame-Options", "DENY");
         res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
-        res.setHeader("Referrer-Policy", "same-origin");
+        res.setHeader("Referrer-Policy", this.options.studioAuth.cloudron && p.startsWith("/auth/") ? "no-referrer" : "same-origin");
       }
       res.setHeader("X-Content-Type-Options", "nosniff");
       next();
     });
     this.app.use(["/api","/auth"],(req,res,next)=>{
-      if((req.baseUrl.toLowerCase()==="/api" || req.method!=="GET") && !validTab(req)){
+      const split = this.options.studioAuth.cloudron;
+      if (split && req.method !== "GET" && req.method !== "HEAD" && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+        res.status(403).json({ error: "Studio origin required" });
+        return;
+      }
+      if((req.baseUrl.toLowerCase()==="/api" || req.method!=="GET") && !validTab(req, false, split)){
         res.status(403).json({error:"Open Studio in a new tab or reload to reconnect."});return;
       }
       next();
@@ -242,11 +268,19 @@ export class StudioServer {
     return this.boundPort;
   }
 
+  private isStudioHost(req: http.IncomingMessage): boolean {
+    const studio = new URL(this.options.getStudioOriginUrl());
+    const host = req.headers.host?.toLowerCase();
+    return req.headersDistinct.host?.length === 1 &&
+      (host === studio.host || (!studio.port && host === studio.host + ":443"));
+  }
+
   private isTrustedStudioOrigin(originHeader: string | undefined, req: http.IncomingMessage): boolean {
     if (!originHeader) return false;
     try {
-      const got = new URL(originHeader);
       const expectedStudio = new URL(this.options.getStudioOriginUrl());
+      if (this.options.studioAuth.cloudron) return originHeader === expectedStudio.origin;
+      const got = new URL(originHeader);
       const normalizeHost = (h: string) => (h === "localhost" ? "127.0.0.1" : h.toLowerCase());
       const matchesUrl = (expected: URL): boolean =>
         got.protocol === expected.protocol &&
@@ -501,6 +535,10 @@ export class StudioServer {
       });
     });
 
+    // A sibling Live domain must never be able to set the OIDC state cookie.
+    const split = this.options.studioAuth.cloudron;
+    const stateCookie = split ? "__Host-aloha_oidc_state" : "aloha_oidc_state";
+    const statePath = split ? "/" : "/auth";
     // 2. Authentication routes (OIDC + Dev Fallback + Dual-Origin SSO Handoff)
     this.app.get("/auth/login", async (req, res) => {
       if (!this.options.studioAuth.isOidcConfigured()) {
@@ -520,7 +558,7 @@ export class StudioServer {
         const isHttps = this.options.studioAuth.detectHttps(req);
         res.append(
           "Set-Cookie",
-          `aloha_oidc_state=${encodeURIComponent(oidcStateCookie)}; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600${isHttps ? "; Secure" : ""}`
+          `${stateCookie}=${encodeURIComponent(oidcStateCookie)}; Path=${statePath}; HttpOnly; SameSite=Lax; Max-Age=600${isHttps ? "; Secure" : ""}`
         );
         res.redirect(url);
       } catch (err) {
@@ -532,11 +570,11 @@ export class StudioServer {
       const code = typeof req.query.code === "string" ? req.query.code : "";
       const state = typeof req.query.state === "string" ? req.query.state : "";
       const cookies = parseCookies(req.headers.cookie);
-      const oidcStateCookie = cookies.aloha_oidc_state ?? "";
+      const oidcStateCookie = cookies[stateCookie] ?? "";
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append(
         "Set-Cookie",
-        `aloha_oidc_state=; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
+        `${stateCookie}=; Path=${statePath}; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
       );
       try {
         const result = await this.options.studioAuth.handleOidcCallback({
@@ -576,9 +614,11 @@ export class StudioServer {
         return;
       }
 
-      const handoffToken = await this.options.studioAuth.signVisitorToken(
-        {
-          accessMode: config.accessMode === "only_me" ? "only_me" : "cloudron_team",
+      const accessMode = config.accessMode === "only_me" ? "only_me" : "cloudron_team";
+      const handoffToken = split
+        ? this.options.studioAuth.issueLiveHandoff(user, accessMode)
+        : await this.options.studioAuth.signVisitorToken({
+          accessMode,
           purpose: "live_handoff",
           version: LIVE_SSO_VERSION,
           ssoUser: {
@@ -588,9 +628,7 @@ export class StudioServer {
             email: user.email,
             role: isAdmin ? "admin" : "member"
           }
-        },
-        60
-      );
+        }, 60);
       const liveOrigin = this.options.getLiveOriginUrl().replace(/\/+$/, "");
       const safeReturnTo = sanitizeRelativePath(req.query.returnTo);
       res.redirect(
@@ -619,7 +657,7 @@ export class StudioServer {
       }
     });
 
-    this.app.post("/auth/logout", (req, res) => {
+    this.app.post("/auth/logout", async (req, res) => {
       if (req.headers.origin && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
         res.status(403).json({ error: "Cross-origin logout blocked" });
         return;
@@ -627,6 +665,15 @@ export class StudioServer {
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append("Set-Cookie", this.options.studioAuth.buildClearSessionCookieHeader(isHttps));
       if(isHttps)res.append("Set-Cookie",this.options.studioAuth.buildClearSessionCookieHeader(false));
+      if (split) {
+        const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie, true);
+        if (user) {
+          this.options.studioAuth.invalidateLiveSessions(user.id);
+          for (const ws of this.wsClients) {
+            if (this.wsUsers.get(ws) === user.id) ws.terminate();
+          }
+        }
+      }
       for (const name of ["aloha_live_sso", "aloha_preview_token"]) {
         res.append("Set-Cookie", `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`);
       }
@@ -2422,11 +2469,15 @@ export class StudioServer {
           }
         }
 
-        // ALOHA auth reads aloha_app_sid. Reset both preview contexts on logout
-        // or if the requested persona is unavailable in this draft.
-        const session = `aloha_app_sid=${encodeURIComponent(previewSessionCookie ?? "")}; Path=/; HttpOnly; Max-Age=${previewSessionCookie ? 43200 : 0}`;
-        res.append("Set-Cookie", `aloha_draft_${session}; SameSite=Lax${isHttps ? "; Secure" : ""}`);
-        if (isHttps) res.append("Set-Cookie", `aloha_frame_${session}; Secure; SameSite=None; Partitioned`);
+        if (split) {
+          // Only the Live host can set the draft cookies. Redeem once during
+          // the iframe navigation without exposing the app session to JS.
+          this.options.studioAuth.registerPreviewPersonaSession(previewToken, previewSessionCookie);
+        } else {
+          const session = `aloha_app_sid=${encodeURIComponent(previewSessionCookie ?? "")}; Path=/; HttpOnly; Max-Age=${previewSessionCookie ? 43200 : 0}`;
+          res.append("Set-Cookie", `aloha_draft_${session}; SameSite=Lax${isHttps ? "; Secure" : ""}`);
+          if (isHttps) res.append("Set-Cookie", `aloha_frame_${session}; Secure; SameSite=None; Partitioned`);
+        }
 
         const liveUrl = this.options.getLiveOriginUrl().replace(/\/+$/, "");
         const previewUrl = `${liveUrl}/?__aloha_preview_token=${encodeURIComponent(previewToken)}`;
@@ -2634,7 +2685,7 @@ export class StudioServer {
       });
     });
 
-    // 9. Serve compiled Vite Studio frontend under /_studio (WordPress-style single-URL architecture)
+    // 9. Serve compiled Vite Studio frontend under /_studio
     const webDir = resolve(this.options.webDistDir);
     if (existsSync(webDir)) {
       this.app.get("/_studio",(req,res,next)=>{if(req.path==="/_studio"){res.redirect("/_studio/");return;}next()});
@@ -2649,7 +2700,11 @@ export class StudioServer {
       });
     }
 
-    // 10. Serve the user's Live / Preview ALOHA Website at root / on the same domain!
+    // Never let a misconfigured handler serve visitor code with Studio cookies.
+    if (split) {
+      this.app.get("/", (_req, res) => res.redirect("/_studio/"));
+      return;
+    }
     if (this.options.liveAppHandler) {
       this.app.use((req, res, next) => {
         if (
@@ -2692,6 +2747,11 @@ export class StudioServer {
 
     this.server.on("upgrade", (req, socket, head) => {
       const pathname = (req.url ?? "/").split("?")[0];
+      const split = this.options.studioAuth.cloudron;
+      if (split && (pathname !== "/ws" || !this.isStudioHost(req))) {
+        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
       if (pathname !== "/ws") {
         if (this.options.liveUpgradeHandler) {
           void Promise.resolve().then(()=>this.options.liveUpgradeHandler!(req,socket,head)).catch(()=>socket.destroy());
@@ -2700,7 +2760,7 @@ export class StudioServer {
         socket.destroy();
         return;
       }
-      if (!validTab(req,true) || !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+      if (!validTab(req, true, split) || !this.isTrustedStudioOrigin(req.headers.origin, req)) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
@@ -2716,6 +2776,7 @@ export class StudioServer {
           }
           this.wss.handleUpgrade(req, socket, head, (ws) => {
             this.wsClients.add(ws);
+            this.wsUsers.set(ws, user.id);
             let attachedSessionId: string | null = null;
             let attachRevision = 0;
             let review: GuestReview | undefined;

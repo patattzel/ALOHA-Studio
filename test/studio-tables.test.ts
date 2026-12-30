@@ -33,7 +33,7 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
     };
     const health = {state:"healthy",detail:"",label:"OK",pendingPublishCount:0,openErrorsCount:0,circuitTrippedFingerprints:[]};
     const bootstrap = {user:{id:"owner",name:"Owner",role:"admin"},config,health,budget:{todayUsd:0,dailyCapUsd:10,totalUsd:0,runCountToday:0},theme:THEME_PRESETS.clean,
-      cards:[],messages:[],secrets:[],checkpoints:[{sha:"aaaaaaa"}],cliTools:[],previewUrl:origin+"/",previewToken:"preview",liveUrl:origin};
+      cards:[],messages:[],secrets:[],checkpoints:[{sha:"aaaaaaa",createdAt:new Date().toISOString(),subject:"Update events",trigger:"manual-edit"}],cliTools:[],previewUrl:origin+"/",previewToken:"preview",liveUrl:origin};
     const table = (name:string, rowCount:number) => ({name,rowCount,columns:[
       {name:"id",type:"INTEGER",pk:true,notnull:true,hasDefault:true},
       {name:"venue",type:"TEXT",pk:false,notnull:false}
@@ -126,6 +126,32 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
       await page.waitForSelector(".table-browser table");
     }
     await open();
+    const frames = new Map<number,number[]>();
+    for (const section of ["data","history","settings"]) {
+      await page.click('[data-nav-tab="'+section+'"]');
+      if (section === "data") await page.waitForSelector(".table-browser table");
+      for (const width of [320,390,768,1024,1440,1920,2560]) {
+        await page.setViewportSize({width,height:860});
+        const layout = await page.locator(".scroll-page").evaluate(el=>{
+          const box = el.querySelector(".page-container")!.getBoundingClientRect();
+          const title = el.querySelector(".page-title")!.getBoundingClientRect();
+          return {frame:[box.left,box.right,title.left,title.top],overflow:el.scrollWidth-el.clientWidth};
+        });
+        assert.ok(layout.overflow <= 1, section+" overflows at "+width);
+        if (section === "data") frames.set(width, layout.frame);
+        else assert.deepEqual(layout.frame,frames.get(width),section+" alignment at "+width);
+        if (width >= 1440) {
+          assert.ok(layout.frame[1]-layout.frame[0] >= 1200 && layout.frame[1]-layout.frame[0] <= 1400);
+          if (section === "settings") {
+            const tops = await page.locator(".access-card").evaluateAll(cards=>cards.map(c=>c.getBoundingClientRect().top));
+            assert.equal(new Set(tops).size,1);
+          }
+        }
+      }
+    }
+    await page.setViewportSize({width:375,height:812});
+    await page.click('[data-nav-tab="data"]');
+    await page.waitForSelector(".table-browser table");
     const preview = page.locator('[data-table-source="preview"]');
     const live = page.locator('[data-table-source="live"]');
     const tableView = page.locator(".table-browser table");

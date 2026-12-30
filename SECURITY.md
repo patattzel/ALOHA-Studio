@@ -10,7 +10,7 @@ In the private report, include the release or commit, installation type, affecte
 
 ALOHA Studio is experimental. Use the latest stable release and check the [changelog](CHANGELOG.md) before upgrading. Older releases have no promised backports.
 
-- Give Studio access only to trusted people. The visitor app and editor share a public origin. The embedded draft runs in a sandbox with an opaque origin. Studio uses an additional browser proof for protected requests. These measures do not turn a single installation into a hostile multi-tenant hosting service.
+- Give Studio access only to trusted people. Cloudron requires separate hostnames for Studio and Live. Standalone shares one public origin. The embedded draft runs in a sandbox with an opaque origin. Studio uses an additional browser proof for protected requests. These measures do not turn a single installation into a hostile multi-tenant hosting service.
 - On Cloudron, use OIDC and [restrict administrator access](docs/install.md#cloudron). On standalone installations, protect the generated owner password. Keep internal ports private and use HTTPS or an SSH tunnel. Reserve development authentication for isolated local testing.
 - Connected agents can edit the working draft and use configured AI accounts. Administrators share access to connected terminals. Prefer an [isolated session](docs/isolated-agents.md) when you want separate sign-in and a review step. Check provider settings before sending code, attachments or screenshots.
 - Keep secrets out of project files, prompts, diagnostic output and notes. Review imported code, dependencies and release changes before publication. Safe Mode and automated checks have limited coverage. Use synthetic fixtures for tests.

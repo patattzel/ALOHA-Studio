@@ -10,6 +10,14 @@
   "manifestVersion": 2,
   "minBoxVersion": "10.0.0",
   "httpPort": 3000,
+  "httpPorts": {
+    "LIVE_DOMAIN": {
+      "title": "Live site domain",
+      "description": "Choose the public website address. The main app location is reserved for Studio and Cloudron sign-in. Use different hostnames.",
+      "containerPort": 3001,
+      "defaultValue": "site"
+    }
+  },
   "healthCheckPath": "/health",
   "memoryLimit": 1073741824,
   "icon": "logo.png",

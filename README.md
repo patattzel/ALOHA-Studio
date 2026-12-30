@@ -31,9 +31,9 @@ Add this Community App catalog URL to Cloudron 10+ and install **ALOHA Studio**.
 https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.json
 ```
 
-Each installation hosts **one web app**. You can back up, restore or clone it independently in Cloudron. Open `/_studio` on the app’s domain and sign in with Cloudron to edit it. Visitors use `/`.
+Each installation hosts **one web app**. You can back up, restore or clone it independently in Cloudron. For a two-domain installation, use a dedicated main location for Studio and choose a separate **Live site domain** for visitors. Open Studio from the Cloudron dashboard and sign in. A fresh public site shows an ALOHA coming soon page until you publish.
 
-On a fresh installation, sign in first as the designated administrator. Studio requires Cloudron OIDC and an explicit administrator allow-list or a qualifying group. [Check the Cloudron access rules](docs/install.md#cloudron) before inviting editors. Treat anyone who can publish site code as trusted. The editor and visitor site share a public origin.
+On a fresh installation, sign in first as the designated administrator. Studio requires Cloudron OIDC and an explicit administrator allow-list or a qualifying group. [Check the Cloudron access rules](docs/install.md#cloudron) before inviting editors. Treat anyone who can publish site code as trusted.
 
 ## Build your first app
 
@@ -156,7 +156,7 @@ npm run cloudron:verify
 
 For the additional iPhone-profile test, install Playwright WebKit and run `ALOHA_TEST_WEBKIT=1 node --import tsx --test test/terminal-touch.test.ts` after building.
 
-Use local sign-in only in a private development environment. This development command runs the two listeners separately on loopback. Cloudron and standalone deployments use one public URL.
+Use local sign-in only in a private development environment. This development command runs the two listeners separately on loopback. Cloudron routes each listener to its own HTTPS hostname. Standalone deployments use a single configured public URL.
 
 ```bash
 ALOHA_DEV_AUTH=1 ALOHA_DATA_DIR=./data ALOHA_RUN_DIR=/tmp/aloha-run npm run start

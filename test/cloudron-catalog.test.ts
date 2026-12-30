@@ -48,6 +48,8 @@ test("buildCatalogEntry and mergeCatalog generate valid digest-pinned CloudronVe
 
   const catalog = mergeCatalog({ existingCatalog: undefined, version, entry, stable: true });
   validateCatalog(catalog);
+  assert.equal(catalog.versions[PKG_VERSION].manifest.httpPort, 3000);
+  assert.equal(catalog.versions[PKG_VERSION].manifest.httpPorts.LIVE_DOMAIN.containerPort, 3001);
   assert.equal(catalog.versions[PKG_VERSION].manifest.dockerImage, digest);
   assert.equal(catalog.versions[PKG_VERSION].manifest.packageUrl, `https://github.com/patattzel/ALOHA-Studio/tree/${sha}`);
   const logo = `https://raw.githubusercontent.com/patattzel/ALOHA-Studio/${sha}/logo.png`;

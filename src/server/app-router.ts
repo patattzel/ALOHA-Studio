@@ -1,3 +1,4 @@
+import { comingSoon, initialBlankKey } from "./coming-soon.js";
 import {DraftLinks,draftCss,draftPage,localLink} from "./security/preview-links.js";
 import {pathIndex} from "./insight-navigation.js";
 import { countPage, countStep } from "./insights.js";
@@ -14,7 +15,7 @@ import type { SiteConfig } from "../shared/types.js";
 import type { EventsDb } from "./db/events-db.js";
 import type { SelfHealService } from "./loops/self-heal.js";
 import { parseOpenRestyErrorLine } from "./runtime/openresty-manager.js";
-import { LIVE_SSO_VERSION, parseCookies, type StudioAuth, type StudioUser } from "./security/studio-auth.js";
+import { LIVE_SSO_VERSION, parseCookies, type StudioAuth, type StudioUser, type VisitorSsoUser } from "./security/studio-auth.js";
 import type { SecretVault } from "./security/vault.js";
 
 const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|password)(?:[/?]|$)/i;
@@ -23,7 +24,10 @@ const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|passwo
 // but only the partitioned cookie on POST. Never fall back between the jars.
 const legacyPrefix = "aloha_draft_";
 const framePrefix = "aloha_frame_";
-const reservedCookie = /^(?:__Host-aloha_(?:studio|tab)|aloha_(?:tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso))\s*=/;
+const reservedCookie = /^(?:__Host-)?aloha_(?:studio|tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso)\s*=/i;
+const studioCookie = /^(?:__Host-)?aloha_(?:studio|tab|oidc_state|studio_sid|preview_token)\s*=/i;
+const cloudronVisitorCookie = "__Host-aloha_visitor_sid";
+const cloudronSsoCookie = "__Host-aloha_live_sso";
 function cookiePrefix(preview: boolean, grant: string | null, protocol: string): string {
   if (!preview) return "";
   return grant && protocol === "https:" ? framePrefix : legacyPrefix;
@@ -40,7 +44,8 @@ function appCookieHeader(header: string | undefined, prefix: string): string {
     .filter(isAppCookie).join("; ");
 }
 
-function appSetCookie(cookie: string, prefix: string): string {
+function appSetCookie(cookie: string, prefix: string, split: boolean): string {
+  if (split) cookie = cookie.replace(/;\s*domain\s*=[^;]*/gi, "");
   if (prefix !== framePrefix) return prefix + cookie;
   const value = cookie.replace(/;\s*(?:SameSite\s*=[^;]*|Secure|Partitioned)\s*(?=;|$)/gi, "");
   return prefix + value + "; Secure; SameSite=None; Partitioned";
@@ -375,7 +380,10 @@ export class AppRouterServer {
 
   private readonly ipWindows = new Map<string, number[]>();
 
+  private readonly initialBlankSha: string | null;
+
   constructor(private readonly options: AppRouterOptions) {
+    this.initialBlankSha = options.eventsDb?.getSetting<string>(initialBlankKey) ?? null;
     this.app.disable("x-powered-by");
     this.setupRoutes();
   }
@@ -410,7 +418,74 @@ export class AppRouterServer {
   private readonly grants = new DraftLinks();
   private readonly pageNames = pathIndex();
   private readonly metadata = new MetadataCache();
+  // The Cloudron site is reached through its own trusted HTTP port. Never
+  // infer this origin from Forwarded headers or a caller-supplied Host.
+  private acceptsHost(req: http.IncomingMessage): boolean {
+    if (!this.options.studioAuth.cloudron) return true;
+    const site = this.options.getSiteConfig();
+    const live = new URL(site.liveOriginUrl);
+    const host = req.headers.host?.toLowerCase();
+    return req.headersDistinct.host?.length === 1 && live.protocol === "https:" && live.hostname !== new URL(site.studioOriginUrl).hostname &&
+      (host === live.host || (!live.port && host === live.hostname + ":443"));
+  }
+
+  private get visitorCookie(): string {
+    return this.options.studioAuth.cloudron ? cloudronVisitorCookie : "aloha_visitor_sid";
+  }
+
+  private get ssoCookie(): string {
+    return this.options.studioAuth.cloudron ? cloudronSsoCookie : "aloha_live_sso";
+  }
+
+  private ssoIdentity(user: StudioUser): VisitorSsoUser {
+    return {
+      id: user.id, username: user.username, name: user.name, email: user.email,
+      role: this.options.isLiveAdmin?.(user) ? "admin" : "member"
+    };
+  }
+
+  private async resolveIdentity(req: http.IncomingMessage, config: SiteConfig, cookie?: string) {
+    const auth = this.options.studioAuth;
+    if (!auth.cloudron) {
+      const user = await auth.authenticateCookieHeader(req.headers.cookie, auth.detectHttps(req));
+      if (user) return user.authMode === "invite" ? null : this.ssoIdentity(user);
+    }
+    const claims = cookie ? await auth.verifyVisitorToken(cookie, "live_sso") : null;
+    if (!claims?.ssoUser || claims.version !== LIVE_SSO_VERSION || claims.accessMode !== config.accessMode) return null;
+    if (!auth.cloudron) return claims.ssoUser;
+    if (claims.aud !== config.liveOriginUrl || claims.sessionVersion !== auth.liveSessionVersion(claims.ssoUser.id)) return null;
+    // Re-evaluate assignments on every request, including WebSocket upgrades.
+    const groups = Array.isArray(claims.groups) ? claims.groups.filter(g => typeof g === "string") : [];
+    const { id, username, name, email } = claims.ssoUser;
+    return this.ssoIdentity({ id, username, name, email, authMode: "oidc", groups });
+  }
+
   private setupRoutes(): void {
+    if (this.options.studioAuth.cloudron) this.app.use((req, res, next) => {
+      if (!this.acceptsHost(req)) return res.sendStatus(421);
+      if (/^\/_studio(?:\/|$)/i.test(req.path)) return res.sendStatus(404);
+      if (req.get("service-worker") || req.get("sec-fetch-dest") === "serviceworker") return res.sendStatus(403);
+      if (!/^\/(?![\/\\])/.test(req.originalUrl)) return res.sendStatus(400);
+      // Multiple grants must never turn an intended draft write into a Live write.
+      const { __aloha_preview_token: token, __aloha_draft: grant } = req.query;
+      if (token !== undefined || grant !== undefined) {
+        res.set("Referrer-Policy", "no-referrer").set("Cache-Control", "private, no-store");
+        if (token !== undefined && (typeof token !== "string" || !token || req.method !== "GET" || grant !== undefined)) {
+          return res.sendStatus(403);
+        }
+        if (grant !== undefined && (typeof grant !== "string" || !grant)) return res.sendStatus(403);
+      }
+      // Ignore all legacy preview and Studio credentials even if copied or
+      // shadowed by a parent-domain cookie. Live sessions are host-only.
+      req.headers.cookie = (req.headers.cookie || "").split(";").map(c => c.trim())
+        .filter(c => c && !studioCookie.test(c)).join("; ");
+      if (!req.headers.cookie) delete req.headers.cookie;
+      if (/^\/__aloha_access(?:\/|$)/i.test(req.path)) {
+        res.set("Referrer-Policy", "no-referrer").set("Cache-Control", "private, no-store")
+          .set("Content-Security-Policy", "frame-ancestors 'none'");
+      }
+      next();
+    });
     this.app.post("/__aloha/step", express.json({limit:"256b"}), (req,res)=>{
       const config=this.options.getSiteConfig();
       const db=this.options.eventsDb;
@@ -424,14 +499,16 @@ export class AppRouterServer {
     this.app.use((req, res, next) => {
       if (req.method === "GET" && req.query.__aloha_live === "1") {
         const isHttps = this.options.studioAuth.detectHttps(req);
-        res.append(
+        if (!this.options.studioAuth.cloudron) res.append(
           "Set-Cookie",
           `aloha_preview_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
         );
         const cleanUrl = new URL(req.originalUrl || "/", "http://localhost");
         cleanUrl.searchParams.delete("__aloha_live");
+        cleanUrl.searchParams.delete("__aloha_preview_token");
+        cleanUrl.searchParams.delete("__aloha_draft");
         const qs = cleanUrl.searchParams.toString();
-        res.redirect(302, `${cleanUrl.pathname}${qs ? `?${qs}` : ""}`);
+        res.redirect(302, sanitizeRelativeReturnTo(`${cleanUrl.pathname}${qs ? `?${qs}` : ""}`));
         return;
       }
       next();
@@ -510,7 +587,7 @@ export class AppRouterServer {
         const isHttps = this.options.studioAuth.detectHttps(req);
         res.append(
           "Set-Cookie",
-          `aloha_visitor_sid=${encodeURIComponent(visitorJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${isHttps ? "; Secure" : ""}`
+          `${this.visitorCookie}=${encodeURIComponent(visitorJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${isHttps ? "; Secure" : ""}`
         );
         res.redirect("/");
       }
@@ -519,11 +596,16 @@ export class AppRouterServer {
     // 2b. Cross-origin Cloudron SSO handoff exchange for only_me / cloudron_team on LIVE_DOMAIN
     this.app.get("/__aloha_access/sso", async (req, res) => {
       const token = typeof req.query.token === "string" ? req.query.token : "";
-      const claims = token ? await this.options.studioAuth.verifyVisitorToken(token, "live_handoff") : null;
+      const auth = this.options.studioAuth;
       const config = this.options.getSiteConfig();
       res.set("Cache-Control","private, no-store").set("Referrer-Policy","no-referrer");
-      if (!claims?.ssoUser || claims.version !== LIVE_SSO_VERSION || claims.accessMode !== config.accessMode ||
-          (config.accessMode !== "cloudron_team" && !(config.accessMode === "only_me" && claims.ssoUser.role === "admin"))) {
+      const handoff = auth.cloudron && token && req.method === "GET" ? auth.takeLiveHandoff(token) : undefined;
+      const legacy = !auth.cloudron && token ? await auth.verifyVisitorToken(token, "live_handoff") : null;
+      const identity = handoff?.mode === config.accessMode && handoff.user.authMode === "oidc"
+        ? this.ssoIdentity(handoff.user)
+        : legacy?.version === LIVE_SSO_VERSION && legacy.accessMode === config.accessMode ? legacy.ssoUser : null;
+      if (!identity || (config.accessMode !== "cloudron_team" &&
+          !(config.accessMode === "only_me" && identity.role === "admin"))) {
         res.status(403).type("html").send(
           `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>SSO Handoff Invalid or Expired</h2><p>Please sign in again through ALOHA Studio.</p></body></html>`
         );
@@ -535,14 +617,17 @@ export class AppRouterServer {
           accessMode: config.accessMode === "only_me" ? "only_me" : "cloudron_team",
           purpose: "live_sso",
           version: LIVE_SSO_VERSION,
-          ssoUser: claims.ssoUser
+          ssoUser: identity,
+          ...(handoff ? {
+            aud: config.liveOriginUrl, sessionVersion: handoff.sessionVersion, groups: handoff.user.groups
+          } : {})
         },
         43_200
       );
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append(
         "Set-Cookie",
-        `aloha_live_sso=${encodeURIComponent(liveSsoJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? "; Secure" : ""}`
+        `${this.ssoCookie}=${encodeURIComponent(liveSsoJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? "; Secure" : ""}`
       );
       res.redirect(sanitizeRelativeReturnTo(req.query.returnTo));
     });
@@ -586,7 +671,7 @@ export class AppRouterServer {
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append(
         "Set-Cookie",
-        `aloha_visitor_sid=${encodeURIComponent(visitorJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttlSeconds}${isHttps ? "; Secure" : ""}`
+        `${this.visitorCookie}=${encodeURIComponent(visitorJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttlSeconds}${isHttps ? "; Secure" : ""}`
       );
       res.redirect("/");
     });
@@ -616,8 +701,9 @@ export class AppRouterServer {
 
       if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
       if((queryToken || incoming) && !previewClaims){res.status(403).set("Cache-Control","no-store").send("Reload the draft in Studio.");return}
-      let grant=previewClaims && incoming?incoming:"";
-      if (queryToken && previewClaims) {
+      const grant = previewClaims && incoming ? incoming : "";
+      const cloudron = this.options.studioAuth.cloudron;
+      if (queryToken && previewClaims && !cloudron) {
         const isHttps = this.options.studioAuth.detectHttps(req);
         res.append(
           "Set-Cookie",
@@ -625,7 +711,20 @@ export class AppRouterServer {
         );
       }
 
-      if(queryToken && previewClaims && req.method==="GET" && ["iframe","document"].includes(req.get("sec-fetch-dest")||"")){
+      if (queryToken && previewClaims && req.method === "GET" &&
+          (cloudron || ["iframe","document"].includes(req.get("sec-fetch-dest") || ""))) {
+        if (cloudron) {
+          // Persona sessions originate in Studio, which cannot set Live cookies.
+          // Consume the server-side transfer once and never place it in a URL.
+          const session = this.options.studioAuth.takePreviewPersonaSession(queryToken);
+          if (session !== undefined) {
+            const value = encodeURIComponent(session ?? "") + "; Path=/; Max-Age=" + (session ? 43200 : 0) + "; HttpOnly; Secure";
+            res.append("Set-Cookie", [
+              framePrefix + "aloha_app_sid=" + value + "; SameSite=None; Partitioned",
+              legacyPrefix + "aloha_app_sid=" + value + "; SameSite=Lax"
+            ]);
+          }
+        }
         const url=new URL(req.originalUrl,"http://localhost");
         url.searchParams.delete("__aloha_preview_token");
         url.searchParams.set("__aloha_draft",this.grants.issue(queryToken));
@@ -647,6 +746,16 @@ export class AppRouterServer {
       }
       const trustedUserHeaders = await this.accessHeaders(req, config, previewClaims,res);
       if (!trustedUserHeaders) return;
+      // A draft can change without the published revision changing. Existing sites
+      // have no initial marker and must always keep serving their own home page.
+      if (!previewAuthorized && config.accessMode === "public" && req.path === "/" &&
+          (req.method === "GET" || req.method === "HEAD") && config.publishedCommitSha &&
+          config.publishedCommitSha === this.initialBlankSha) {
+        res.set("Cache-Control", "no-store").set("X-Robots-Tag", "noindex, nofollow")
+          .set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+          .type("html").send(comingSoon);
+        return;
+      }
       if (previewAuthorized && this.options.ensurePreview && !await this.options.ensurePreview()) {
         res.set("Cache-Control", "no-store").status(503).type("text")
           .send("Preview unavailable. Wait a few seconds, then choose Reload preview in Studio.");
@@ -684,7 +793,7 @@ export class AppRouterServer {
       }
       if (!previewAuthorized) {
         if (config.accessMode === "password") {
-          const visitorJwt = cookies.aloha_visitor_sid;
+          const visitorJwt = cookies[this.visitorCookie];
           const visitorValid = visitorJwt
             ? await this.options.studioAuth.verifyVisitorToken(visitorJwt, "visitor")
             : null;
@@ -695,7 +804,7 @@ export class AppRouterServer {
             return null;
           }
         } else if (config.accessMode === "invite") {
-          const visitorJwt = cookies.aloha_visitor_sid;
+          const visitorJwt = cookies[this.visitorCookie];
           const visitorValid = visitorJwt
             ? await this.options.studioAuth.verifyVisitorToken(visitorJwt, "visitor")
             : null;
@@ -711,28 +820,10 @@ export class AppRouterServer {
           if (visitorValid.inviteRole) trustedUserHeaders["x-aloha-invite-role"] = String(visitorValid.inviteRole);
           if (visitorValid.inviteLabel) trustedUserHeaders["x-aloha-invite-label"] = String(visitorValid.inviteLabel);
         } else if (config.accessMode === "only_me" || config.accessMode === "cloudron_team") {
-          const liveSsoJwt = cookies.aloha_live_sso;
-          const liveSsoClaims = liveSsoJwt
-            ? await this.options.studioAuth.verifyVisitorToken(liveSsoJwt, "live_sso")
-            : null;
-
-          // Prefer the current same-origin identity and role over any previous handoff.
-          const studioUser = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps(req));
-          let ssoUser = !studioUser && liveSsoClaims?.version === LIVE_SSO_VERSION &&
-            liveSsoClaims.accessMode === config.accessMode ? liveSsoClaims.ssoUser : null;
-          if (studioUser && studioUser.authMode !== "invite") {
-            ssoUser = {
-              id: studioUser.id,
-              username: studioUser.username,
-              name: studioUser.name,
-              email: studioUser.email,
-              role: this.options.isLiveAdmin?.(studioUser) ? "admin" : "member"
-            };
-          }
-
+          const ssoUser = await this.resolveIdentity(req, config, cookies[this.ssoCookie]);
           if (!ssoUser || (config.accessMode === "only_me" && ssoUser.role !== "admin")) {
             const handoffUrl = `${config.studioOriginUrl.replace(/\/+$/, "")}/auth/live-handoff?returnTo=${encodeURIComponent(req.originalUrl || "/")}`;
-            res?.status(403).type("html").send(
+            res?.set("Cache-Control", "private, no-store").set("Content-Security-Policy", "frame-ancestors 'none'").status(403).type("html").send(
               `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto">` +
                 `<h2>Private ALOHA Site</h2><p>Access is restricted to ${config.accessMode === "only_me" ? "the site owner" : "authorized Cloudron team members"}.</p>` +
                 `<p><a href="${handoffUrl.replace(/"/g, "&quot;")}" style="display:inline-block;padding:10px 16px;background:#0f766e;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Sign in via ALOHA Studio</a></p>` +
@@ -788,7 +879,8 @@ export class AppRouterServer {
     const forwardHeaders: http.OutgoingHttpHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue;
-      const lower = k.toLowerCase();
+      const lower = k.toLowerCase().replaceAll("_", "-");
+      if (this.options.studioAuth.cloudron && (lower === "forwarded" || lower === "x-forwarded-proto")) continue;
       if (lower === "connection" || lower === "accept-encoding" || lower === "content-length" || lower === "x-forwarded-host") {
         continue;
       }
@@ -801,6 +893,7 @@ export class AppRouterServer {
       delete forwardHeaders.referer;
       delete forwardHeaders["hx-current-url"];
     }
+    if (this.options.studioAuth.cloudron) forwardHeaders["x-forwarded-proto"] = "https";
     forwardHeaders["accept-encoding"] = "identity";
     for (const [k, v] of Object.entries(opts.trustedUserHeaders)) {
       forwardHeaders[k] = v;
@@ -837,12 +930,22 @@ export class AppRouterServer {
           delete upstreamRes.headers["service-worker-allowed"];
           res.set("Cross-Origin-Opener-Policy","unsafe-none");
           if(opts.previewAuthorized) {
+            delete upstreamRes.headers["x-frame-options"];
             delete upstreamRes.headers["referrer-policy"];
             res.set("Referrer-Policy","no-referrer");
             delete upstreamRes.headers["content-security-policy"];
             res.set("Content-Security-Policy","sandbox allow-scripts allow-forms allow-same-site-none-cookies; frame-ancestors "+new URL(opts.studioOrigin).origin);
           }
-          if(opts.grant){
+          if (this.options.studioAuth.cloudron) {
+            delete upstreamRes.headers["clear-site-data"];
+            if (opts.previewAuthorized) {
+              delete upstreamRes.headers["cross-origin-resource-policy"];
+              for (const name of Object.keys(upstreamRes.headers)) {
+                if (name.startsWith("access-control-") || name === "vary") delete upstreamRes.headers[name];
+              }
+            }
+          }
+          if(opts.grant || (this.options.studioAuth.cloudron && opts.previewAuthorized)){
             delete upstreamRes.headers["cache-control"];
             delete upstreamRes.headers.etag;
             delete upstreamRes.headers["last-modified"];
@@ -852,7 +955,7 @@ export class AppRouterServer {
           const cookies = upstreamRes.headers["set-cookie"];
           if (cookies) {
             const appCookies = cookies.map(cookie => cookie.trimStart()).filter(isAppCookie);
-            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => appSetCookie(cookie, prefix)));
+            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => appSetCookie(cookie, prefix, this.options.studioAuth.cloudron)));
             delete upstreamRes.headers["set-cookie"];
           }
           const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
@@ -1100,12 +1203,22 @@ export class AppRouterServer {
 
   async handleUpgrade(req: http.IncomingMessage, clientSocket: Duplex, head: Buffer): Promise<void> {
     try {
+      if (!this.acceptsHost(req)) {
+        clientSocket.end("HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n\r\n");
+        return;
+      }
       const config = this.options.getSiteConfig();
       const cookies = parseCookies(req.headers.cookie);
       const urlObj = new URL(req.url || "/", "http://localhost");
       const queryToken = urlObj.searchParams.get("__aloha_preview_token");
       const grant = urlObj.searchParams.get("__aloha_draft");
-      const previewToken = queryToken ?? (grant ? this.grants.resolve(grant) : cookies.aloha_preview_token);
+      const cloudron = this.options.studioAuth.cloudron;
+      if (cloudron && (queryToken !== null || grant === "" || urlObj.searchParams.getAll("__aloha_draft").length > 1 ||
+          !/^\/(?![\/\\])/.test(req.url || "") || /^\/_studio(?:\/|$)/i.test(urlObj.pathname))) {
+        clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      const previewToken = queryToken ?? (grant ? this.grants.resolve(grant) : cloudron ? null : cookies.aloha_preview_token);
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
@@ -1135,11 +1248,13 @@ export class AppRouterServer {
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const name = req.rawHeaders[i];
         const value = req.rawHeaders[i + 1];
-        const lower = name.toLowerCase();
-        if (lower.replaceAll("_","-").startsWith("x-aloha-") || lower === "x-forwarded-host" || lower === "cookie") continue;
-        if (previewAuthorized && (lower === "authorization" || lower === "referer")) continue;
+        const lower = name.toLowerCase().replaceAll("_", "-");
+        if (lower.startsWith("x-aloha-") || lower === "x-forwarded-host" || lower === "cookie") continue;
+        if (cloudron && (lower === "forwarded" || lower === "x-forwarded-proto")) continue;
+        if (previewAuthorized && (lower === "authorization" || lower === "referer" || lower === "hx-current-url")) continue;
         headerLines.push(`${name}: ${value}`);
       }
+      if (cloudron) headerLines.push("X-Forwarded-Proto: https");
       for(const [key,val] of Object.entries(trusted)) headerLines.push(key+": "+val);
       if (filteredCookie) headerLines.push(`Cookie: ${filteredCookie}`);
       headerLines.push("", "");
