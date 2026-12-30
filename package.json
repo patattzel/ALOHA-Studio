@@ -28,7 +28,7 @@
     "cloudron:versions": "node scripts/cloudron-versions.mjs",
     "cloudron:verify": "node scripts/cloudron-versions.mjs --verify",
     "cloudron:changelog": "node scripts/cloudron-versions.mjs --changelog",
-    "lint": "biome lint --only=correctness/noUnreachable --only=suspicious/noDuplicateObjectKeys --only=suspicious/noDuplicateParameters --only=correctness/noInvalidConstructorSuper --only=suspicious/noDuplicateCase --only=correctness/noUnsafeFinally src/server src/shared src/web/*.ts"
+    "lint": "biome lint --only=correctness/noUnreachable --only=suspicious/noDuplicateObjectKeys --only=suspicious/noDuplicateParameters --only=correctness/noInvalidConstructorSuper --only=suspicious/noDuplicateCase --only=correctness/noUnsafeFinally --only=correctness/noConstAssign --only=suspicious/noFallthroughSwitchClause --only=suspicious/noAsyncPromiseExecutor --only=suspicious/noMisleadingCharacterClass src/server src/shared src/web/*.ts"
   },
   "dependencies": {
     "@resvg/resvg-js": "2.6.2",

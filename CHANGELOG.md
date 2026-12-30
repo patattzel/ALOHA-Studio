@@ -5,6 +5,7 @@
 - Keep draft sign-in and form protection working for JavaScript and HTMX requests in the isolated Cloudron preview. Explicit cookie opt-outs remain in effect.
 - Give larger browser test suites more time on each database, up to five minutes per run.
 - Refresh the result while checks are running, including after a temporary connection failure. Repair requests are never repeated automatically.
+- Move Data & Mail into a dedicated view, consolidate shared layout styles and separate Studio routes for accounts, secrets, email, operations, workspace files and Git.
 
 ## [0.21.0] - 2026-12-30
 

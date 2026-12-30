@@ -68,7 +68,8 @@ export function gitRemoteRoutes(
 
   app.post("/api/git-remote/push", async (_req, res) => {
     try {
-      if (!options.gitRemote) {
+      const { gitRemote } = options;
+      if (!gitRemote) {
         res.status(503).json({ error: "Git remote manager unavailable" });
         return;
       }
@@ -79,7 +80,7 @@ export function gitRemoteRoutes(
       }
       const token = options.vault.getSecret("GIT_REMOTE_TOKEN");
       const result = await options.orchestrator.withWorkspaceLock(() =>
-        options.gitRemote!.push(cfg.url, cfg.branch || "main", token)
+        gitRemote.push(cfg.url, cfg.branch || "main", token)
       );
       const updated: GitRemoteConfig = {
         ...cfg,
@@ -110,7 +111,8 @@ export function gitRemoteRoutes(
 
   app.post("/api/git-remote/pull", async (_req, res) => {
     try {
-      if (!options.gitRemote) {
+      const { gitRemote } = options;
+      if (!gitRemote) {
         res.status(503).json({ error: "Git remote manager unavailable" });
         return;
       }
@@ -122,7 +124,7 @@ export function gitRemoteRoutes(
       const token = options.vault.getSecret("GIT_REMOTE_TOKEN");
       const siteCfg = options.getSiteConfig();
       const outcome = await options.orchestrator.withWorkspaceLock(async () => {
-        const fetched = await options.gitRemote!.fetchToWorktree(cfg.url, cfg.branch || "main", token);
+        const fetched = await gitRemote.fetchToWorktree(cfg.url, cfg.branch || "main", token);
         if (!fetched.changed) {
           return { changed: false, fetchedSha: fetched.fetchedSha, checkpoint: null };
         }
