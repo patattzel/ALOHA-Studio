@@ -35,6 +35,7 @@ export const maxReference = 68000;
 export interface MigrationCheck {
   path: string;
   schemas: string[];
+  title?: string;
   robots?: boolean;
   menu?: boolean;
   trap?: boolean;

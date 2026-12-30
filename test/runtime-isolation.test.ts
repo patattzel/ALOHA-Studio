@@ -35,6 +35,10 @@ test("Safe Mode checks slash-separated module names, package paths and private e
 test("Generated Lua guards hide loader internals, keep SDK access and restrict cosockets to the configured targets", lua, () => {
   const conf = generateNginxConf(runtime);
   const code = conf.split("init_by_lua_block {")[1].split("\n  }")[0];
+  const preview = generateNginxConf({...runtime,codeCache:"off"});
+  // OpenResty copies package.path from the parent into each uncached VM.
+  assert.doesNotMatch(preview,/init_by_lua_block/);
+  assert.ok(preview.includes("content_by_lua_block {") && preview.split("content_by_lua_block {")[1].includes(code.trim()));
   const script = `
     local trusted = loadstring
     ngx={socket={tcp=function() return {connect=function(_,host) return host end} end}}
@@ -42,11 +46,14 @@ test("Generated Lua guards hide loader internals, keep SDK access and restrict c
     assert(require("bit"))
     local parser = trusted('local s=require("socket"); s.url={}; return s',"@/usr/local/share/lua/5.1/socket/url.lua")()
     assert(parser.url and not parser.tcp and not parser.udp)
-    for _,mod in ipairs({"ffi","jit","resty/shell","ngx/pipe","socket","socket.core"}) do
+    for _,mod in ipairs({"ffi","jit","resty/shell","ngx/pipe","socket","socket.core","loadkit"}) do
       assert(not pcall(require,mod),mod)
     end
     assert(not debug.getinfo and not require("debug").getupvalue and debug.traceback)
-    assert(not package.loaders and not require("package").loaders)
+    assert(not package.path and not package.loaders and not require("package").loaders)
+    local path, loaders = trusted('return package.path, package.loaders',"@/usr/local/share/lua/5.1/loadkit.lua")()
+    assert(path == "/app/?.lua;/app/?/init.lua" and type(loaders) == "table")
+    assert(not loadstring('return package.loaders',"@/usr/local/share/lua/5.1/loadkit.lua")())
     assert(not pcall(function() package.path="/tmp/?.lua" end))
     assert(not pcall(io.open,"/proc/self/environ"))
     assert(not os.getenv("ALOHA_BRIDGE_TOKEN") and not os.getenv("ALOHA_SESSION_SECRET"))

@@ -198,7 +198,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       });
     };
 
-    // Interactive sessions may continue for as long as the agent makes progress.
+    // Activity refreshes only the idle timer, never the fixed wall clock limit.
     // Wait for the process to exit before allowing any workspace checks or rollback.
     let stalled = false;
     const timer = setTimeout(() => {

@@ -28,7 +28,7 @@ The preview has a separate SQLite file and uploads under `app/preview/`, its own
 
 In **History**, choose **Hold live version** before a large change. Visitors keep seeing the selected code across edits and restarts. Turbo publication and automatic live rollback pause. Preview and draft checks still work. **Publish & hold** runs the checks on the selected checkpoint, then switches visitors to it. The draft stays intact. **Release hold** resumes the configured mode for future changes without publishing the draft immediately.
 
-A hold applies to code. The production database and uploads stay active. Check that older code supports the current schema and back up data before switching. **Restore** replaces the draft. A full data restore requires releasing the hold first.
+A hold applies to code. The production database and uploads stay active. Check that older code supports the current schema and back up data before switching. **Restore** replaces the draft. A full data restore requires releasing the hold and choosing Instant Live. Studio blocks it in Safe Preview to keep live code and data together.
 
 ## UI tests available to agents
 

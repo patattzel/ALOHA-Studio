@@ -66,6 +66,22 @@ test("Migration acknowledges a pending draft, deduplicates the brief and restric
   }
 });
 
+test("Private trial codes accompany both URL briefs and ZIPs with no selected assets", async t=>{
+  const submissions:RequestInit[]=[];
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    submissions.push(init);
+    return Response.json({ok:true});
+  });
+  await startMigration("Brief",randomUUID(),undefined,[],false,"5678");
+  await startMigration("Brief",randomUUID(),new File(["fixture"],"site.zip"),[],false,"5678");
+  assert.equal(JSON.parse(String(submissions[0].body)).rehearsal,"5678");
+  const archive=submissions[1].body as FormData;
+  const manifest=JSON.parse(String(archive.get("manifest")));
+  assert.equal(manifest.rehearsal,"5678");
+  assert.deepEqual(manifest.selected,[]);
+  assert.ok(archive.has("archive"));
+});
+
 test("A lost acknowledgement or status check never resubmits a migration", async t => {
   const id = randomUUID();
   const calls: string[] = [];

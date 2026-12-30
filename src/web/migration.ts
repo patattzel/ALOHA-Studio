@@ -349,6 +349,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     show(
       "Approve the migration",
       `<p>This updates the current draft using <strong>${escape(agent)}</strong>. Your provider receives this brief and project context. Studio saves the conversation.</p>
+      ${faithful && agent==="antigravity" && report.checks && report.checks.length>=4 && !report.gate ?
+        `<p>Studio plans ${report.checks.length+3} agent turns for layout, pages, forms and final checks. Reviews and repairs can use additional turns.</p>` : ""}
       ${assets.length ? `<p><strong>${assets.length} media files</strong> will be copied to this draft. Copying the brief alone does not transfer files. The brief includes their names and local URLs.</p>` : ""}
       ${recipient ? `<p>Contact notices after publishing, <strong>${escape(recipient)}</strong></p>` : ""}
       ${canName ? `<label><input type="checkbox" id="mi-project-name" ${nameProject ? "checked" : ""}> Use the agent’s site name for this project after checks pass. This can also update default sharing metadata.</label>` : ""}
@@ -366,7 +368,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
           archive ? file : undefined,
           assets.map((item) => item.url),
           nameProject,
-          faithful && report.gatedPath ? rehearsal : "",
+          faithful ? rehearsal : "",
         );
         if (result === "completed") complete();
         else {

@@ -1234,10 +1234,11 @@ export class EventsDb {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE pending_approvals SET status = ?, resolved_at = ?, resolved_by = ?
-         WHERE id = ? AND status = 'pending' AND (expires_at > ? OR ?='expired')`
+        `UPDATE pending_approvals SET status = CASE WHEN expires_at<=? THEN 'expired' ELSE ? END,
+         resolved_at = ?, resolved_by = CASE WHEN expires_at<=? THEN 'timeout' ELSE ? END
+         WHERE id = ? AND status = 'pending' `
       )
-      .run(decision, now, resolvedBy, id, now, decision);
+      .run(now,decision,now,now,resolvedBy,id);
     const r = this.db
       .prepare(
         `SELECT id, kind, title, detail, status, created_at, expires_at, resolved_at, resolved_by

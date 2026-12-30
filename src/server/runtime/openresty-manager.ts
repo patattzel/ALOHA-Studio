@@ -282,6 +282,12 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
            or mod:find("^/") or mod:find("//",1,true) or mod:find("^%.") then return blocked() end
         local mod_s = mod:gsub("/", ".")
         if mod_s:find("..",1,true) or mod_s:find("%.$") then return blocked() end
+        if mod_s == "loadkit" then
+          if caller_source() ~= "@/usr/local/share/lua/5.1/lapis/features/etlua.lua" then return blocked() end
+          local loadkit = orig_require("loadkit")
+          orig_package.loaded.loadkit = nil
+          return loadkit
+        end
         -- Lapis parses URLs via socket.url. It only needs a module table
         -- for the parser and timing functions, never a LuaSocket transport.
         if mod_s == "socket" then
@@ -336,8 +342,16 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
       })
       orig_package.loaded.debug = _G.debug
       -- Give application code no reference to the native searchers or path.
+      local public_package = { loaded=orig_package.loaded, config=orig_package.config, seeall=orig_package.seeall }
       local safe_package = setmetatable({}, {
-        __index = { loaded=orig_package.loaded, config=orig_package.config, seeall=orig_package.seeall },
+        __index = function(_, key)
+          -- Only the bundled Loadkit can install the Etlua template loader.
+          if caller_source() == "@/usr/local/share/lua/5.1/loadkit.lua" then
+            if key == "path" then return ${JSON.stringify(appRoot + "/?.lua;" + appRoot + "/?/init.lua")} end
+            if key == "loaders" then return orig_package.loaders end
+          end
+          return public_package[key]
+        end,
         __newindex = blocked, __metatable=false
       })
       orig_package.loaded.package = safe_package
@@ -385,9 +399,9 @@ http {
   lua_package_path "${luaPath}";
   lua_package_cpath "${luaCpath}";
 
-  init_by_lua_block {
+  ${cfg.codeCache === "on" ? `init_by_lua_block {
     ${safeModeLuaBlock}
-  }
+  }` : "# Uncached request VMs inherit package.path from the parent. Sandbox each in content_by_lua."}
 
   server {
     listen ${standaloneExport ? "8080" : "unix:" + cfg.socketPath};

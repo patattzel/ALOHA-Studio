@@ -27,7 +27,7 @@ Choose **ALOHA Studio** and limit Studio access to trusted editors. For versions
 - **Main app location** opens Studio, for example `studio.example.org`. Cloudron sends the OpenID Connect (OIDC) callback here. Reserve this hostname for Studio.
 - **Live site domain** serves visitors, for example `www.example.org`. It also serves the private draft inside the sandboxed preview. A new public installation shows an ALOHA coming soon page until you publish.
 
-Studio refuses to start if the two addresses share a hostname, either address is missing or the OIDC credentials are incomplete. The single-domain 0.19.1 package uses the older layout. Plan both locations before switching versions. When moving an existing site, keep the visitor address for Live and choose a fresh hostname for Studio. Check the two addresses under **Site & Access**.
+If the Live hostname is missing or matches Studio, Cloudron shows setup instructions and keeps both services unavailable. Sign-in also requires a complete OIDC configuration. The single-domain 0.19.1 package uses the older layout. Plan both locations before switching versions. When moving an existing site, keep the visitor address for Live and choose a fresh hostname for Studio. Check the two addresses under **Site & Access**.
 
 ### Administrator access
 
@@ -59,6 +59,6 @@ Sign in again or choose **Retry Connection**. Confirm you can reach **Site & Acc
 
 ### Memory planning
 
-The Cloudron manifest allocates 1 GiB by default. An [isolated CLI](isolated-agents.md) checks for available memory equal to guest RAM plus 160 MiB. Allow extra space for Firefox and model runs. If the guest cannot start, close idle sessions, let active checks finish or increase the app memory limit.
+The Cloudron manifest allocates 1.5 GiB by default. An [isolated CLI](isolated-agents.md) checks for available memory equal to guest RAM plus 160 MiB. Allow extra space for Firefox and model runs. If the guest cannot start, close idle sessions, let active checks finish or increase the app memory limit.
 
 Continue with [your first app](getting-started.md).

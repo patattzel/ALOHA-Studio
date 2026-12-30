@@ -259,6 +259,11 @@ test("LlmProxyServer injects Vault credentials for ephemeral tokens and enforces
     assert.ok(!observedAuthHeader?.includes(runToken));
     assert.ok(totalSpend > 0);
 
+    const conflicting = await fetch(proxy.getBaseUrl()+"/openai/v1/chat/completions", {
+      method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+runToken},
+      body:JSON.stringify({model:"gpt-4.1",max_output_tokens:1,max_tokens:1000000})
+    });
+    assert.equal(conflicting.status,429);
     // Exhaust budget and ensure 429 enforcement
     totalSpend = 1.5;
     const capRes = await fetch(`${proxy.getBaseUrl()}/openai/v1/chat/completions`, {
@@ -354,6 +359,10 @@ test("BridgeServer handles scrypt auth hashing, rate limits, mail logging, and c
     assert.equal(mailRes.status, 200);
     assert.equal(mailLogs[0]?.status, "logged_local");
 
+    for (const path of ["/", "/login", "/_cron/../login", "/_cron/task?key=value"]) {
+      const denied=await callBridge("/internal/cron/register",{name:"invalid",path,schedule:"0 8 * * 1"});
+      assert.equal(denied.status,400);
+    }
     const cronRes = await callBridge("/internal/cron/register", {
       name: "digest",
       schedule: "0 8 * * 1",

@@ -556,8 +556,9 @@ try {
         try {
         const response = await page.goto(origin + check.path,{timeout:5500});
         if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
-        const missing = await page.evaluate(({schemas, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, trapTiming, inheritHeading=[], player}) => {
+        const missing = await page.evaluate(({schemas, title, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, trapTiming, inheritHeading=[], player}) => {
           const failures = [];
+          if (title && !document.title.trim().includes(title.trim())) failures.push("missing original page title");
           if (gate && (!document.querySelector('form input[inputmode="numeric"],form input[type="password"]') ||
             document.querySelectorAll("h1").length>1 || document.querySelector("video,form textarea")))
             failures.push("show only the server-side code gate before login");

@@ -228,8 +228,15 @@ test(
       await page.locator(".editorial [name=query]").fill(r.query);
       await page.locator(".editorial [name=period]").selectOption("weekly");
       await page.locator(".editorial [type=submit]").click();
-      await page.getByText("Stop schedule").click();
-      await page.getByText("Stop schedule").waitFor({ state: "detached" });
+      const stop = page.getByRole("button", {name:"Stop schedule"});
+      const confirm = page.getByRole("dialog", {name:"Confirm action"});
+      await stop.click();
+      await confirm.getByRole("button", {name:"Cancel"}).click();
+      await confirm.waitFor({state:"detached"});
+      assert.equal(schedules(db).length, 1);
+      await stop.click();
+      await confirm.getByRole("button", {name:"Confirm"}).click();
+      await stop.waitFor({state:"detached"});
       assert.equal(schedules(db).length, 0);
       await page.locator(".editorial header button").nth(1).click();
       await page.getByText("Counting selected paths.").waitFor();
@@ -242,6 +249,7 @@ test(
       await page.fill("#chat-input", "Recherchiere Vornamen und schreibe einen Blogartikel");
       await page.click("#chat-send-btn");
       await page.getByText("Research and draft").waitFor();
+      await page.getByRole("button",{name:"Send directly to Chat"}).waitFor();
       assert.equal(db.listChatMessages().length, 0);
       const path = "/static/journal/spring.html";
       db.addChatMessage({role:"assistant",content:"Spring\n" + path,commitSha:"a".repeat(40)});

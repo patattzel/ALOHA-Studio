@@ -556,8 +556,9 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       const shape = blocks.flatMap(b=>b.split(" | ").filter(v=>/^(?:headline=page title|image=URL string|makesOffer=array|about=)/.test(v))).slice(0,20);
       if (shape.some(v=>v.startsWith("about=")) && blocks.some(b=>b.startsWith("JSON-LD block @graph WebPage") && b.includes("areaServed=")))
         shape.push("WebPage.areaServed");
+      const title=p.body.match(/^Title: ([^\n]{1,160})$/m)?.[1];
       if (!checks.some(c=>c.path===route))
-        checks.push({path: route, schemas, robots, trap, menu: menu && route === "/",
+        checks.push({path: route, schemas, ...(title ? {title}:{}), robots, trap, menu: menu && route === "/",
           ...(trapLabel ? {trapLabel}:{}), ...(trapSource?.trapTiming ? {trapTiming:true}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
           ...(player ? {player,playerUrls:p.externalLinks.filter(l=>l.kind==="player").map(l=>l.url)}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
           ...(p.inheritHeading.length ? {inheritHeading:p.inheritHeading.slice(0,8)}:{}), ...(shape.length ? {schemaShape:shape}:{})});

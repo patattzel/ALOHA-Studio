@@ -71,7 +71,7 @@ On Cloudron, Studio and the preview worker share the workspace group. Startup pr
 
 ## Returning to a working version
 
-Use **History → Publish & hold** to leave the draft and database in place while switching the live code. Use a code-only restore to replace draft files. A full restore replaces the database and also uploads when the checkpoint includes them. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Keep a separate whole-installation backup as checkpoints cover only the application.
+Use **History → Publish & hold** to leave the draft and database in place while switching the live code. Use a code-only restore to replace draft files. A full restore requires Instant Live with no hold. It replaces the live code, database and any uploads included in the checkpoint. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Keep a separate whole-installation backup as checkpoints cover only the application.
 
 The PostgreSQL configuration uses `pg_dump` for snapshots. Rehearsal requires the PostgreSQL server tools in the Studio container and the default `public` schema. Studio blocks publication if the active schema differs. For migration checks, Studio starts a separate local cluster and imports the `public` schema plus `_aloha_migrations` metadata. A rehearsal cannot reproduce every live constraint failure, external integration or concurrent write. Verify backup recovery and data-dependent changes on a private clone. [Review the migration and choose initial rows](migrate.md#review-database-changes-before-publishing) before going live.
 

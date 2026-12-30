@@ -119,17 +119,21 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
         button.onclick = async () => {
           const n = notebook.find(note => note.key === button.dataset.forget)!;
           if (!await confirmDialog("Remove agent note “" + n.key + "”?")) return;
+          button.disabled = true;
           try {
             const result = await requestJson<ProjectState>(base+"/notebook/"+encodeURIComponent(n.key),
               {method:"DELETE",body:JSON.stringify({revision:n.revision})});
             button.closest("details")!.querySelector("summary")!.textContent = "Agent notebook, " + result.notebook.length;
             button.closest(".guide-step-card")?.remove();
-          } catch(e) { button.textContent = message(e); }
+          } catch(e) { button.disabled = false; button.textContent = message(e); }
         };
       }
       const form = editor.querySelector("form")!;
       form.onsubmit = async (event) => {
         event.preventDefault();
+        const save = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+        if (save.disabled) return;
+        save.disabled = true;
         const input = new FormData(form);
         const notes = Object.fromEntries(topics.map((k) => [k, input.get(k)])) as Notes;
         const out = form.querySelector("output")!;
@@ -148,7 +152,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
           out.textContent = "Saved for future AI tasks.";
         } catch (e) {
           out.textContent = message(e);
-        }
+        } finally { save.disabled = false; }
       };
     } catch (e) {
       editor.textContent = message(e);
@@ -170,8 +174,11 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
         <output role="status"></output>`;
       const revoke = access.querySelector<HTMLButtonElement>("[data-revoke]")!;
       const create = access.querySelector<HTMLButtonElement>("[data-enable]")!;
+      const buttons = access.querySelector<HTMLElement>(".qa-widths")!;
       async function issue(enable: boolean) {
+        if (buttons.inert) return;
         if (!revoke.disabled && !await confirmDialog("Disconnect existing MCP clients?")) return;
+        buttons.inert = true;
         const out = access.querySelector("output")!;
         try {
           const { token } = await requestJson<{ token: string | null }>(
@@ -191,7 +198,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
           }
         } catch (e) {
           out.textContent = message(e);
-        }
+        } finally { buttons.inert = false; }
       }
       create.onclick = () => issue(true);
       revoke.onclick = () => issue(false);
