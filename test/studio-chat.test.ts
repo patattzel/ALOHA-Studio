@@ -147,9 +147,11 @@ test("Chat opens without a shell, attaches an element, resumes and never resends
     await page.fill("#chat-input", "Make it blue");
     await page.click("#chat-send-btn");
     await page.getByText("Saved change 2", {exact:true}).waitFor();
+    // The WebSocket can deliver the message before the timed-out POST returns.
+    // The composer clears only once the status poll has recovered.
+    await page.waitForFunction(() => (document.querySelector("#chat-input") as HTMLTextAreaElement)?.value === "");
     assert.equal(offline, 1);
     assert.equal(await page.getByRole("button", {name:"Check status",exact:true}).count(), 0);
-    await page.waitForFunction(() => (document.querySelector("#chat-input") as HTMLTextAreaElement)?.value === "");
     assert.equal(posts, 1);
     assert.equal(tasks[1].attachments?.length,3);
     assert.equal(tasks[1].attachments?.[0].text,"A dark theme");
