@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.20.0] - 2026-12-30
+
+- **Cloudron now requires two hostnames.** Use a fresh main location for Studio and Cloudron sign-in. Set the public address under **Live site domain**. Plan both locations before upgrading. Studio refuses to start with a missing or shared hostname.
+- Separate Studio, visitor and draft sessions. Private visitor sign-in uses a one-time handoff. Studio sign-out revokes the user's active sessions, including draft access. Sign in again after a restart.
+- Show a self-contained ALOHA coming soon page on fresh public installations until setup or publication. Draft editing stays available.
+- Align Data & Mail, History and Site & Access on wide and narrow screens. See both addresses in settings and browse tables in a sidebar on desktop.
+- Keep standalone installation on one configured origin. Retry temporary guest image download failures and verify the pinned images.
+
 ## [0.19.1] - 2026-12-30
 
 - Save edits to agent-created read-only project files through an atomic replacement and restore the original bytes when a check fails.
