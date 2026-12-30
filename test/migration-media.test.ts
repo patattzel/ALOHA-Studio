@@ -694,7 +694,7 @@ test("Schema inventory keeps safe literal and bound facts without unrelated scri
   assert.match(r.reference,/Spam trap/);
   const selected = [r.media![0].url];
   const plan = await upload(zip,selected,migrationPrompt(r.reference,[],[],true));
-  assert.deepEqual(plan.checks?.find(c=>c.path==="/about"),{path:"/about",schemas:["Article"],robots:false,menu:false,trap:true});
+  assert.deepEqual(plan.checks?.find(c=>c.path==="/about"),{path:"/about",schemas:["Article"],robots:false,menu:false,trap:true,form:true});
   assert.equal((await upload(zip,selected,migrationPrompt("Edited",[],[],true))).checks,undefined);
   assert.equal((await upload(zip,selected,migrationPrompt(r.reference,[],[],false))).checks,undefined);
   assert.equal(checkReason("UI checks failed 320px / Horizontal overflow 345px"),"Content extends past the screen at 320px.");
