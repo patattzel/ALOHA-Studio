@@ -32,7 +32,25 @@ On a new installation, have the designated administrator open `/_studio/` and si
 - Without either list, members of the `admin`, `admins` or `owners` group qualify as administrators. The first qualifying login can claim an unset owner. An existing owner keeps access under this default policy.
 - Setting either list replaces the fallback group and owner rules. Include the intended owner before switching policies. Review explicit Studio role assignments separately, as those still apply.
 
-Confirm you can reach **Site & Access** before inviting others. Check visitor access separately in a private window at `/`. Use the Cloudron dashboard to update or back up the installation.
+If a new installation shows **Forbidden** because Cloudron sends no administrator group, restrict Cloudron access to the intended owner first. A Cloudron administrator can assign that single Studio user from the app’s web terminal. Replace `YOUR_USERNAME` with the exact Cloudron username before running this command. It refuses to modify an existing owner or role list.
+
+```sh
+cd /app/code
+gosu cloudron node --input-type=module - YOUR_USERNAME <<'JS'
+import { EventsDb } from "./dist/server/db/events-db.js"
+const username = process.argv[2]
+if (!username || username === "YOUR_USERNAME") throw Error("Set the owner username first")
+const db = new EventsDb("/app/data/studio/events.db")
+try {
+  if (db.getSetting("studio_owner_sub") || db.listStudioRoles().length) throw Error("Already configured")
+  db.upsertStudioRole(username, "user", "admin")
+} finally {
+  db.close()
+}
+JS
+```
+
+Sign in again or choose **Retry Connection**. Confirm you can reach **Site & Access** before inviting others. Check visitor access separately in a private window at `/`. Use the Cloudron dashboard to update or back up the installation.
 
 ### Memory planning
 
