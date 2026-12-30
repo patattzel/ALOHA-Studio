@@ -115,7 +115,17 @@ test("Draft frame is opaque, can still load private assets, change pages, and ca
  assert.equal((await fetch(cfg.liveOriginUrl,{headers})).status,403);
  const previewHeaders={cookie:"aloha_preview_token="+token};
  assert.equal((await fetch(cfg.liveOriginUrl+"/large",{headers:previewHeaders})).status,502);
- assert.equal((await fetch(cfg.liveOriginUrl,{method:"POST",headers:previewHeaders,body:Buffer.alloc(10*1024*1024+1)})).status,413);
+ // The router must reject the declared size before reading any bytes. Sending
+ // the entire body here races the early 413 with a client-side EPIPE.
+ const oversize = await new Promise<number | undefined>((resolve,reject)=>{
+   const req = http.request(cfg.liveOriginUrl,{
+     method:"POST",headers:{...previewHeaders,"content-length":10*1024*1024+1},
+     signal:AbortSignal.timeout(5000)
+   },res=>{res.resume();resolve(res.statusCode)});
+   req.on("error",reject);
+   req.flushHeaders();
+ });
+ assert.equal(oversize,413);
  const browser=await firefox.launch();
  t.after(()=>browser.close());
  const page=await browser.newPage();
