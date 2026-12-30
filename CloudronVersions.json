@@ -3600,6 +3600,77 @@
       "creationDate": "Wed, 30 Dec 2026 18:01:10 GMT",
       "ts": "Wed, 30 Dec 2026 18:01:10 GMT",
       "publishState": "published"
+    },
+    "0.21.5": {
+      "manifest": {
+        "id": "org.alohastudio.cloudronapp",
+        "title": "ALOHA Studio",
+        "author": "ALOHA Studio Contributors",
+        "tagline": "Build, test and host web apps with AI on your own Cloudron",
+        "description": "**ALOHA Studio** is an open-source workspace for building and hosting web apps on your own Cloudron. Describe what you need in plain language, try the result in a private preview and decide when visitors see it.\n\nUse two different hostnames for Studio and the public site. Each installation hosts one app, such as a volunteer sign-up page, a member portal or a booking calendar. You can back up, restore and clone each app separately in Cloudron.\n\n### From a first draft to a live app\n\n- **Build with AI.** Start with a blank page or a starter. Ask for changes in plain language or edit the code yourself.\n- **Test in the workspace.** Studio automatically checks AI edits in Firefox using separate test data. On a phone, tap Tests to compare screenshots and choose Fix with AI if a check fails. Kernbox is optional.\n- **Compare changes.** See before and after screenshots, check user journeys and keep project decisions across AI sessions. Optional MCP access lets a trusted client run checks and read the report.\n- **Choose what stays live.** Publish when ready, enable automatic publishing after checks pass or hold a working version while you make bigger changes.\n\n### Choose your AI\n\nSign in with a supported ChatGPT, Claude or Google account without a model API key, or connect a provider API or Ollama. External providers may receive code and test screenshots. Their usage limits and charges apply.\n\nThis experimental Cloudron 10+ Community App is inspired by André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html). [Source code and setup guide](https://github.com/patattzel/ALOHA-Studio#readme)",
+        "changelog": "- Check newly authored offline Lua tests with the same syntax and safety policy as the release before locking them for repairs. Keep existing tests and the final release gate intact.\n- Separate form logic into testable functions that run in LuaJIT without modifying the module loader. Keep browser validation and server errors aligned.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nOpen the main Cloudron app location and sign in first as the designated administrator. Visitors use the separate **Live site domain**. A new public site shows an ALOHA coming soon page until the first publication. Check the [administrator allow-list or group](https://patattzel.github.io/ALOHA-Studio/install.html#cloudron) and restrict Studio access to trusted people. Visitor access is a separate setting. Check both addresses in **Site & Access**.\n\nCheck **Site & Access** after an upgrade. New sites leave AI review of saved code and automatic runtime repair off. Enabled repairs can use your account and affect the live site.\n\nOpen [Research and Insights](https://patattzel.github.io/ALOHA-Studio/research.html) in Chat for sourced drafts, recurring checks and optional page counts. Counting is off by default. Choose **Explore sample data** to try the dashboard. During a run, expand **Live terminal** for read-only activity.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Type your request in **Chat**. Use the paperclip for images, PDF pages and text references. The line below the message shows when changes go live. On a fresh site, **Browse templates** opens the starter picker. To rebuild an existing site, choose [Import site](https://patattzel.github.io/ALOHA-Studio/migrate.html), inspect a public URL or ZIP you have permission to use, and review the brief before building a draft. For a close match, include local media in the ZIP, check the selection under **Media** and choose **Match the original site closely**. Review external links, local fonts and any contact notification address. Reopen **Import site** in the same tab to follow a long build.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n5. Before a large edit, choose **History → Hold live version**. If checks fail, choose **Fix with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.\n6. Open **Site & Access → CLI Manager** to update individual tools, pin a version or enable automatic updates.\n7. Choose **View report** in the workspace or **Tests** on your phone to compare the latest check with the published version. Use **Site & Access → Project memory & limits** to record decisions and set a daily limit. Keep secrets out of project notes. Connected AI accounts may receive both draft and baseline screenshots.\n8. As an administrator, expand **Terminal** in Chat. Choose **Isolate** for a temporary copy. Choose **Connected shell** only for trusted work with direct draft and AI account access. In a connected session, start a CLI to use the [shared notebook and local agent tools](https://patattzel.github.io/ALOHA-Studio/quality.html#local-tools-for-studio-agents) without an extra token. Optional [remote MCP setup and access controls](https://patattzel.github.io/ALOHA-Studio/quality.html#connect-an-mcp-client) are available under **Connect an MCP client**.\n9. On a phone, swipe inside the terminal to scroll. Tap **Copy** to select text or copy the full buffer. Keep login codes private.\n\nUse [**Isolate**](https://patattzel.github.io/ALOHA-Studio/isolated-agents.html) to choose a CLI in a temporary Debian session with separate sign-in and reviewed edits. Run `agy-auto`, `codex-auto`, `claude-auto`, `gemini-auto` or `opencode-auto` in the matching guest. Add `--explain` before the quoted task for a local scope check. The agent can request a full workspace run when a focused edit needs more context. Use `agy-quick` to select specific lines. You can close the guest on successful import to release memory. The regular agent buttons still have direct draft access.\n\nUse **Offline shell** for temporary experiments. Agent CLIs can run `aloha-agent sandbox \"luajit -v\"`. Lua and SQL fixture tests run locally by default. [Remote Kernbox checks are optional](https://patattzel.github.io/ALOHA-Studio/aloha-review.html#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "version": "0.21.5",
+        "manifestVersion": 2,
+        "minBoxVersion": "10.0.0",
+        "httpPort": 3000,
+        "httpPorts": {
+          "LIVE_DOMAIN": {
+            "title": "Live site domain",
+            "description": "Choose the public website address. The main app location is reserved for Studio and Cloudron sign-in. Use different hostnames.",
+            "containerPort": 3001,
+            "defaultValue": "site"
+          }
+        },
+        "healthCheckPath": "/health",
+        "memoryLimit": 1610612736,
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/4e446314b58c0b2fee9a22bed1ba39f334265b16/logo.png",
+        "mediaLinks": [
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/4e446314b58c0b2fee9a22bed1ba39f334265b16/logo.png"
+        ],
+        "addons": {
+          "localstorage": {
+            "sqlite": {
+              "paths": [
+                "/app/data/studio/events.db",
+                "/app/data/app/data/app.db"
+              ]
+            }
+          },
+          "oidc": {
+            "loginRedirectUri": "/auth/callback",
+            "logoutRedirectUri": "/"
+          },
+          "sendmail": {
+            "optional": true,
+            "supportsDisplayName": true
+          },
+          "recvmail": {},
+          "postgresql": {
+            "optional": true
+          }
+        },
+        "tags": [
+          "ai",
+          "nocode",
+          "aloha",
+          "openresty",
+          "lapis",
+          "htmx",
+          "agents"
+        ],
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://patattzel.github.io/ALOHA-Studio/",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/4e446314b58c0b2fee9a22bed1ba39f334265b16",
+        "packagerName": "patattzel",
+        "packagerUrl": "https://github.com/patattzel",
+        "contactEmail": "patattzel@users.noreply.github.com",
+        "dockerImage": "ghcr.io/patattzel/aloha-studio@sha256:a1f6ab028b9d36882f18dae781bc018b9e6be10e9735dfc4a9357237d33fce93"
+      },
+      "creationDate": "Wed, 30 Dec 2026 19:18:40 GMT",
+      "ts": "Wed, 30 Dec 2026 19:18:40 GMT",
+      "publishState": "published"
     }
   }
 }
