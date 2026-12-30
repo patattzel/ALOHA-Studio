@@ -51,6 +51,8 @@ test("Chat focus requires an unambiguous presentation file and excludes imports 
 });
 
 test("agy Chat checks and saves a single focused response, charges for explicit escalation and preserves a concurrent edit", async t=>{
+  // These calls must share a UTC day even when CI straddles midnight.
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const root = mkdtempSync(join(tmpdir(),"focus-"));
   const platform = await createAlohaPlatform({dataDir:root,runDir:join(root,"run"),devAuth:true,studioPort:0,livePort:0});
   try {
@@ -115,4 +117,18 @@ test("agy Chat checks and saves a single focused response, charges for explicit 
     assert.equal(readFileSync(target,"utf8"),"<p>Concurrent manual edit</p>\n");
     assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha,cfg.publishedCommitSha);
   } finally { await platform.stop(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test("Daily call accounting resets at UTC midnight during a multi-step edit",t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.parse("2026-12-29T23:59:59.900Z")});
+  const db = new EventsDb(":memory:");
+  t.after(()=>db.close());
+  const q = new Quality(db);
+  q.reserveCall();
+  assert.equal(q.state().calls,1);
+  t.mock.timers.tick(100);
+  assert.equal(q.state().calls,0);
+  q.reserveCall();
+  q.reserveCall();
+  assert.equal(new Quality(db).state().calls,2);
 });

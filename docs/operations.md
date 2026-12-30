@@ -85,7 +85,7 @@ Recheck `/health`, sign-in, the draft and the visitor page. If an update fails, 
 
 ## Maintainer checks
 
-Require **Studio verification** on main. A code change must pass the Linux suite and the read-only container smoke test. Tag the merged commit. The release workflow repeats both checks before publishing an image, then dispatches a catalog check on a temporary branch. That check verifies a single catalog file against the version tag and previous catalog before advancing main. A concurrent change to main stops promotion. Review the new commit before retrying.
+Require **Studio verification** on main. A code change must pass the Linux suite and the read-only container smoke test. Tag the merged commit. The release workflow repeats both checks before publishing an image, then dispatches a catalog check on a temporary branch. That check verifies a single catalog file against the version tag and previous catalog before advancing main. A concurrent change to main or a required check that only accepts pull requests can prevent promotion. In that case the release summary links to a retained catalog branch. Open the pull request as a maintainer, confirm the single changed file and image digest, then merge after Studio verification. If main moved, review the intervening commits first. Verify the public catalog before updating Cloudron. A GitHub release alone does not confirm catalog availability.
 
 ## Troubleshooting
 
