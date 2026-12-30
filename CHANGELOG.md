@@ -6,6 +6,7 @@
 - Share player validation between imports and preview. Show the provider before connecting, omit the referrer and offer the matching public video page.
 - Explain blocked embeds in Preview. Admins can approve and revoke exact external HTTPS addresses under Settings → Site → Preview embeds.
 - Derive spam checks from the imported form fields and guide migrations to use supported app settings.
+- Wait for the terminal to finish loading and processing the sign-in link before copying its text.
 
 ## [0.21.6] - 2026-12-30
 

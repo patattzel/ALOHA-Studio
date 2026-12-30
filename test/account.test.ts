@@ -140,6 +140,13 @@ test("Studio account login returns to setup and persists the selected connection
   try {
     const page = await browser.newPage({ viewport: { width: 375, height: 812 }, hasTouch: true });
     page.setDefaultTimeout(12000);
+    // A sign-in URL can arrive before the lazy terminal bundle.
+    let loadTerminal!: () => void;
+    const ready = new Promise<void>(resolve => { loadTerminal = resolve; });
+    await page.route(/\/terminal-host-[^/]+\.js$/, async route => {
+      await ready;
+      await route.continue();
+    });
     const login = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
     assert.equal(login.status(), 200);
     await page.goto(platform.studioUrl + "/_studio/");
@@ -147,7 +154,12 @@ test("Studio account login returns to setup and persists the selected connection
     await page.click('[data-ob-adapter="codex"]');
     assert.equal(await page.locator("#ob-api-key").count(), 0);
     await page.click("[data-account-login]");
-    await page.waitForSelector('#cli-terminal-url-slot a[href*="example.invalid/device"]');
+    try {
+      await page.waitForSelector('#cli-terminal-url-slot a[href*="example.invalid/device"]');
+      assert.ok(await page.locator("#btn-term-copy").isDisabled());
+    } finally {
+      loadTerminal();
+    }
     await page.tap("#btn-term-copy");
     await page.waitForFunction(() => document.querySelector(".terminal-reader pre")?.textContent?.includes("example.invalid/device"));
     await page.tap(".terminal-reader [data-done]");

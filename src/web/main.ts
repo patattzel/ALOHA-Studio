@@ -5169,7 +5169,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
         <div id="cli-terminal-screen" class="terminal-screen"></div>
 
         <div class="terminal-keys-bar" aria-label="Quick TUI navigation keys">
-          <button type="button" class="btn btn-sm" id="btn-term-copy">Copy</button>
+          <button type="button" class="btn btn-sm" id="btn-term-copy" disabled>Copy</button>
           <button type="button" class="btn btn-sm mono" data-term-key="up" aria-label="Arrow Up" title="Arrow Up">↑</button>
           <button type="button" class="btn btn-sm mono" data-term-key="down" aria-label="Arrow Down" title="Arrow Down">↓</button>
           <button type="button" class="btn btn-sm mono" data-term-key="left" aria-label="Arrow Left" title="Arrow Left">←</button>
@@ -5189,6 +5189,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     </div>
   `;
 
+  const copy = document.querySelector<HTMLButtonElement>("#btn-term-copy");
   const container = document.getElementById("cli-terminal-screen");
   if (container) {
     container.textContent = "Opening terminal…";
@@ -5201,6 +5202,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
         term.write(state.terminalOutput);
         state.terminalOutput = "";
       }
+      if (copy) copy.disabled = false;
       if (!container.closest("dialog")?.querySelector("input:focus")) term.focus();
     }).catch(() => { container.textContent = "Unable to load the terminal. Close and try again."; });
   }
@@ -5214,7 +5216,17 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     if (e.target === e.currentTarget) closeTermModal();
   });
 
-  document.getElementById("btn-term-copy")?.addEventListener("click", () => activeXterm && showTerminalText(activeXterm));
+  copy?.addEventListener("click", () => {
+    const term = activeXterm;
+    if (!term || copy.disabled) return;
+    copy.disabled = true;
+    // Wait for xterm to parse queued output before freezing the reader.
+    term.write("", () => {
+      if (!copy.isConnected || term !== activeXterm) return;
+      copy.disabled = false;
+      showTerminalText(term);
+    });
+  });
   document.getElementById("btn-term-restart")?.addEventListener("click", () => {
     startCliTerminalPreset(state.terminalPreset);
   });
