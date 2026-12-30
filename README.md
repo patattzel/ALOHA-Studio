@@ -48,7 +48,9 @@ On a fresh installation, sign in first as the designated administrator. Studio r
 
 ### Check imported tables
 
-As an administrator, open **Data & Mail → Tables** (or **Data → Tables** on standalone). Switch between **Preview** and **Live** to see separate counts and search the rows. The preview grid is read-only. [Import synthetic records](docs/migrate.md#transfer-application-tables-into-a-private-preview) on an **Only me** site and test the draft before publication. Publishing leaves the preview records in place and does not copy them to the live site.
+As an administrator, open **Data & Mail → Tables** (or **Data → Tables** on standalone). **Preview SQLite** contains the draft’s records. **Live** shows the database used by the published app, either SQLite or PostgreSQL. Both views support search, exact column filters, row editing and CSV transfer. Live changes take effect immediately.
+
+[Import synthetic records](docs/migrate.md#transfer-application-tables-into-a-private-preview) on an **Only me** site. In Safe Preview, **Publish** checks the live schema and blocks changes that could remove tables or columns. When creating a table for the first time, [choose eligible rows by primary key](docs/migrate.md#review-database-changes-before-publishing). The default selection is empty.
 
 ## Research and Insights
 
@@ -82,7 +84,7 @@ For layout work, try `aloha-ui --quick /` or replace `/` with another local page
 
 Choose **View report** in the workspace or tap **Tests** on your phone. The report compares the candidate with a replay of the live code using disposable data. **Site & Access → Project memory & limits** stores owner instructions separately from automatic observations. Studio includes this context in managed AI runs across model changes. Choose **Connect an MCP client** for optional token-based access.
 
-Local agents can share a notebook across CLI sessions, explain changes in History and acknowledge individual errors with a verification note. Use `aloha-agent status` for recent checks, `aloha-agent memory` for the handoff and `aloha-agent data` for a review of live tables. Review any proposed removal in **Data & Mail → Tables**. The [local CLI and optional stdio MCP server](docs/quality.md#local-tools-for-studio-agents) work inside Studio without a separate token.
+Local agents can share a notebook across CLI sessions, explain changes in History and acknowledge individual errors with a verification note. Use `aloha-agent status` for recent checks, `aloha-agent memory` for the handoff and `aloha-agent data` for a review of live SQLite tables. Review any proposed removal in **Data & Mail → Tables**. The [local CLI and optional stdio MCP server](docs/quality.md#local-tools-for-studio-agents) work inside Studio without a separate token.
 
 Read the [setup and privacy guide](docs/quality.md) and the [v0.7 stability audit](docs/stability-audit-0.7.md) before enabling automated repairs.
 
@@ -124,7 +126,7 @@ Swipe vertically inside the workspace or login terminal. Full-screen tools handl
 
 ## How it works
 
-- Studio keeps Git checkpoints and SQLite snapshots. You can restore code alone or include the saved data.
+- Studio keeps Git checkpoints and database snapshots using SQLite or PostgreSQL. You can restore code alone or include the saved data.
 - On Cloudron, the live app, AI tools and release checks run under separate Linux accounts. Studio starts and checks the candidate version before routing visitors to it.
 - Apps use Lapis on OpenResty with HTMX and Alpine.js. You can edit the app without a frontend build step. Built-in Lua modules support user accounts, email, storage and scheduled tasks.
 
@@ -139,7 +141,7 @@ Swipe vertically inside the workspace or login terminal. Full-screen tools handl
 
 ## Local Development & Verification
 
-Prerequisites: Node.js 22.12+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks (`lapis`, `lsqlite3`, `etlua`, `pgmoon`), `sqlite3`, `zstd`, `git`.
+Prerequisites: Node.js 22.12+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks (`lapis`, `lsqlite3`, `etlua`, `pgmoon`), `sqlite3`, `zstd`, `git`. PostgreSQL rehearsals also require compatible PostgreSQL server and client tools (`initdb`, `pg_ctl`, `pg_dump`, `pg_restore`) and a non-root Studio process.
 
 ```bash
 npm ci

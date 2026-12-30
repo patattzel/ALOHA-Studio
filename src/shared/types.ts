@@ -203,6 +203,9 @@ export interface TableSchemaInfo {
     type: string;
     pk: boolean;
     notnull: boolean;
+    protected?: boolean;
+    generated?: boolean;
+    hasDefault?: boolean;
   }>;
 }
 

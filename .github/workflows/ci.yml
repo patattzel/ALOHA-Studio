@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release build-essential git sqlite3 libsqlite3-dev zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks libssl-dev
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release postgresql postgresql-client build-essential git sqlite3 libsqlite3-dev zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks libssl-dev
           curl -fsSL https://openresty.org/package/pubkey.gpg | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg
           ARCH="$(dpkg --print-architecture)"
           CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-noble}")"
@@ -57,6 +57,7 @@ jobs:
       - run: npm test
         env:
           ALOHA_TEST_WEBKIT: "1"
+          ALOHA_TEST_POSTGRES: "1"
       - run: npm run cloudron:verify
 
   container-smoke:
@@ -126,6 +127,11 @@ jobs:
               echo "ERROR: aloha-app was able to read /app/data/studio/events.db" >&2
               exit 1
             fi
+            # Check that the agent can run a Studio-managed link without write access.
+            docker_uid="$(id -u cloudron)"
+            setpriv --reuid="$docker_uid" --regid="$(id -g cloudron)" --clear-groups ln -s /bin/true /app/data/tools/bin/cli-probe
+            setpriv --reuid=2001 --regid=2001 --clear-groups --no-new-privs /app/data/tools/bin/cli-probe
+            setpriv --reuid=2001 --regid=2001 --clear-groups test ! -w /app/data/tools/bin
             db=/app/data/app/preview/test.db
             for uid in 2002 "$(id -u cloudron)"; do
               setpriv --reuid="$uid" --regid=2001 --clear-groups --no-new-privs sqlite3 "$db" "INSERT INTO upgrade_probe VALUES (123);"

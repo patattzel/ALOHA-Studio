@@ -1,7 +1,9 @@
+import { escapeHtml, triggerBlobDownload } from "./html.js";
+import { reviewPublish } from "./publish-review.js";
 import {renderLayer} from "./layers.js";
 import { safeUrl, cleanPreviewRoute, buildPreviewIframeUrl, validPreviewMessage, sendPreviewControl, initPreview, navigatePreview } from "./preview-channel.js";
 import { studioPrefs, tabPrefs } from "./preferences.js";
-import {bindTransfer,previewTransfer} from "./table-transfer.js";
+import { createTableBrowser } from "./data-tables.js";
 import {showRunConsole} from "./run-console.js";
 import { showEditorial,type Task } from "./editorial.js";
 import { inferResearch } from "../shared/research.js";
@@ -63,24 +65,12 @@ import type {
   SelectedElementContext,
   SiteConfig,
   StudioBootstrapPayload,
-  TableSchemaInfo,
   TerminalPresetId,
   ThemePresetId,
   ThemeTokens
 } from "../shared/types.js";
 
 // ==================== XSS-SAFE ESCAPING & FORMATTERS ====================
-
-export function escapeHtml(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;")
-    .replaceAll("`", "&#96;");
-}
 
 function safeHex(raw: string | undefined, fallback: string): string {
   if (!raw) return fallback;
@@ -130,17 +120,6 @@ function getDateBucket(iso: string): "Today" | "Yesterday" | "Older" {
   return "Older";
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 // ==================== APPLICATION STATE ====================
 
 type PrimaryTab = "design" | "data" | "history" | "settings";
@@ -162,8 +141,6 @@ type ModalState =
   | { kind: "create_user" }
   | { kind: "reset_password"; user: AppUserSummary }
   | { kind: "delete_user"; user: AppUserSummary }
-  | { kind: "add_row"; table: TableSchemaInfo }
-  | { kind: "import_csv"; table: string }
   | { kind: "test_mail" }
   | { kind: "simulate_inbound_mail" }
   | { kind: "ai_profile"; mode: "export" | "import"; exportedText: string };
@@ -198,15 +175,8 @@ interface StudioState {
   appearanceSaving: boolean;
 
   // Data, Users & Mail
-  dataLoaded: boolean;
+  hasAuthTables: boolean;
   dataLoading: boolean;
-  tables: TableSchemaInfo[];
-  selectedTable: string;
-  tableSearch: string;
-  tableRows: Record<string, unknown>[];
-  tableTotal: number;
-  editingRowPk: string | null;
-  editingRowDraft: Record<string, string>;
   users: AppUserSummary[];
   userSearch: string;
   mailLogs: MailLogRecord[];
@@ -304,15 +274,8 @@ const state: StudioState = {
   draftTheme: normalizeThemeTokens(THEME_PRESETS.clean),
   appearanceSaving: false,
 
-  dataLoaded: false,
+  hasAuthTables: false,
   dataLoading: false,
-  tables: [],
-  selectedTable: "",
-  tableSearch: "",
-  tableRows: [],
-  tableTotal: 0,
-  editingRowPk: null,
-  editingRowDraft: {},
   users: [],
   userSearch: "",
   mailLogs: [],
@@ -1354,6 +1317,8 @@ function syncKeyboardViewport(): void {
 window.visualViewport?.addEventListener("resize", syncKeyboardViewport);
 window.visualViewport?.addEventListener("scroll", syncKeyboardViewport);
 
+let publishing = false;
+
 function renderTopbar(): void {
   const root = document.getElementById("topbar-root");
   const b = state.bootstrap;
@@ -1439,9 +1404,9 @@ function renderTopbar(): void {
         config.liveHeld
           ? `<button type="button" id="btn-held" class="btn is-active" title="Manage live version in History">${icon("lock", 14)} Live held</button>`
           : isSafePublish ? `
-        <button type="button" id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" ${!isStudioAdmin() ? "disabled" : ""} title="${!isStudioAdmin() ? "Publishing requires Studio Admin role" : pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
+        <button type="button" id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" ${!isStudioAdmin() || publishing ? "disabled" : ""} aria-busy="${publishing}" title="${!isStudioAdmin() ? "Publishing requires Studio Admin role" : pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
           ${icon(pendingCount > 0 ? "rocket" : "check", 14)}
-          <span>${pendingCount > 0 ? "Publish" : "Published"}</span>
+          <span>${publishing ? "Checking…" : pendingCount > 0 ? "Publish" : "Published"}</span>
           ${pendingCount > 0 ? `<span class="count-pill">${escapeHtml(pendingCount)}</span>` : ""}
         </button>
       `
@@ -1529,10 +1494,13 @@ function renderTopbar(): void {
 
   document.getElementById("btn-held")?.addEventListener("click", () => switchPrimaryTab("history"));
   document.getElementById("btn-publish")?.addEventListener("click", async () => {
-    const btn = document.getElementById("btn-publish") as HTMLButtonElement | null;
-    if (btn) btn.disabled = true;
+    if (!isStudioAdmin() || publishing) return;
+    publishing = true;
+    renderTopbar();
     try {
-      const res = await studioApi.publish();
+      const migration = await reviewPublish();
+      if (!migration) return;
+      const res = await studioApi.publish(undefined, undefined, undefined, migration);
       if (state.bootstrap) {
         if (res.config) state.bootstrap.config = res.config;
         if (res.health) state.bootstrap.health = res.health;
@@ -1540,12 +1508,15 @@ function renderTopbar(): void {
         if (!res.health) state.bootstrap.health.pendingPublishCount = 0;
       }
       addToast("Published latest version to visitors.", "success");
-      renderTopbar();
+      if (state.activeTab === "data") void refreshDataTab();
       if (state.activeTab === "history") renderMainBody();
       if (state.activeTab === "design") renderPreviewToolbar();
     } catch (err) {
       addToast(err instanceof Error ? err.message : "Publish failed.", "danger");
-      if (btn) btn.disabled = false;
+    } finally {
+      publishing = false;
+      renderTopbar();
+      document.getElementById("btn-publish")?.focus({preventScroll:true});
     }
   });
 
@@ -3677,116 +3648,40 @@ function closeAppearanceDrawer(): void {
 
 // ==================== TAB 2: DATA, USERS & MAIL ====================
 
-type TableReview = {name:string; rows:number; candidate:boolean; brokenLinks:number; references:string[]};
-let reviewedTables: TableReview[] | null = null;
+const tableBrowser = createTableBrowser({
+  isStudioAdmin,
+  canEdit,
+  isPrivate: () => state.bootstrap?.config.accessMode === "only_me",
+  active: () => state.activeTab === "data" && state.dataSubTab === "tables",
+  render: renderMainBody,
+  addToast
+});
 
-type TableSource = "preview" | "live";
-const pageSize = 100;
-let previewTables: TableSchemaInfo[] | null = null;
-let tableSource: TableSource = "live";
-let chosenSource = false;
-let tableOffset = 0;
-let tableRequest = 0;
-let tableLoading = false;
-let tableError = "";
-let transferReport = "";
-
-function currentTables() {
-  return tableSource === "preview" ? (previewTables ?? []) : state.tables;
-}
-
-function selectTable(source: TableSource, requested = "") {
-  ++tableRequest;
-  tableSource = source;
-  const list = currentTables();
-  const preferred = list.find(t => t.name === requested) ?? list.find(t => !t.name.startsWith("_aloha_")) ?? list[0];
-  state.selectedTable = preferred?.name ?? "";
-  state.tableSearch = "";
-  tableOffset = 0;
-  clearTableRows();
-}
-
-function clearTableRows() {
-  tableError = "";
-  tableLoading = false;
-  state.tableRows = [];
-  state.tableTotal = 0;
-  state.editingRowPk = null;
-  state.editingRowDraft = {};
-}
-
-async function refreshDataTab(importedTable?: string): Promise<void> {
+async function refreshDataTab(): Promise<void> {
   if (state.dataLoading) return;
-  if (importedTable === undefined) transferReport = "";
   state.dataLoading = true;
-  ++tableRequest;
-  clearTableRows();
+  const tables = tableBrowser.refresh();
   renderMainBody();
   try {
-    const admin = isStudioAdmin();
-    const [tables, preview, users, mail, review] = await Promise.all([
-      studioApi.listTables(),
-      admin ? studioApi.listTables("preview").catch(() => null) : null,
-      studioApi.listUsers(),
-      studioApi.getMailFeed(),
-      requestJson<TableReview[]>("/api/data/review").catch(()=>null)
-    ]);
-    reviewedTables = review;
-    state.tables = tables;
-    previewTables = preview;
-    state.users = users;
+    const [users, mail] = await Promise.all([studioApi.listUsers(), studioApi.getMailFeed(), tables]);
+    state.users = users.users;
+    state.hasAuthTables = users.hasAuthTables;
     state.mailLogs = mail.logs;
     if (state.bootstrap && mail.mailEnabled !== undefined) {
       state.bootstrap.config.mailEnabled = mail.mailEnabled;
       if (mail.mailFrom) state.bootstrap.config.mailFrom = mail.mailFrom;
       if (mail.mailTo) state.bootstrap.config.mailTo = mail.mailTo;
     }
-    const preferPreview = state.bootstrap?.config.accessMode === "only_me" && (preview === null || preview.length > 0 || !tables.length);
-    const source = !admin ? "live" : chosenSource ? tableSource : preferPreview ? "preview" : "live";
-    if (importedTable || source !== tableSource || !currentTables().some(t => t.name === state.selectedTable)) {
-      selectTable(source, importedTable);
-    }
-    if (state.selectedTable) await loadSelectedTableRows();
-    state.dataLoaded = true;
   } catch (err) {
-    addToast(err instanceof Error ? err.message : "Failed to load Data, Users & Mail.", "danger");
+    state.users = [];
+    state.hasAuthTables = false;
+    state.mailLogs = [];
+    addToast(err instanceof Error ? err.message : "Failed to load Users & Mail.", "danger");
+    await tables;
   } finally {
     state.dataLoading = false;
     if (state.activeTab === "data") renderMainBody();
   }
-}
-
-async function loadSelectedTableRows(): Promise<void> {
-  if (!state.selectedTable) return;
-  const revision = ++tableRequest;
-  clearTableRows();
-  tableLoading = true;
-  try {
-    const res = await studioApi.getTableRows(state.selectedTable, {
-      source: tableSource,
-      search: state.tableSearch || undefined,
-      offset: tableOffset,
-      limit: pageSize
-    });
-    if (revision !== tableRequest) return;
-    state.tableRows = res.rows;
-    state.tableTotal = res.total;
-  } catch (err) {
-    if (revision !== tableRequest) return;
-    tableError = err instanceof Error ? err.message : "Failed to load table rows.";
-  } finally {
-    if (revision === tableRequest) tableLoading = false;
-  }
-}
-
-async function showTable(focus: string) {
-  const loaded = loadSelectedTableRows();
-  const revision = tableRequest;
-  renderMainBody();
-  await loaded;
-  if (revision !== tableRequest || state.activeTab !== "data" || state.dataSubTab !== "tables") return;
-  renderMainBody();
-  document.querySelector<HTMLElement>(focus)?.focus({preventScroll:true});
 }
 
 function renderDataTab(main: HTMLElement): void {
@@ -3803,22 +3698,22 @@ function renderDataTab(main: HTMLElement): void {
           </div>
           <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
             <div class="subtabs" role="tablist" aria-label="Data subsections">
-              <button type="button" class="subtab ${state.dataSubTab === "users" ? "is-active" : ""}" data-data-sub="users">
+              <button type="button" role="tab" class="subtab ${state.dataSubTab === "users" ? "is-active" : ""}" data-data-sub="users">
                 ${icon("users", 14)}
                 <span><span class="btn-label-desktop">Site </span>Users</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.users.length)}</span>
               </button>
-              <button type="button" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
+              <button type="button" role="tab" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
                 ${icon("table", 14)}
                 <span>Tables</span>
-                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(currentTables().length)}</span>
+                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(tableBrowser.count())}</span>
               </button>
-              <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
+              <button type="button" role="tab" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
                 ${icon("mail", 14)}
                 <span><span class="btn-label-desktop">Cloudron </span>Mail</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.mailLogs.length)}</span>
               </button>
-              <button type="button" class="subtab ${state.dataSubTab === "ops" ? "is-active" : ""}" data-data-sub="ops">
+              <button type="button" role="tab" class="subtab ${state.dataSubTab === "ops" ? "is-active" : ""}" data-data-sub="ops">
                 ${icon("clock", 14)}
                 <span>Ops</span>
               </button>
@@ -3833,7 +3728,7 @@ function renderDataTab(main: HTMLElement): void {
           state.dataSubTab === "users"
             ? renderUsersSubtabHtml()
             : state.dataSubTab === "tables"
-              ? renderTablesSubtabHtml()
+              ? tableBrowser.html()
               : state.dataSubTab === "mail"
                 ? renderMailSubtabHtml(b.config)
                 : `<div id="ops-subtab-host"></div>`
@@ -3843,9 +3738,14 @@ function renderDataTab(main: HTMLElement): void {
   `;
 
   main.querySelectorAll<HTMLButtonElement>("[data-data-sub]").forEach((btn) => {
+    btn.setAttribute("aria-selected", String(btn.dataset.dataSub === state.dataSubTab));
     btn.addEventListener("click", () => {
       state.dataSubTab = btn.dataset.dataSub as DataSubTab;
-      renderMainBody();
+      if (state.dataSubTab === "tables") {
+        void tableBrowser.show();
+      } else {
+        renderMainBody();
+      }
     });
   });
 
@@ -3858,7 +3758,7 @@ function renderDataTab(main: HTMLElement): void {
   });
 
   if (state.dataSubTab === "users") bindUsersEvents(main);
-  else if (state.dataSubTab === "tables") bindTablesEvents(main);
+  else if (state.dataSubTab === "tables") tableBrowser.bind(main);
   else if (state.dataSubTab === "mail") bindMailEvents();
   else {
     const opsHost = main.querySelector<HTMLElement>("#ops-subtab-host");
@@ -3889,14 +3789,14 @@ function renderUsersSubtabHtml(): string {
             ${icon("search", 14)}
             <input id="users-search-input" aria-label="Search users" class="input" type="search" value="${escapeHtml(state.userSearch)}" placeholder="Search name, email, role…" />
           </div>
-          <button id="btn-open-create-user" type="button" class="btn btn-primary">
+          <button id="btn-open-create-user" ${canEdit() && state.hasAuthTables ? "" : "disabled"} type="button" class="btn btn-primary">
             ${icon("plus", 14)}
             <span>Create User</span>
           </button>
         </div>
       </div>
 
-      <div class="empty-state" id="no-users" role="status" ${state.users.some(matches) ? "hidden" : ""}>No users found.</div>
+      <div class="empty-state" id="no-users" role="status" ${state.users.some(matches) ? "hidden" : ""}>${state.dataLoading ? "Loading users…" : state.hasAuthTables ? "No users found." : "Site user accounts are unavailable on Live."}</div>
       <div class="data-table-wrap" id="users-table" ${state.users.some(matches) ? "" : "hidden"}>
           <table class="data-table">
             <thead>
@@ -3919,13 +3819,13 @@ function renderUsersSubtabHtml(): string {
                     <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(u.email)}</div>
                   </td>
                   <td>
-                    <button type="button" class="btn btn-sm ${u.role === "admin" ? "is-active" : ""}" data-toggle-user-role="${escapeHtml(u.id)}" title="Click to switch between Admin and Member">
+                    <button type="button" ${canEdit() ? "" : "disabled"} class="btn btn-sm ${u.role === "admin" ? "is-active" : ""}" data-toggle-user-role="${escapeHtml(u.id)}" title="Click to switch between Admin and Member">
                       ${icon("shield", 12)}
                       <span>${escapeHtml(u.role)}</span>
                     </button>
                   </td>
                   <td>
-                    <button type="button" class="btn btn-sm ${u.disabled ? "btn-danger" : ""}" data-toggle-user-disabled="${escapeHtml(u.id)}" title="Toggle enabled/disabled">
+                    <button type="button" ${canEdit() ? "" : "disabled"} class="btn btn-sm ${u.disabled ? "btn-danger" : ""}" data-toggle-user-disabled="${escapeHtml(u.id)}" title="Toggle enabled/disabled">
                       <span>${u.disabled ? "Disabled" : "Active"}</span>
                     </button>
                   </td>
@@ -3933,11 +3833,11 @@ function renderUsersSubtabHtml(): string {
                   <td class="timestamp">${escapeHtml(formatDateTime(u.created_at))}</td>
                   <td style="text-align:right;">
                     <div style="display:inline-flex;gap:6px;">
-                      <button type="button" class="btn btn-sm" data-reset-user-pw="${escapeHtml(u.id)}">
+                      <button type="button" class="btn btn-sm" ${canEdit() ? "" : "disabled"} data-reset-user-pw="${escapeHtml(u.id)}">
                         ${icon("key", 12)}
                         <span>Reset Password</span>
                       </button>
-                      <button type="button" class="btn btn-sm btn-danger" data-delete-user="${escapeHtml(u.id)}" aria-label="Delete user ${escapeHtml(u.email)}">
+                      <button type="button" class="btn btn-sm btn-danger" ${canEdit() ? "" : "disabled"} data-delete-user="${escapeHtml(u.id)}" aria-label="Delete user ${escapeHtml(u.email)}">
                         ${icon("trash", 12)}
                       </button>
                     </div>
@@ -4029,358 +3929,6 @@ function bindUsersEvents(main: HTMLElement): void {
       if (user) {
         state.modal = { kind: "delete_user", user };
         renderModal();
-      }
-    });
-  });
-}
-
-function getSelectedTableSchema(): TableSchemaInfo | undefined {
-  return currentTables().find((t) => t.name === state.selectedTable);
-}
-
-function getRowPk(schema: TableSchemaInfo | undefined, row: Record<string, unknown>, idx: number): { pkCol: string; pkVal: unknown } {
-  const explicitPk = schema?.columns.find((c) => c.pk)?.name;
-  const pkCol =
-    explicitPk ??
-    (Object.prototype.hasOwnProperty.call(row, "_aloha_rowid")
-      ? "_aloha_rowid"
-      : Object.prototype.hasOwnProperty.call(row, "id")
-        ? "id"
-        : "rowid");
-  const pkVal = Object.prototype.hasOwnProperty.call(row, pkCol) ? row[pkCol] : row._aloha_rowid ?? row.id ?? idx;
-  return { pkCol, pkVal };
-}
-
-function renderTablesSubtabHtml(): string {
-  const preview = tableSource === "preview";
-  const writable = !preview && canEdit();
-  const tables = currentTables();
-  const unavailable = preview && !previewTables;
-  const schema = getSelectedTableSchema();
-  const rawCols =
-    schema?.columns.length
-      ? schema.columns
-      : state.tableRows[0]
-        ? Object.keys(state.tableRows[0]).map((name) => ({ name, type: "TEXT", pk: name === "id", notnull: false }))
-        : [];
-  const cols = rawCols.filter((c) => c.name !== "_aloha_rowid");
-  const flagged = preview ? undefined : reviewedTables?.filter(t => t.candidate || t.brokenLinks);
-  const selected = isStudioAdmin() ? flagged?.find(t=>t.name===schema?.name) : undefined;
-
-  return `
-    <div class="table-browser">
-      <div class="toolbar-row">
-        ${isStudioAdmin() ? `
-          <div class="subtabs" role="group" aria-label="Database">
-            <button type="button" class="subtab ${preview ? "is-active" : ""}" data-table-source="preview" aria-pressed="${preview}" ${state.dataLoading ? "disabled" : ""}>Preview <span class="tabular">${previewTables?.length ?? "–"}</span></button>
-            <button type="button" class="subtab ${!preview ? "is-active" : ""}" data-table-source="live" aria-pressed="${!preview}" ${state.dataLoading ? "disabled" : ""}>Live SQLite <span class="tabular">${state.tables.length}</span></button>
-          </div>` : ""}
-        <p class="card-desc" role="status">${state.dataLoading ? "Loading tables…" : preview
-          ? "Preview rows are read-only. Publishing does not copy them to Live."
-          : writable ? "Changes to live SQLite data take effect immediately." : "You have read-only access to live SQLite data."}</p>
-      </div>
-      ${state.bootstrap?.config.postgresConfigured ? '<p class="card-desc">This view shows SQLite tables only. PostgreSQL tables and rows are excluded from the counts.</p>' : ""}
-      ${state.dataLoading ? "" : `
-      ${preview && isStudioAdmin() && state.bootstrap?.config.accessMode==="only_me" ? previewTransfer : ""}
-      ${preview && transferReport ? `<p class="transfer-report" role="status">${escapeHtml(transferReport)}</p>` : ""}
-      ${preview || !isStudioAdmin() ? "" : !flagged ? '<p class="card-desc">Data review unavailable.</p>' : flagged.length ? `
-        <section class="card card-pad data-review">
-          <strong>Review live data</strong>
-          <p class="card-desc">These tables have broken links or no direct references in the live app and draft. Check dynamic queries, integrations and backups before removing anything.</p>
-          ${flagged.map(t=>`<button type="button" class="btn btn-sm" data-select-table="${escapeHtml(t.name)}">${escapeHtml(t.name)}, ${t.rows} ${t.rows===1 ? "row" : "rows"}, ${t.brokenLinks ? t.brokenLinks+" broken links" : "No reference found"}</button>`).join("")}
-        </section>` : ""}
-      <div class="table-pills">
-        ${
-          tables.length === 0
-            ? `<span class="card-desc">${unavailable ? "Preview unavailable. Open the draft and refresh data." : preview ? "No preview tables yet. Open the draft or import sample tables." : "No live SQLite tables found."}</span>`
-            : tables
-                .map(
-                  (t) => `
-              <button type="button" class="table-pill ${t.name === state.selectedTable ? "is-active" : ""}" aria-pressed="${t.name === state.selectedTable}" data-select-table="${escapeHtml(t.name)}">
-                <span>${escapeHtml(t.name)}</span>
-                <span class="tabular" style="opacity:0.75;">${escapeHtml(t.rowCount)}</span>
-              </button>
-            `
-                )
-                .join("")
-        }
-      </div>
-
-      ${
-        schema
-          ? `
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">${escapeHtml(schema.name)}</h2>
-              ${selected?.candidate && selected.rows <= 2000 ? '<button id="review-cleanup" class="btn btn-sm" type="button">Review table removal</button>' : ""}
-              <p class="card-desc tabular">${tableLoading || tableError ? "" : `${escapeHtml(state.tableTotal)} ${state.tableTotal===1?"row":"rows"}, `}${escapeHtml(cols.length)} ${cols.length===1?"column":"columns"}</p>
-            </div>
-            <div class="toolbar-actions">
-              <form id="table-search-form" class="search-box">
-                ${icon("search", 14)}
-                <input id="table-search-input" class="input" type="search" maxlength="256" aria-label="Filter rows" value="${escapeHtml(state.tableSearch)}" placeholder="Filter rows…" />
-                <button class="btn" type="submit">Search</button>
-              </form>
-              ${!writable ? "" : `<button id="btn-add-table-row" type="button" class="btn btn-primary">
-                ${icon("plus", 14)}
-                <span>Add Row</span>
-              </button>
-              <button id="btn-import-csv" type="button" class="btn">
-                ${icon("upload", 14)}
-                <span>Import CSV</span>
-              </button>`}
-              ${preview ? "" : `<button id="btn-export-csv" type="button" class="btn">
-                ${icon("download", 14)}
-                <span>Export CSV</span>
-              </button>`}
-            </div>
-          </div>
-
-          ${
-            tableLoading ? '<p role="status" class="card-pad">Loading rows…</p>' :
-            tableError ? `<p role="alert" class="card-pad">${escapeHtml(tableError)}</p>` : `
-            <div class="data-table-wrap">
-              <table class="data-table" aria-label="${preview ? "Preview" : "Live"} rows in ${escapeHtml(schema.name)}">
-                <thead>
-                  <tr>
-                    ${cols
-                      .map(
-                        (c) => `
-                      <th scope="col">
-                        <span>${escapeHtml(c.name)}</span> <span class="column-type">${escapeHtml(c.type)}</span>
-                        ${c.pk ? '<span class="pk-tag">PK</span>' : ""}
-                      </th>
-                    `
-                      )
-                      .join("")}
-                    ${!writable ? "" : '<th scope="col" style="text-align:right;">Actions</th>'}
-                  </tr>
-                </thead>
-                <tbody>
-                  ${state.tableRows
-                    .map((row, idx) => {
-                      const { pkCol, pkVal } = getRowPk(schema, row, idx);
-                      const rowKey = `${pkCol}:${String(pkVal)}`;
-                      const isEditing = writable && state.editingRowPk === rowKey;
-                      return `
-                      <tr>
-                        ${cols
-                          .map((c) => {
-                            const rawVal = row[c.name];
-                            const strVal = rawVal === null || rawVal === undefined ? "" : String(rawVal);
-                            if (isEditing && !c.pk) {
-                              const draftVal = state.editingRowDraft[c.name] ?? strVal;
-                              return `<td><input class="inline-cell-input" data-edit-col="${escapeHtml(c.name)}" value="${escapeHtml(draftVal)}" /></td>`;
-                            }
-                            return `<td title="${escapeHtml(strVal)}">${rawVal === null || rawVal === undefined ? '<span style="color:var(--ink-faint);">NULL</span>' : escapeHtml(strVal)}</td>`;
-                          })
-                          .join("")}
-                        ${!writable ? "" : `<td style="text-align:right;">
-                          ${
-                            isEditing
-                              ? `
-                            <div style="display:inline-flex;gap:5px;">
-                              <button type="button" class="btn btn-sm btn-primary" data-save-row="${escapeHtml(rowKey)}">${icon("check", 12)} Save</button>
-                              <button type="button" class="btn btn-sm" data-cancel-row-edit="1">Cancel</button>
-                            </div>
-                          `
-                              : `
-                            <div style="display:inline-flex;gap:5px;">
-                              <button type="button" class="btn btn-sm" data-start-row-edit="${escapeHtml(idx)}" aria-label="Edit row" title="Edit row">${icon("edit", 12)}</button>
-                              <button type="button" class="btn btn-sm btn-danger" data-delete-row="${escapeHtml(idx)}" aria-label="Delete row" title="Delete row">${icon("trash", 12)}</button>
-                            </div>
-                          `
-                          }
-                        </td>`}
-                      </tr>
-                    `;
-                    })
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-            ${!state.tableRows.length ? `<p class="empty-state">${state.tableSearch ? "No matching rows." : "No rows yet."}</p>` : ""}
-            ${tableOffset || state.tableTotal > pageSize ? `
-              <div class="toolbar-row card-pad">
-                <button class="btn" type="button" data-page="-1" ${tableOffset ? "" : "disabled"}>Previous</button>
-                <span class="tabular">${state.tableRows.length ? tableOffset+1 : 0}–${state.tableRows.length ? tableOffset+state.tableRows.length : 0} of ${state.tableTotal}</span>
-                <button class="btn" type="button" data-page="1" ${tableOffset+state.tableRows.length >= state.tableTotal ? "disabled" : ""}>Next</button>
-              </div>` : ""}
-          `
-          }
-        </div>
-      `
-          : ""
-      }`}
-    </div>
-  `;
-}
-
-function bindTablesEvents(main: HTMLElement): void {
-  main.querySelectorAll<HTMLButtonElement>("[data-table-source]").forEach(btn => {
-    btn.onclick = () => {
-      const source = btn.dataset.tableSource === "preview" ? "preview" : "live";
-      if (!isStudioAdmin() || state.dataLoading) return;
-      chosenSource = true;
-      if (source === tableSource) return;
-      transferReport = "";
-      selectTable(source, state.selectedTable);
-      void showTable('[data-table-source][aria-pressed="true"]');
-    };
-  });
-  main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach(btn => {
-    btn.onclick = () => {
-      selectTable(tableSource, btn.dataset.selectTable);
-      void showTable('[data-select-table][aria-pressed="true"]');
-    };
-  });
-  main.querySelectorAll<HTMLButtonElement>("[data-page]").forEach(btn => {
-    btn.onclick = () => {
-      tableOffset = Math.max(0, tableOffset + Number(btn.dataset.page) * pageSize);
-      void showTable("[data-page]:enabled");
-    };
-  });
-  main.querySelector("#table-search-form")?.addEventListener("submit", e => {
-    e.preventDefault();
-    tableOffset = 0;
-    state.tableSearch = main.querySelector<HTMLInputElement>("#table-search-input")!.value.trim();
-    void showTable("#table-search-input");
-  });
-  if (tableSource === "preview") {
-    bindTransfer(main, (name, summary) => {
-      if (tableSource !== "preview" || !main.querySelector("#transfer-file")) {
-        addToast("Imported into Preview. Refresh data to see the latest rows.", "success");
-        return;
-      }
-      chosenSource = true;
-      transferReport = summary;
-      void refreshDataTab(name);
-    });
-    return;
-  }
-  main.querySelector<HTMLButtonElement>("#review-cleanup")?.addEventListener("click",async () => {
-    const name = state.selectedTable;
-    if (!name) return;
-    const post = (params:object) => ({method:"POST",body:JSON.stringify(params)});
-    try {
-      const url = "/api/data/cleanup";
-      const plan = await requestJson<TableReview & {revision:string}>(url,post({name}));
-      const confirm = window.prompt(`Remove the live table “${name}” and ALL ${plan.rows} rows, including hidden or filtered rows? Studio will take a database snapshot first. Type the exact table name to confirm.`);
-      if (confirm !== name || tableSource !== "live" || name !== state.selectedTable) return;
-      const result = await requestJson<{snapshot:string}>(url,post({name,revision:plan.revision,confirm}));
-      state.selectedTable = "";
-      state.tableRows = [];
-      await refreshDataTab();
-      addToast("Removed table. Backup saved as " + result.snapshot,"success");
-    } catch(err) { addToast(err instanceof Error ? err.message : "Cleanup failed.","danger"); }
-  });
-  document.getElementById("btn-add-table-row")?.addEventListener("click", () => {
-    const schema = getSelectedTableSchema();
-    if (schema) {
-      state.modal = { kind: "add_row", table: schema };
-      renderModal();
-    }
-  });
-
-  document.getElementById("btn-import-csv")?.addEventListener("click", () => {
-    if (state.selectedTable) {
-      state.modal = { kind: "import_csv", table: state.selectedTable };
-      renderModal();
-    }
-  });
-
-  document.getElementById("btn-export-csv")?.addEventListener("click", async () => {
-    if (!state.selectedTable) return;
-    try {
-      const { blob, filename } = await studioApi.exportTableCsv(state.selectedTable);
-      triggerBlobDownload(blob, filename);
-      addToast(`Exported ${filename}.`, "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "CSV export failed.", "danger");
-    }
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-start-row-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.startRowEdit);
-      const schema = getSelectedTableSchema();
-      const row = state.tableRows[idx];
-      if (!row) return;
-      const { pkCol, pkVal } = getRowPk(schema, row, idx);
-      state.editingRowPk = `${pkCol}:${String(pkVal)}`;
-      const draft: Record<string, string> = {};
-      for (const [k, v] of Object.entries(row)) {
-        draft[k] = v === null || v === undefined ? "" : String(v);
-      }
-      state.editingRowDraft = draft;
-      renderMainBody();
-    });
-  });
-
-  main.querySelectorAll<HTMLInputElement>("[data-edit-col]").forEach((inp) => {
-    inp.addEventListener("input", () => {
-      const col = inp.dataset.editCol;
-      if (col) state.editingRowDraft[col] = inp.value;
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-cancel-row-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.editingRowPk = null;
-      state.editingRowDraft = {};
-      renderMainBody();
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-save-row]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const schema = getSelectedTableSchema();
-      if (!schema || !state.editingRowPk) return;
-      const idx = state.tableRows.findIndex((r, i) => {
-        const { pkCol, pkVal } = getRowPk(schema, r, i);
-        return `${pkCol}:${String(pkVal)}` === state.editingRowPk;
-      });
-      if (idx < 0) return;
-      const row = state.tableRows[idx];
-      const { pkCol, pkVal } = getRowPk(schema, row, idx);
-      const updates: Record<string, unknown> = {};
-      for (const col of schema.columns) {
-        if (!col.pk && Object.prototype.hasOwnProperty.call(state.editingRowDraft, col.name)) {
-          updates[col.name] = state.editingRowDraft[col.name];
-        }
-      }
-      btn.disabled = true;
-      try {
-        await studioApi.updateTableRow(schema.name, pkCol, pkVal, updates);
-        await loadSelectedTableRows();
-        addToast("Row updated.", "success");
-        renderMainBody();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to update row.", "danger");
-        btn.disabled = false;
-      }
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-delete-row]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const idx = Number(btn.dataset.deleteRow);
-      const schema = getSelectedTableSchema();
-      const row = state.tableRows[idx];
-      if (!schema || !row) return;
-      const { pkCol, pkVal } = getRowPk(schema, row, idx);
-      if (!window.confirm(`Delete the live row ${pkCol} = ${pkVal} from ${schema.name}?`)) return;
-      btn.disabled = true;
-      try {
-        await studioApi.deleteTableRow(schema.name, pkCol, pkVal);
-        await loadSelectedTableRows();
-        state.tables = await studioApi.listTables();
-        addToast("Row deleted.", "success");
-        renderMainBody();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to delete row.", "danger");
-        btn.disabled = false;
       }
     });
   });
@@ -4521,7 +4069,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
             <p class="card-desc">${held
               ? "Edits stay in preview. Releasing the hold leaves this version live until the next publication."
               : "Hold the live version to pause automatic publishing and rollbacks. Your draft stays editable."}</p>
-            <p class="card-desc">Publish &amp; hold switches the live code after checks. It keeps your draft and current database. Restore replaces your draft.</p>
+            <p class="card-desc">Publish &amp; hold checks compatibility with the live database and keeps your draft. Restore replaces your draft.</p>
           </div>
           ${live ? `<button type="button" id="btn-hold" class="btn">${held ? "Release hold" : "Hold live version"}</button>` : ""}
         </section>
@@ -4589,18 +4137,22 @@ function renderTimeMachineTab(main: HTMLElement): void {
 
   const chooseLive = async (button: HTMLButtonElement) => {
     const sha = button.dataset.liveSha || live;
-    if (!sha || !live) return;
+    if (!sha || !live || !isStudioAdmin() || publishing) return;
     const switching = sha !== live;
     if (switching && !window.confirm(
-      `Publish and hold ${sha.slice(0, 7)} for visitors? This tests the saved code against fresh data. Check compatibility with your current database. Your draft and database will not be restored.`
+      `Publish and hold ${sha.slice(0, 7)} for visitors? Studio checks the saved code and reviews database changes before publishing. Your draft stays unchanged.`
     )) return;
     if (!switching && held && b.config.publishMode === "turbo" &&
         !window.confirm("Resume Instant Live? The next successful edit can replace the live version.")) return;
     const hold = switching || !held;
+    publishing = true;
+    renderTopbar();
     main.querySelectorAll<HTMLButtonElement>("[data-live-sha], #btn-hold, [data-restore-sha]").forEach(el => el.disabled = true);
     button.textContent = switching ? "Testing version…" : "Saving…";
     try {
-      const res = await studioApi.publish(sha, hold, live);
+      const migration = switching ? await reviewPublish(sha) : undefined;
+      if (migration === null) return;
+      const res = await studioApi.publish(sha, hold, live, migration);
       if (res.config) b.config = res.config;
       if (res.health) b.health = res.health;
       if (res.checkpoints) b.checkpoints = res.checkpoints;
@@ -4608,10 +4160,14 @@ function renderTimeMachineTab(main: HTMLElement): void {
     } catch (err) {
       addToast(err instanceof Error ? err.message : "Could not switch live version.", "danger");
     } finally {
+      publishing = false;
       renderTopbar();
       if (state.activeTab === "history") renderMainBody();
     }
   };
+  main.querySelectorAll<HTMLButtonElement>("[data-live-sha], #btn-hold, [data-restore-sha]").forEach(btn => {
+    btn.disabled = !isStudioAdmin() || publishing;
+  });
   main.querySelectorAll<HTMLButtonElement>("[data-live-sha], #btn-hold").forEach(btn => {
     btn.addEventListener("click", () => void chooseLive(btn));
   });
@@ -4930,7 +4486,7 @@ function renderShareAiTab(main: HTMLElement): void {
         <section class="card card-pad toolbar-row">
           <div>
             <h2 class="card-title">3. Standalone App Export (.tar.gz)</h2>
-            <p class="card-desc">Download your complete OpenResty/Lapis app, SQLite database, and Dockerfile anytime — zero lock-in.</p>
+            <p class="card-desc">Download your app, Dockerfile and live ${b.config.postgresConfigured ? 'PostgreSQL backup' : 'SQLite database'}. This archive can contain personal data. Keep it private.</p>
           </div>
           <button id="btn-download-tar" type="button" class="btn">
             ${icon("download", 14)}
@@ -5676,7 +5232,7 @@ function buildModal(): void {
       try {
         const res = await studioApi.createUser({ email, display_name, role, password });
         if (res.users) state.users = res.users;
-        else state.users = await studioApi.listUsers();
+        else state.users = (await studioApi.listUsers()).users;
         state.modal = { kind: "none" };
         renderModal();
         renderMainBody();
@@ -5756,108 +5312,6 @@ function buildModal(): void {
         addToast(`Deleted user ${m.user.email}.`, "info");
       } catch (err) {
         addToast(err instanceof Error ? err.message : "Failed to delete user.", "danger");
-      }
-    });
-    return;
-  }
-
-  if (m.kind === "add_row") {
-    const editableCols = m.table.columns.filter((c) => !(c.pk && c.type.toUpperCase().includes("INT")));
-    const colsToShow = editableCols.length > 0 ? editableCols : m.table.columns;
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <form id="add-row-form" class="modal-dialog" aria-label="Add Row">
-          <div class="modal-head">
-            <h2 class="modal-title">Add Row to ${escapeHtml(m.table.name)}</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            ${colsToShow
-              .map(
-                (col) => `
-              <label class="field">
-                <span class="field-label">${escapeHtml(col.name)} <span style="color:var(--ink-faint);">(${escapeHtml(col.type || "TEXT")}${col.notnull ? ", required" : ""})</span></span>
-                <input class="input" type="text" data-add-col="${escapeHtml(col.name)}" ${col.notnull ? "required" : ""} />
-              </label>
-            `
-              )
-              .join("")}
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Add Row</button>
-          </div>
-        </form>
-      </div>
-    `;
-    bindModalClose();
-    document.getElementById("add-row-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const values: Record<string, unknown> = {};
-      root.querySelectorAll<HTMLInputElement>("[data-add-col]").forEach((inp) => {
-        const col = inp.dataset.addCol;
-        if (col && inp.value !== "") values[col] = inp.value;
-      });
-      try {
-        await studioApi.createTableRow(m.table.name, values);
-        state.modal = { kind: "none" };
-        renderModal();
-        await loadSelectedTableRows();
-        state.tables = await studioApi.listTables();
-        renderMainBody();
-        addToast(`Added row to ${m.table.name}.`, "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to add row.", "danger");
-      }
-    });
-    return;
-  }
-
-  if (m.kind === "import_csv") {
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <form id="import-csv-form" class="modal-dialog is-lg" aria-label="Import CSV">
-          <div class="modal-head">
-            <h2 class="modal-title">Import CSV into ${escapeHtml(m.table)}</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            <label class="field">
-              <span class="field-label">Upload CSV File</span>
-              <input id="csv-file-input" class="input" type="file" accept=".csv,text/csv" />
-            </label>
-            <label class="field">
-              <span class="field-label">Or Paste CSV Data (first row must be column headers)</span>
-              <textarea id="csv-text-input" class="textarea mono" rows="7" placeholder="name,email,role&#10;Anna,anna@example.com,member" required></textarea>
-            </label>
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Import CSV</button>
-          </div>
-        </form>
-      </div>
-    `;
-    bindModalClose();
-    document.getElementById("csv-file-input")?.addEventListener("change", async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      const text = await file.text();
-      (document.getElementById("csv-text-input") as HTMLTextAreaElement).value = text;
-    });
-    document.getElementById("import-csv-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const csv = (document.getElementById("csv-text-input") as HTMLTextAreaElement).value;
-      try {
-        const res = await studioApi.importTableCsv(m.table, csv);
-        state.modal = { kind: "none" };
-        renderModal();
-        await loadSelectedTableRows();
-        state.tables = await studioApi.listTables();
-        renderMainBody();
-        addToast(`Imported ${res.imported} rows into ${m.table}.`, "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "CSV import failed.", "danger");
       }
     });
     return;

@@ -142,7 +142,7 @@ export function countStep(db: EventsDb, body: unknown, headers: IncomingHttpHead
   const day = utcDay(now),
     cfg = settings(db, day);
   const path = cfg.funnels.find((f) => f.id === id)?.steps[step];
-  if (cfg.enabled && path && cfg.paths.includes(path)) db.addViews(day, path, ["step:" + id]);
+  if (cfg.enabled && path && cfg.paths.includes(path)) db.recordView(day, path, ["step:" + id]);
 }
 
 function source(ref: string | undefined, origin: string) {
@@ -207,7 +207,7 @@ export function countPage(
   }
   const buckets = ["views"];
   if (cfg.breakdowns) buckets.push("source:" + source(headers.referer, origin), "device:" + device(ua));
-  db.addViews(today, path, buckets);
+  db.recordView(today, path, buckets);
   return funnelScript(cfg.funnels, path);
 }
 

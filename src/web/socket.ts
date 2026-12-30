@@ -70,6 +70,13 @@ export function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
   return valid(raw) ? raw : null;
 }
 
+// A local Studio remains reachable over loopback without a network interface.
+// WebKit reports navigator.onLine=false in that case, even after a successful login.
+function isRemoteOffline(): boolean {
+  return window.navigator.onLine === false &&
+    !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+}
+
 export class StudioSocketClient {
   private socket: WebSocket | null = null;
   private timer: number | undefined;
@@ -91,7 +98,7 @@ export class StudioSocketClient {
   connect() {
     if (this.socket && this.socket.readyState <= WebSocket.OPEN) return;
     this.cancelRetry();
-    if (window.navigator.onLine === false) return this.schedule();
+    if (isRemoteOffline()) return this.schedule();
     this.onStateChange?.("connecting");
     try {
       const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -133,7 +140,7 @@ export class StudioSocketClient {
   private schedule() {
     this.cancelRetry();
     this.onStateChange?.("closed");
-    if (window.navigator.onLine === false) {
+    if (isRemoteOffline()) {
       window.addEventListener("online", this.online, { once:true });
       return;
     }
@@ -144,7 +151,7 @@ export class StudioSocketClient {
 
   private async retry(revision: number) {
     if (revision !== this.revision) return;
-    if (window.navigator.onLine === false) return this.schedule();
+    if (isRemoteOffline()) return this.schedule();
     // Browsers hide the HTTP status of a failed WebSocket handshake.
     try {
       const res = await studioFetch("/api/guard/status", {

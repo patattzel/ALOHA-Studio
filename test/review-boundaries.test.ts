@@ -127,7 +127,7 @@ test("Draft frame is opaque, can still load private assets, change pages, and ca
  await page.waitForFunction(()=>document.title==="null/next",null,{timeout:3500});
 });
 
-test("Preview data is separate from live, searchable, admin-only, read-only and hides credentials",async t=>{
+test("Preview data is separate from live, searchable, admin-editable and hides credentials",async t=>{
  const {DatabaseSync}=await import("node:sqlite");
  const {DataInspector}=await import("../src/server/data-inspector.js");
  const dir=mkdtempSync(join(tmpdir(),"studio-data-"));
@@ -136,23 +136,37 @@ test("Preview data is separate from live, searchable, admin-only, read-only and 
  fixture.exec("CREATE TABLE registrations(id TEXT PRIMARY KEY, name TEXT, session_id TEXT); INSERT INTO registrations VALUES('01','Zoë','private'); CREATE TABLE _aloha_users(id INTEGER)");
  fixture.close();
  let role="editor";
- const studio=new StudioServer({host:"127.0.0.1",port:0,toolsDir:dir,webDistDir:dir,eventsDb:db,previewDbPath,dataInspector:new DataInspector(join(dir,"live.db")),getSiteConfig:()=>({accessMode:"only_me"}),studioAuth:{authenticateCookieHeader:()=>({authMode:"dev",role}),detectHttps:()=>false},timeMachine:{options:{appRepoDir:dir}},orchestrator:{isBusy:()=>false}} as never);
+ const studio=new StudioServer({host:"127.0.0.1",port:0,toolsDir:dir,webDistDir:dir,eventsDb:db,previewDbPath,dataInspector:new DataInspector(join(dir,"live.db")),getSiteConfig:()=>({accessMode:"only_me"}),studioAuth:{authenticateCookieHeader:()=>({authMode:"dev",role}),detectHttps:()=>false},timeMachine:{options:{appRepoDir:dir}},orchestrator:{isBusy:()=>false,withWorkspaceLock:(run:()=>Promise<unknown>)=>run()}} as never);
  const {port}=await studio.start();
  t.after(async()=>{await studio.stop();db.close();rmSync(dir,{recursive:true,force:true})});
  const root="http://127.0.0.1:"+port+"/api/data/", base=root+"preview/tables",rows=base+"/registrations/rows";
  assert.equal((await fetch(base)).status,403);
  assert.equal((await fetch(rows)).status,403);
+ const write=(method:string,body:object,path=rows)=>fetch(path,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ assert.equal((await write("POST",{values:{id:"02"}})).status,403);
  role="admin";
  const {tables}=await (await fetch(base)).json();
  assert.equal(tables.length,1);
  assert.equal(tables[0].columns.length,3);
  assert.equal(tables[0].rowCount,1);
  assert.equal((await fetch(base+"/_aloha_users/rows")).status,404);
- assert.equal((await fetch(rows,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).status,405);
+ assert.equal((await write("POST",{values:{id:"02",session_id:"unsafe"}})).status,400);
+ assert.equal((await write("POST",{values:{id:"02",name:"Bob"}})).status,200);
+ assert.equal((await write("PATCH",{pkColumn:"name",pkValue:"Bob",values:{name:"Mallory"}})).status,400);
+ assert.equal((await write("PATCH",{pkColumn:"id",pkValue:"02",values:{name:"Ben"}})).status,200);
+ assert.equal((await (await fetch(rows+"?filterColumn=name&filterValue=Ben")).json()).total,1);
+ assert.equal((await (await fetch(rows+"?search=private")).json()).total,0);
+ assert.equal((await fetch(rows+"?filterColumn=session_id&filterValue=private")).status,400);
+ const csv=base+"/registrations/csv";
+ assert.equal((await write("POST",{csv:"id,name\n03,Ada\n01,David"},csv)).status,400);
+ assert.equal((await (await fetch(rows)).json()).total,2);
+ assert.equal((await write("POST",{csv:"id,name\n03,Ada"},csv)).status,200);
+ assert.equal(await (await fetch(csv)).text(),"id,name\r\n01,Zoë\r\n02,Ben\r\n03,Ada\r\n");
+ assert.equal((await write("DELETE",{pkColumn:"id",pkValue:"02"})).status,200);
  const res=await fetch(rows+"?search=Zo");
  assert.equal(res.headers.get("cache-control"),"no-store");
- assert.deepEqual((await res.json()).rows,[{id:"01",name:"Zoë",session_id:"[hidden]",_aloha_rowid:1}]);
- assert.deepEqual(await (await fetch(root+"tables")).json(),{tables:[]});
+ assert.deepEqual((await res.json()).rows,[{id:"01",name:"Zoë",session_id:"[hidden]"}]);
+ assert.deepEqual(await (await fetch(root+"tables")).json(),{engine:"sqlite",tables:[]});
 });
 
 test("A preview reader tolerates a short database lock during worker handover",async t=>{

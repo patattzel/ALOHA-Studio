@@ -21,7 +21,15 @@ if [[ ! -f "$DATA_DIR/studio/app-repo.git/HEAD" && -e "$DATA_DIR/app/repo/.git" 
   exit 1
 fi
 setpriv --reuid="$CLOUDRON_UID" --regid="$CLOUDRON_GID" --clear-groups --no-new-privs \
-  mkdir -p "$DATA_DIR/tools/bin" "$DATA_DIR/studio/snapshots" "$DATA_DIR/studio/app-repo.git"
+  mkdir -p "$DATA_DIR/studio/snapshots" "$DATA_DIR/studio/app-repo.git"
+# The service umask used to leave tools/bin at 0770 with the Studio group.
+# Prepare and repair only this directory as Studio. The agent can execute
+# managed commands but cannot replace them or modify the tool registry.
+setpriv --reuid="$CLOUDRON_UID" --regid="$AGENT_GID" --clear-groups --no-new-privs \
+  /bin/bash --noprofile --norc -ec '
+    [[ ! -L "$1" ]] || { echo "Refusing linked CLI directory" >&2; exit 1; }
+    install -d -m 0750 -g "$(id -g)" "$1"
+  ' bash "$DATA_DIR/tools/bin"
 env -i HOME="$DATA_DIR/agent-home" PATH="$PATH" setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --clear-groups --no-new-privs \
   /bin/bash --noprofile --norc -ec '
     umask 077

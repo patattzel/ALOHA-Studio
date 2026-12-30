@@ -6,10 +6,11 @@ FROM ${BASE_IMAGE} AS runtime
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     rm -f /etc/apt/sources.list.d/*redis*; \
+    mkdir -p /etc/postgresql-common; echo "create_main_cluster = false" > /etc/postgresql-common/createcluster.conf; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       curl xz-utils gnupg ca-certificates lsb-release git procps python3 \
-      sqlite3 postgresql-client poppler-utils zstd \
+      sqlite3 postgresql postgresql-client poppler-utils zstd \
       luajit lua5.1 lua-socket lua-sec \
       util-linux; \
     curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg; \

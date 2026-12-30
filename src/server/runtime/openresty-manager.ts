@@ -1,8 +1,13 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { clearStaleSocket, probeUnixHealth } from "./service-health.js";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
+  constants,
   existsSync,
+  fstatSync,
+  ftruncateSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -41,6 +46,27 @@ export interface ParsedAppError {
   statusCode: number;
   errorClass: string;
   message: string;
+}
+
+const maxRuntimeLogBytes = 4 * 1024 * 1024;
+
+// nginx writes with O_APPEND. Truncate an oversized log in place so workers
+// keep writing to the same inode even on a small, long-running /run tmpfs.
+export function readRuntimeLog(path: string, previous: number) {
+  const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.()) return;
+    const rotate = st.size >= maxRuntimeLogBytes;
+    const offset = previous > st.size ? 0 : previous;
+    const start = rotate ? Math.max(offset, st.size - 64 * 1024) : offset;
+    const buf = Buffer.alloc(Math.min(64 * 1024, st.size - start));
+    const size = readSync(fd, buf, 0, buf.length, start);
+    if (rotate) ftruncateSync(fd, 0);
+    return { offset: rotate ? 0 : start + size, text: buf.toString("utf8", 0, size) };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function findOpenRestyBinary(): string {
@@ -288,6 +314,26 @@ http {
       default_type text/html;
       content_by_lua_block {
         ${safeModeLuaBlock}
+        -- pgmoon uses yielding cosockets. LuaJIT cannot yield from the C
+        -- require() frame while app.lua sets up its tables. Invoke the same
+        -- Lua loader directly, once per worker, before Lapis builds its router.
+        local pg = os.getenv("CLOUDRON_POSTGRESQL_URL")
+        if pg and pg ~= "" and not package.loaded.app then
+          local deadline = ngx.now() + 10
+          while package.loaded.__aloha_loading_app do
+            if ngx.now() > deadline then error("App initialization timeout") end
+            ngx.sleep(0.01)
+          end
+          if not package.loaded.app then
+            local loader = package.loaders[2]("app")
+            if type(loader) ~= "function" then error("Missing app.lua") end
+            package.loaded.__aloha_loading_app = true
+            local ok, app = pcall(loader, "app")
+            package.loaded.__aloha_loading_app = nil
+            if not ok then error(app) end
+            package.loaded.app = app
+          end
+        end
         require("lapis").serve("app")
       }
     }
@@ -403,6 +449,17 @@ export class OpenRestyManager extends EventEmitter {
       return;
     }
 
+    // The Cloudron add-on uses a service name. Nginx cosockets do not
+    // consult the container's hosts file or libc resolver on their own.
+    let postgresUrl = cfg.postgresUrl ?? "";
+    if (postgresUrl) {
+      const address = new URL(postgresUrl);
+      if (!isIP(address.hostname.replace(/^\[|\]$/g, ""))) {
+        const resolved = await lookup(address.hostname);
+        address.hostname = resolved.family === 6 ? "[" + resolved.address + "]" : resolved.address;
+        postgresUrl = address.href;
+      }
+    }
     const env: Record<string, string> = {
       ALOHA_DB_PATH: cfg.dbPath,
       ALOHA_BRIDGE_SOCKET: cfg.bridgeSocketPath,
@@ -413,7 +470,7 @@ export class OpenRestyManager extends EventEmitter {
       ALOHA_SITE_NAME: cfg.siteName,
       ALOHA_UPLOADS_DIR: cfg.uploadsDir,
       ALOHA_LIVE_ORIGIN: cfg.liveOriginUrl ?? "",
-      CLOUDRON_POSTGRESQL_URL: cfg.postgresUrl ?? "",
+      CLOUDRON_POSTGRESQL_URL: postgresUrl,
       LAPIS_ENVIRONMENT: "production"
     };
 
@@ -549,25 +606,14 @@ export class OpenRestyManager extends EventEmitter {
   }
 
   private pollErrorLogFile(logPath: string, instanceId: OpenRestyInstanceConfig["id"]): void {
-    if (!existsSync(logPath)) return;
     try {
       const st = statSync(logPath);
       const prevOffset = this.logOffsets.get(logPath) ?? 0;
-      const startOffset = st.size < prevOffset ? 0 : prevOffset;
-      if (st.size <= startOffset) return;
-
-      const bytesToRead = Math.min(64 * 1024, st.size - startOffset);
-      const buf = Buffer.alloc(bytesToRead);
-      const fd = openSync(logPath, "r");
-      try {
-        readSync(fd, buf, 0, bytesToRead, startOffset);
-      } finally {
-        closeSync(fd);
-      }
-      this.logOffsets.set(logPath, startOffset + bytesToRead);
-
-      const text = buf.toString("utf8");
-      for (const line of text.split(/\r?\n/)) {
+      if (st.size === prevOffset && st.size < maxRuntimeLogBytes) return;
+      const log = readRuntimeLog(logPath, prevOffset);
+      if (!log) return;
+      this.logOffsets.set(logPath, log.offset);
+      for (const line of log.text.split(/\r?\n/)) {
         const parsed = parseOpenRestyErrorLine(line);
         if (parsed) {
           this.emit("app_error", { ...parsed, instanceId });
