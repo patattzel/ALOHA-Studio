@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.2] - 2026-12-30
+
+- Fix Chrome form submissions in the isolated preview when Studio and Live share a parent domain. Keep cookies separate by Studio session across navigation, JavaScript, HTMX and WebSocket requests.
+- Preserve partitioned cookies for cross-site previews, explicit credential opt-outs and the existing CSRF checks.
+
 ## [0.21.1] - 2026-12-30
 
 - Keep draft sign-in and form protection working for JavaScript and HTMX requests in the isolated Cloudron preview. Explicit cookie opt-outs remain in effect.

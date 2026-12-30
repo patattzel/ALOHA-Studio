@@ -16,7 +16,8 @@ import { StudioAuth, STUDIO_COOKIE_HTTPS } from "../src/server/security/studio-a
 import { StudioServer } from "../src/server/studio-server.js";
 import type { SiteConfig } from "../src/shared/types.js";
 
-test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate through publication and logout", async t => {
+for (const sibling of (process.env.ALOHA_TEST_CHROME === "1" ? [false,true] : [false])) {
+test("Cloudron HTTPS browser separates Studio, preview and visitors on " + (sibling ? "sibling domains" : "different sites"), async t => {
   const dir = mkdtempSync(join(tmpdir(), "aloha-hosts-"));
   const db = new EventsDb(":memory:");
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -38,8 +39,9 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   await once(proxy,"listening");
   t.after(()=>{proxy.closeAllConnections();proxy.close();});
   const port = (proxy.address() as AddressInfo).port;
-  const studio = "https://studio.localhost:" + port;
-  const live = "https://site.localhost:" + port;
+  const domain = sibling ? "aloha.localhost" : "localhost";
+  const studio = "https://studio." + domain + ":" + port;
+  const live = "https://site." + domain + ":" + port;
   const auth = new StudioAuth({env:{CLOUDRON_APP_ORIGIN:studio},studioOrigin:studio});
   const cfg = { siteName:"Internal title",onboarded:false,accessMode:"public",studioOriginUrl:studio,
     liveOriginUrl:live,publishedCommitSha:"initial" } as SiteConfig;
@@ -144,6 +146,10 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
     return [...statuses, xhr];
   });
   assert.deepEqual(post,[200,403,200]);
+  if (sibling) {
+    const jar = (await context.cookies(live)).find(cookie => cookie.name.startsWith("aloha_sibling_"));
+    assert.ok(jar?.secure && jar.httpOnly && jar.sameSite === "None" && !jar.partitionKey);
+  }
   const fragment = await heading.evaluate(() => new Promise<string[]>((resolve,reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("GET", "/auth/read");
@@ -180,7 +186,7 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   await visitor.getByRole("link",{name:"Sign in via ALOHA Studio"}).click();
   await visitor.locator("h1").waitFor();
   assert.equal(visitor.url(),live+"/");
-  assert.ok((await context.cookies(live)).every(c=>c.domain==="site.localhost" && c.name!==STUDIO_COOKIE_HTTPS));
+  assert.ok((await context.cookies(live)).every(c=>c.domain==="site."+domain && c.name!==STUDIO_COOKIE_HTTPS));
   assert.equal(await page.evaluate(async ()=>{
     const proof = document.querySelector("meta[name=aloha-tab]")!.getAttribute("content")!;
     return (await fetch("/auth/logout",{method:"POST",headers:{"X-Aloha-Tab":proof}})).status;
@@ -190,3 +196,4 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   assert.equal(await heading.evaluate(async () => (await fetch("/api/read")).status),403);
   await page.waitForFunction(()=>document.title==="aloha:expired");
 });
+}

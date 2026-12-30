@@ -24,18 +24,21 @@ const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|passwo
 // but only the partitioned cookie on POST. Never fall back between the jars.
 const legacyPrefix = "aloha_draft_";
 const framePrefix = "aloha_frame_";
+const siblingPrefix = "aloha_sibling_";
 const reservedCookie = /^(?:__Host-)?aloha_(?:studio|tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso)\s*=/i;
 const studioCookie = /^(?:__Host-)?aloha_(?:studio|tab|oidc_state|studio_sid|preview_token)\s*=/i;
 const cloudronVisitorCookie = "__Host-aloha_visitor_sid";
 const cloudronSsoCookie = "__Host-aloha_live_sso";
-function cookiePrefix(preview: boolean, grant: string | null, protocol: string): string {
+function cookiePrefix(preview: boolean, grant: string | null, protocol: string, links: DraftLinks): string {
   if (!preview) return "";
-  return grant && protocol === "https:" ? framePrefix : legacyPrefix;
+  if (!grant || protocol !== "https:") return legacyPrefix;
+  const scope = links.cookieScope(grant);
+  return scope ? siblingPrefix + scope + "_" : framePrefix;
 }
 
 function isAppCookie(pair: string): boolean {
   return pair.indexOf("=") > 0 && !reservedCookie.test(pair) &&
-    !pair.startsWith(legacyPrefix) && !pair.startsWith(framePrefix);
+    !pair.startsWith(legacyPrefix) && !pair.startsWith(framePrefix) && !pair.startsWith(siblingPrefix);
 }
 
 function appCookieHeader(header: string | undefined, prefix: string): string {
@@ -46,9 +49,12 @@ function appCookieHeader(header: string | undefined, prefix: string): string {
 
 function appSetCookie(cookie: string, prefix: string, split: boolean): string {
   if (split) cookie = cookie.replace(/;\s*domain\s*=[^;]*/gi, "");
-  if (prefix !== framePrefix) return prefix + cookie;
+  if (prefix !== framePrefix && !prefix.startsWith(siblingPrefix)) return prefix + cookie;
   const value = cookie.replace(/;\s*(?:SameSite\s*=[^;]*|Secure|Partitioned)\s*(?=;|$)/gi, "");
-  return prefix + value + "; Secure; SameSite=None; Partitioned";
+  if (prefix === framePrefix) return prefix + value + "; Secure; SameSite=None; Partitioned";
+  // Keep these host-only and unreadable by scripts running on the Live host.
+  const httpOnly = /;\s*HttpOnly\s*(?:;|$)/i.test(value) ? "" : "; HttpOnly";
+  return prefix + value + httpOnly + "; Secure; SameSite=None";
 }
 
 async function verifyScryptPassword(password: string, storedHash: string): Promise<boolean> {
@@ -824,6 +830,14 @@ export class AppRouterServer {
 
       if (queryToken && previewClaims && req.method === "GET" &&
           (cloudron || ["iframe","document"].includes(req.get("sec-fetch-dest") || ""))) {
+        // Chromium keys partitioned cookies differently on a same-site iframe
+        // navigation and a fetch from its opaque document. Select one jar on
+        // entry using browser metadata, never from the later request or URL.
+        // Isolate it by Studio session, including after logout or account changes.
+        const scope = cloudron && req.get("sec-fetch-dest") === "iframe" &&
+          req.get("sec-fetch-site") === "same-site" && typeof previewClaims.sessionVersion === "string"
+          ? crypto.createHash("sha256").update(previewClaims.sessionVersion).digest("hex").slice(0,32) : "";
+        const handle = this.grants.issue(queryToken, scope);
         if (cloudron) {
           // Persona sessions originate in Studio, which cannot set Live cookies.
           // Consume the server-side transfer once and never place it in a URL.
@@ -831,14 +845,14 @@ export class AppRouterServer {
           if (session !== undefined) {
             const value = encodeURIComponent(session ?? "") + "; Path=/; Max-Age=" + (session ? 43200 : 0) + "; HttpOnly; Secure";
             res.append("Set-Cookie", [
-              framePrefix + "aloha_app_sid=" + value + "; SameSite=None; Partitioned",
+              appSetCookie("aloha_app_sid=" + value, cookiePrefix(true,handle,"https:",this.grants), true),
               legacyPrefix + "aloha_app_sid=" + value + "; SameSite=Lax"
             ]);
           }
         }
         const url=new URL(req.originalUrl,"http://localhost");
         url.searchParams.delete("__aloha_preview_token");
-        url.searchParams.set("__aloha_draft",this.grants.issue(queryToken));
+        url.searchParams.set("__aloha_draft",handle);
         res.set("Referrer-Policy","no-referrer").set("Cache-Control","no-store").redirect(303,sanitizeRelativeReturnTo(url.pathname+url.search));
         return;
       }
@@ -998,7 +1012,7 @@ export class AppRouterServer {
       }
       forwardHeaders[k] = v;
     }
-    const prefix = cookiePrefix(opts.previewAuthorized, opts.grant, draftBase.protocol);
+    const prefix = cookiePrefix(opts.previewAuthorized, opts.grant, draftBase.protocol, this.grants);
     forwardHeaders.cookie = appCookieHeader(req.headers.cookie, prefix);
     if (opts.previewAuthorized) {
       delete forwardHeaders.authorization;
@@ -1377,7 +1391,7 @@ export class AppRouterServer {
       urlObj.searchParams.delete("aloha_preview");
       const targetPath = `${urlObj.pathname}${urlObj.search}`;
 
-      const prefix = cookiePrefix(previewAuthorized, grant, new URL(config.liveOriginUrl).protocol);
+      const prefix = cookiePrefix(previewAuthorized, grant, new URL(config.liveOriginUrl).protocol, this.grants);
       const filteredCookie = appCookieHeader(req.headers.cookie, prefix);
 
       const headerLines: string[] = [`${req.method || "GET"} ${targetPath} HTTP/1.1`];

@@ -198,3 +198,37 @@ test("Firefox can use the opaque Cloudron iframe across distinct HTTPS hosts", a
   await frame.getByText("Next").click();
   await page.waitForFunction(() => document.title === "null/next");
 });
+
+test("Same-site frames bind cookies to the initiating Studio session for HTTP, personas and upgrades", async t => {
+  const { auth, cfg, request } = await fixture(t);
+  const open = async (sub: string) => {
+    const token = await auth.signPreviewToken({ mode:"preview", sub, persona:"member" });
+    auth.registerPreviewPersonaSession(token, "persona");
+    const entry = await request("/check?__aloha_preview_token="+token, {
+      "sec-fetch-site":"same-site", "sec-fetch-dest":"iframe"
+    });
+    assert.equal(entry.status,303);
+    const session = entry.headers["set-cookie"]![0];
+    assert.match(session,/^aloha_sibling_[a-f0-9]{32}_aloha_app_sid=persona; Path=\/; Max-Age=43200; HttpOnly; Secure; SameSite=None$/);
+    return { path:entry.headers.location!, pair:session.split(";")[0] };
+  };
+  const first = await open(user.id);
+  const other = await open("another-user");
+  assert.notEqual(first.pair,other.pair);
+  const cookie = first.pair + "; aloha_app_sid=visitor; aloha_frame_aloha_app_sid=old; aloha_draft_aloha_app_sid=legacy";
+  for (const method of ["GET","POST","WS"]) {
+    const headers = { origin:"null", cookie, "sec-fetch-site":"cross-site" };
+    const result = await request(first.path, headers, method);
+    assert.equal(JSON.parse(result.body).cookie,"aloha_app_sid=persona");
+    if (method === "GET") {
+      assert.deepEqual(result.headers["set-cookie"],[first.pair.split("aloha_app_sid")[0]+"siteValue=safe; Path=/; HttpOnly; Secure; SameSite=None"]);
+    }
+    assert.ok(!JSON.parse((await request(other.path,headers,method)).body).cookie);
+    cfg.accessMode = "public";
+    const visitor = await request("/check", {cookie,origin:live}, method);
+    assert.equal(JSON.parse(visitor.body).cookie,"aloha_app_sid=visitor");
+  }
+  auth.invalidateLiveSessions(user.id);
+  assert.equal((await request(first.path,{cookie})).status,403);
+  assert.notEqual((await open(user.id)).pair,first.pair);
+});

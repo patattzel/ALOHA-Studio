@@ -5,12 +5,18 @@ import {parse,parseFragment,serialize,type DefaultTreeAdapterMap} from "parse5";
 // Keep the real preview JWT out of markup, assets, browser history and logs.
 // These random, short-lived handles are only resolved by the draft proxy.
 export class DraftLinks {
-  private handles = new Map<string,{jwt:string,until:number}>();
-  issue(jwt:string){
+  private handles = new Map<string,{jwt:string,until:number,scope:string}>();
+  issue(jwt:string,scope=''){
     const id=randomBytes(24).toString("hex");
     if(this.handles.size>=256) this.handles.delete(this.handles.keys().next().value!);
-    this.handles.set(id,{jwt,until:Date.now()+30*60000});
+    this.handles.set(id,{jwt,scope,until:Date.now()+30*60000});
     return id;
+  }
+  cookieScope(handle:string){
+    const grant=this.handles.get(handle);
+    // An eviction during asynchronous validation must never select another jar.
+    if(!grant || Date.now()>=grant.until) throw Error("Draft link expired");
+    return grant.scope;
   }
   resolve(handle:string){
     const grant=this.handles.get(handle);
