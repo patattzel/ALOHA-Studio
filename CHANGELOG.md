@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2] - 2026-12-30
+
+- Use native file tools for connected Antigravity edits. Declining one terminal command can leave the session open for project file changes.
+- Stop a clean migration when the agent has only left the uploaded assets. Avoid misleading progress, unnecessary repair attempts and empty versions.
+- Keep the selected article route when the previous preview finishes loading late.
+- Allow a short SQLite writer to finish before reading preview tables after a mail event.
+
 ## [0.18.1] - 2026-12-29
 
 - Browse preview tables separately from live records under Data & Mail. Check synthetic imports immediately after transfer. Improve checks for protected pages and accept valid binary media with embedded signature bytes.

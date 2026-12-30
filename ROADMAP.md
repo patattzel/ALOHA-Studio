@@ -1,6 +1,6 @@
 # ALOHA Studio roadmap
 
-## Current scope in 0.18.1
+## Current scope in 0.18.2
 
 Each installation serves one site. [Cloudron, Docker Compose and Ubuntu](docs/install.md) use one public origin. Visitors open `/` and trusted editors use `/_studio/`. The draft runs in a sandboxed preview with separate test data. See [architecture](docs/architecture.md) and the [security policy](SECURITY.md) for the trust boundaries.
 

@@ -114,10 +114,14 @@ Administrators can switch between **Preview** and **Live SQLite** under **Tables
 
 On an **Only me** site with preview tables, Studio selects Preview first. Select a table to see its rows and columns. Enter a filter and press **Search** to search across the table. Clear the field and search again to reset it. **Previous** and **Next** move through 100 rows at a time.
 
-The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. When preview storage is unavailable, open the draft and refresh data. Users without administrator privileges see only Live SQLite.
+The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. The reader waits briefly for an active SQLite writer. If preview storage is still unavailable, open the draft and refresh data. Users without administrator privileges see only Live SQLite.
 
 Publishing the draft does not copy preview records. **Live SQLite** edits and CSV imports change the site's SQLite database immediately. Replacing preview data from the live database can remove your test rows.
 
 The version 1 JSON format supports up to 16 simple tables, 64 columns each, 5,000 rows total and a 4 MiB file. It preserves TEXT, safe INTEGER, finite REAL, null, empty strings, one primary key per table and simple references to another included primary key. The exporter clears session ID columns. It does **not** anonymise names, emails or other values. Never run the second command on customer data. Unsupported structures such as triggers, composite keys and custom indexes require a separate migration plan. This flow does not import SQL scripts, credentials, accounts, attachments or production data.
 
 Missing tables are created in preview. Existing schemas must match. Repeated identical keys are skipped across imports. Conflicting values, duplicate input keys, wrong types and missing references abort the whole transaction. The row importer does not invoke a model.
+
+### When the agent leaves the starter unchanged
+
+Connected Antigravity uses its project file tools in chat. Terminal commands from older guides are for interactive sessions. Studio runs its own checks. To inspect the result, use the preview route field to move between the imported pages. When a new import starts on a clean draft and the agent leaves only the supplied media, Studio stops before running repairs or saving a version. Check the account connection and retry. If a previous attempt left an unfinished draft, review it and save or restore the desired starting version first.

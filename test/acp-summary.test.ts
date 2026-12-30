@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAlohaPlatform } from "../src/server/index.js";
@@ -312,4 +312,58 @@ test("Live terminal only exposes recognised tool metadata", async () => {
   assert.deepEqual(toolActivity({kind:"execute",status:"failed",title:"secret",rawInput:"secret",
     locations:[{path:"/home/username/app.lua"}]}),{kind:"tool",action:"execute",status:"failed",entry:"app.lua"});
   assert.deepEqual(toolActivity({kind:"secret",title:"secret",locations:[{path:"private.txt"}]}),{kind:"tool"});
+});
+
+test("agy can continue a denied shell request with native edits in the same turn", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-acp-")));
+  try {
+    const script = agent.replace('if (method === "session/prompt") {', [
+      'if (method === "session/set_mode") process.exit(7);',
+      'const request = (n, toolCall, options = []) => send({id:"permission-"+n,method:"session/request_permission",params:{',
+      '  toolCall,options:[{kind:"allow_always",optionId:"always"},{kind:"reject_once",optionId:"deny"},',
+      '    {kind:"allow_once",optionId:"unsandboxed"},...options]',
+      '}});',
+      'const once = [{kind:"allow_once",optionId:"once"}];',
+      'if (method === "session/prompt") {',
+      '  if (!params.prompt[0].text.includes("view_file") || !params.prompt[0].text.endsWith("Migrate the draft")) process.exit(8);',
+      '  global.promptId = id;',
+      '  return request(1,{kind:"execute",title:"Run command",rawInput:{CommandLine:"aloha-agent status",Cwd:process.cwd()}},once);',
+      '}',
+      'if (String(id).startsWith("permission-")) {',
+      '  const n = Number(id.split("-")[1]), answer = JSON.parse(line).result.outcome;',
+      '  if(answer.outcome !== "selected" || answer.optionId !== ([2,3,4,5].includes(n) ? "once" : "deny")) process.exit(9);',
+      '  if(n===1) return request(2,{kind:"search",title:"list_dir",rawInput:{DirectoryPath:process.cwd()}},once);',
+      '  if(n===2) return request(3,{kind:"read",title:"view_file",rawInput:{AbsolutePath:process.cwd()+"/app.lua"}},once);',
+      '  if(n===3) return request(4,{kind:"edit",title:"write_to_file",rawInput:{TargetFile:"views/start.etlua",Description:"Create page",EmptyFile:false,Overwrite:true,CodeContent:"<main>Test</main>"}},once);',
+      '  if(n===4) return request(5,{kind:"edit",title:"replace_file_content",rawInput:{TargetFile:"app.lua",Description:"Add route",ReplacementContent:"-- test"}},once);',
+      '  if(n===5) return request(6,{kind:"edit",title:"Edit file",locations:[{path:"app.lua"}]});',
+      '  update("agent_message_chunk", {content:{type:"text",text:"Edited with native tools"}});',
+      '  return send({id:global.promptId,result:{stopReason:"end_turn"}});'
+    ].join("\n"));
+    const command = join(root, "agy");
+    const wrapper = join(root, "setpriv");
+    writeFileSync(command, "#!" + process.execPath + "\n" + script, {mode:0o755});
+    writeFileSync(wrapper, "#!/bin/sh\nshift\nexec \"$@\"\n", {mode:0o755});
+    for (const spec of [{command,args:["acp"]},{command:wrapper,args:["--",command,"acp"]}]) {
+      const result = await runAcpSession({...spec, cwd:root, env:{}, prompt:"Migrate the draft", timeoutMs:5000});
+      assert.equal(result.exitCode,0);
+      assert.equal(result.assistantText,"Edited with native tools");
+    }
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test("agy file metadata never overrides protected paths, scripts or unsandboxed execution", async () => {
+  const {isAcpPermissionAllowed} = await import("../src/server/agents/acp-adapter.js");
+  const allowed = (rawInput:object, content?:object[]) =>
+    isAcpPermissionAllowed({toolCall:{kind:"edit",title:"write_to_file",locations:[{path:"app.lua"}],rawInput,content}},process.cwd());
+  assert.ok(allowed({TargetFile:"app.lua",Description:"A local edit",EmptyFile:true}));
+  for (const value of [
+    {TargetFile:"../other",Description:"A local edit"},
+    {TargetFile:"app.lua",Description:{command:"no"}},
+    {TargetFile:"app.lua",EmptyFile:"../other"},
+    {TargetFile:"app.lua",Description:"A local edit",Script:"no"},
+    {TargetFile:"app.lua",CommandLine:"no"},
+    {TargetFile:"app.lua",Unsandboxed:true}
+  ]) assert.equal(allowed(value),false);
+  assert.equal(allowed({TargetFile:"app.lua"},[{type:"diff",path:"../other"}]),false);
 });

@@ -1,5 +1,5 @@
 import {renderLayer} from "./layers.js";
-import { safeUrl, cleanPreviewRoute, buildPreviewIframeUrl, validPreviewMessage, sendPreviewControl, initPreview } from "./preview-channel.js";
+import { safeUrl, cleanPreviewRoute, buildPreviewIframeUrl, validPreviewMessage, sendPreviewControl, initPreview, navigatePreview } from "./preview-channel.js";
 import { studioPrefs, tabPrefs } from "./preferences.js";
 import {bindTransfer,previewTransfer} from "./table-transfer.js";
 import {showRunConsole} from "./run-console.js";
@@ -474,7 +474,7 @@ function syncPreviewIframeSrc(forceReload = false): void {
 
   if (forceReload || !iframe.hasAttribute("src") || lastPreviewIframeSrc !== target) {
     lastPreviewIframeSrc = target;
-    iframe.src = urlWithNonce;
+    navigatePreview(iframe, urlWithNonce);
   }
 }
 

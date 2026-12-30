@@ -3,7 +3,7 @@ import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
 import { firefox, type WebSocketRoute } from "playwright-core";
 import { normalizeThemeTokens, THEME_PRESETS, renderThemeCss } from "../src/shared/theme-presets.js";
-import { safeUrl, cleanPreviewRoute, initPreview, validPreviewMessage } from "../src/web/preview-channel.js";
+import { safeUrl, cleanPreviewRoute, initPreview, validPreviewMessage, navigatePreview } from "../src/web/preview-channel.js";
 import { preferences } from "../src/web/preferences.js";
 import { ApiError, requestJson } from "../src/web/api.js";
 import { normalizeWsEvent } from "../src/web/socket.js";
@@ -25,6 +25,8 @@ test("Route URLs stay local and never display preview credentials", () => {
   assert.ok(validPreviewMessage(frame,event));
   assert.ok(!validPreviewMessage(frame,{...event, origin:"https://else.invalid"} as MessageEvent));
   assert.ok(!validPreviewMessage(frame,{...event, source:null} as MessageEvent));
+  navigatePreview(frame, "/static/journal/spring.html");
+  assert.ok(!validPreviewMessage(frame,event), "late ready from the previous page must not reset the article route");
   initPreview(frame);
   assert.ok(!validPreviewMessage(frame,event));
 });

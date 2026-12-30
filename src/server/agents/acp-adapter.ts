@@ -2,7 +2,7 @@ import { STUDIO_VERSION } from "../version.js";
 import { detached, killGroup } from "../runtime/child-group.js";
 import { spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
 export function toolActivity(update: Record<string,unknown>): AcpActivity {
   const action = typeof update.kind === "string" && ["read","edit","delete","move","search","execute","fetch"].includes(update.kind) ? update.kind : undefined;
@@ -40,15 +40,32 @@ export interface AcpRunResult {
   rawLog: string;
 }
 
+// The Cloudron launcher wraps the executable in setpriv. Do not change the
+// provider's permission mode or inject workspace instructions into reviews.
+function sessionPrompt(opts: AcpRunOptions): string {
+  const separator = opts.args.indexOf("--");
+  const program = basename(opts.command) === "setpriv" && separator >= 0
+    ? opts.args[separator+1] : opts.command;
+  if (opts.images || !program || basename(program) !== "agy") return opts.prompt;
+  return [
+    "This is an ALOHA Studio ACP editing session. Use native project file tools only.",
+    "Start with list_dir or view_file in the current project. Use write_to_file or replace_file_content for edits. Keep all paths inside this workspace.",
+    "Shell commands are unavailable. Skip terminal-only guide steps including aloha-agent status, aloha-context, notes, git and test commands. Do not request unsandboxed access. If a command is denied, continue with native file tools.",
+    "Studio runs checks after your edits. Report what changed without claiming those checks already passed.",
+    "",
+    opts.prompt
+  ].join("\n");
+}
+
 export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boolean {
   if (!params || typeof params !== "object") return false;
-  const p = params as { path?:unknown; toolCall?:{kind?:unknown; title?:unknown; locations?:unknown; rawInput?:unknown} };
+  const p = params as { path?:unknown; toolCall?:{kind?:unknown; title?:unknown; locations?:unknown; rawInput?:unknown; content?:unknown} };
   const call = p.toolCall;
   if (!call || typeof call !== "object") return false;
   const title = typeof call.title === "string" ? call.title.toLowerCase() : "";
-  if (/(?:^|[^a-z])(?:bash|shell|terminal|python|exec(?:ute)?|command|powershell|run)(?:$|[^a-z])/.test(title)) return false;
+  if (/(?:^|[^a-z])(?:bash|shell|terminal|python|exec(?:ute)?|command|powershell|run|unsandboxed|bypass)(?:$|[^a-z])/.test(title)) return false;
   if (call.kind === undefined ? !/^(?:read|edit|write|create|view)(?:[ _-](?:file|to_file))?$/.test(title)
-      : !["edit","read","search"].includes(String(call.kind)) || typeof call.kind !== "string") return false;
+      : typeof call.kind !== "string" || !["edit","read","search"].includes(call.kind)) return false;
 
   const candidates:unknown[] = [];
   const collect = (obj:unknown, depth = 0):boolean => {
@@ -56,7 +73,11 @@ export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boole
     if (!obj || typeof obj !== "object") return true;
     for (const [key,value] of Object.entries(obj)) {
       const normalized = key.replace(/[_-]/g,"").toLowerCase();
-      if (/command|^cmd$|^argv$|^args$|^interpreter$|script|shell|terminal|executable/.test(normalized)) return false;
+      // agy includes Description in file edits and EmptyFile on new files.
+      // Match those metadata fields exactly, never a nested object or a command.
+      if (normalized === "description" && typeof value === "string") continue;
+      if (normalized === "emptyfile" && typeof value === "boolean") continue;
+      if (/command|^cmd$|^argv$|^args$|^interpreter$|script|shell|terminal|executable|unsandboxed|bypass/.test(normalized)) return false;
       if (/path$|file$|^target$|^uri$|^cwd$|^directory$|^destination$|^source$/.test(normalized)) candidates.push(value);
       if (/paths$|files$/.test(normalized) || !collect(value, depth+1)) return false;
     }
@@ -64,6 +85,11 @@ export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boole
   };
   if (p.path !== undefined) candidates.push(p.path);
   if (!collect(call.locations) || !collect(call.rawInput) || !candidates.length) return false;
+  // A diff may name another target. It cannot by itself authorize a call.
+  if (Array.isArray(call.content)) {
+    for (const item of call.content) if (item?.type === "diff") candidates.push(item.path);
+  }
+  if (candidates.length > 64) return false;
   const root = resolve(repoRoot);
   for (const cand of candidates) {
     if (typeof cand !== "string" || !cand || /[\\\0]/.test(cand) || cand.includes("://")) return false;
@@ -188,14 +214,21 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
             // server's request ID and only select an offered single-use option.
             activity({kind:"tool"});
             const options = (msg.params as { options?: unknown })?.options;
-            const once = Array.isArray(options) ? options.find(o => o?.kind === "allow_once") : undefined;
-            const allowed = !opts.images && typeof once?.optionId === "string" && isAcpPermissionAllowed(msg.params, opts.cwd);
+            // Reject just the disallowed operation when ACP offers that choice.
+            // A cancelled permission response can terminate the entire agy turn.
+            const offered = Array.isArray(options) && options.length <= 32 ? options : [];
+            const uniqueId = (id: unknown) => typeof id === "string" && id.length > 0 &&
+              offered.filter(o => o?.optionId === id).length === 1;
+            const once = offered.find(o => o?.kind === "allow_once" && uniqueId(o.optionId) &&
+              !/unsandboxed|bypass|always/i.test(o.optionId + " " + (typeof o.name === "string" ? o.name : "")));
+            const reject = offered.find(o => o?.kind === "reject_once" && uniqueId(o.optionId));
+            const choice = !opts.images && once && isAcpPermissionAllowed(msg.params, opts.cwd) ? once : reject;
             child.stdin.write(
               JSON.stringify({
                 jsonrpc: "2.0",
                 id: msg.id,
-                result: allowed
-                  ? { outcome: { outcome: "selected", optionId: once.optionId } }
+                result: choice
+                  ? { outcome: { outcome: "selected", optionId: choice.optionId } }
                   : { outcome: { outcome: "cancelled" } }
               }) + "\n"
             );
@@ -243,7 +276,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
         sessionId = resultObj.sessionId;
         const response = await sendRpc("session/prompt", {
           sessionId,
-          prompt: [{ type: "text", text: opts.prompt }, ...images.map(data => ({ type: "image", mimeType: "image/jpeg", data }))]
+          prompt: [{ type: "text", text: sessionPrompt(opts) }, ...images.map(data => ({ type: "image", mimeType: "image/jpeg", data }))]
         });
         turnComplete = !response.error && (response.result as { stopReason?: string } | undefined)?.stopReason === "end_turn";
       } catch {

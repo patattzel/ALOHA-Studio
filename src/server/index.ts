@@ -860,9 +860,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     let stopped = false;
     // Explicit guest imports and filesystem notifications share the same timers.
     // A workspace lock can mask a file event, and recursive watch is optional.
-    function queueWorkspaceChange(external: boolean) {
+    function queueWorkspaceChange(external: boolean, importedAsset = false) {
       if (stopped) return;
-      if (!external) orchestrator.noteWrite();
+      if (!external && !importedAsset) orchestrator.noteWrite();
       const revision = ++editRevision;
       // Preview refresh and release checks have different costs. A managed
       // run checkpoints itself at turn end. A terminal has no turn protocol.
@@ -989,7 +989,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         // CLI writes during a check invalidate its frozen tree. Queue the newest
         // revision behind that check, even when the earlier preview is broken.
         if (!/\.(?:lua|etlua|css|js|mjs|html|svg|sql|json|png|jpe?g|webp|woff2?)$/i.test(name)) return;
-        queueWorkspaceChange(!orchestrator.isBusy() || timeMachine.isChecking);
+        queueWorkspaceChange(!orchestrator.isBusy() || timeMachine.isChecking, name.startsWith("static/migrated/"));
       });
     } catch {
       // ignore if recursive watch unsupported

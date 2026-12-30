@@ -400,8 +400,11 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     const adminAfterMail = await reqWithJar(`${platform.liveUrl}/admin`, adminJar);
     assert.doesNotMatch(adminAfterMail.text, /Soundcheck Time Confirmed/);
     const previewDb = new DatabaseSync(join(dataDir, "app", "preview", "test.db"), { readOnly: true });
-    assert.equal(previewDb.prepare("SELECT count(*) AS n FROM announcements WHERE title LIKE '%Soundcheck Time Confirmed%'").get()?.n, 1);
-    previewDb.close();
+    try {
+      // The preview worker can still be closing a WAL writer after mail delivery.
+      previewDb.exec("PRAGMA busy_timeout=5000");
+      assert.equal(previewDb.prepare("SELECT count(*) AS n FROM announcements WHERE title LIKE '%Soundcheck Time Confirmed%'").get()?.n, 1);
+    } finally { previewDb.close(); }
 
     // 7. Data Inspector & Zero-Cost Appearance Update
     const usersApi = await reqWithJar(`${platform.studioUrl}/api/data/users`, studioJar);
