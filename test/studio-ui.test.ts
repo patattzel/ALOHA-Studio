@@ -80,6 +80,8 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     const bundles:string[] = [];
     let socket: WebSocketRoute | undefined;
     const frames:string[] = [];
+    let submissions = 0;
+    let runningChecks = 0;
     const config = {
       siteName:"Private fixture", onboarded:false, accessMode:"only_me", starterId:"blank", safeMode:true,
       publishMode:"safe", studioOriginUrl:origin, liveOriginUrl:origin, allowedInternalHosts:[],
@@ -117,7 +119,14 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
         if(path==="/api/skills/content")return route.fulfill({json:{content:"Original"}});
         if(path==="/api/skills" && request.method()==="PUT") return route.fulfill({status:409,json:{error:"Fixture failure"}});
         if(path==="/api/skills")return route.fulfill({json:{skills:[],hasAgentsMd:true}});
-        if(path==="/api/quality/status")return route.fulfill({json:{phase:"idle"}});
+        if(path==="/api/tests/run"){
+          submissions++;
+          return route.fulfill({status:524,contentType:"text/html",body:"Timeout"});
+        }
+        if(path==="/api/quality/status"){
+          if(submissions) runningChecks++;
+          return route.fulfill({json:{phase:submissions?"running":"idle"}});
+        }
         return route.fulfill({status:404,json:{error:"Unavailable"}});
       }
       if(request.headers()["x-aloha-tab"])issues.push("Unexpected tab header");
@@ -161,6 +170,15 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     await page.keyboard.press("Escape");
     await page.waitForSelector("#skill-editor-textarea",{state:"detached"});
     assert.equal(await page.evaluate(()=>document.activeElement?.id),"btn-wb-skills");
+    const refreshed=page.waitForResponse(r=>r.url().endsWith("/api/quality/status") && runningChecks>=2);
+    await page.click("#btn-test-draft");
+    await page.waitForSelector("#quality-report .tests-summary[data-phase=running]");
+    await page.locator("#quality-report .tests-summary").getByText("Draft in progress…").waitFor();
+    await refreshed;
+    assert.ok(runningChecks>=2);
+    assert.equal(await page.locator(".tests-notice").textContent(),"");
+    assert.equal(submissions,1);
+    await page.click("#close-tests");
     await page.click('[data-nav-tab="settings"]');
     await page.fill("#settings-site-name","Draft name");
     assert.ok(socket);

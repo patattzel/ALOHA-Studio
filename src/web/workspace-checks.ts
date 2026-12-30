@@ -59,6 +59,7 @@ export class WorkspaceChecks {
       this.problem = "Could not load test status. Reconnect and try again.";
     }
     this.paint();
+    return this.status.phase;
   }
 
   async run(action: Action) {
@@ -71,8 +72,11 @@ export class WorkspaceChecks {
     try {
       await studioApi.testDraft(action === "repair", action === "repair" ? this.status.date : undefined);
     } catch (e) {
-      await this.refresh();
+      const phase = await this.refresh();
       const msg = e instanceof Error ? e.message : "Could not complete checks.";
+      // The proxy can close the POST while the server is still checking.
+      // Follow the authoritative status without submitting a second repair.
+      if (phase === "running") return;
       if (this.status.detail !== msg.slice(0, 220)) this.problem = msg;
     } finally {
       this.pending = undefined;
