@@ -4278,6 +4278,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
         <section class="card card-pad live-control" aria-label="Live version">
           <div>
             <h2 class="card-title">${icon(held ? "lock" : "globe", 15)} ${held ? "Live version held" : "Live for visitors"}</h2>
+            ${live ? `<details class="checkpoint-files"><summary>Version details</summary><code>${escapeHtml(live.slice(0, 7))}</code></details>` : ""}
             <p class="card-desc">${held
               ? "Edits stay in preview. Releasing the hold leaves this version live until the next publication."
               : "Hold the live version to pause automatic publishing and rollbacks. Your draft stays editable."}</p>
