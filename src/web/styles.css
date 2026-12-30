@@ -3638,6 +3638,9 @@ a:hover {
 .studio-confirm p { margin: 0 0 22px; line-height: 1.55; overflow-wrap: anywhere; }
 .studio-confirm .toolbar-row { justify-content: end; }
 .studio-confirm button { min-height: 42px; }
+.studio-confirm details { margin-block: 14px; overflow-wrap: anywhere; }
+.studio-confirm summary { cursor: pointer; text-decoration: underline; }
+#preview-embeds .ui-grow { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
 .settings-panel { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--page-gap); }
 .settings-nav { align-self: start; max-width: 100%; flex-wrap: wrap; }
 .settings-nav button { min-height: 36px; }

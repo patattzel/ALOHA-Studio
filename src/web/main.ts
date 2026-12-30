@@ -10,6 +10,8 @@ import { showEditorial,type Task } from "./editorial.js";
 import { inferResearch } from "../shared/research.js";
 import { formatSafeRichText } from "./chat-markdown.js";
 import { showPageDetails } from "./page-details.js";
+import { previewPlayer } from "./preview-player.js";
+import { embedSettings, mountEmbeds } from "./preview-embeds.js";
 import { openTextEditor } from "./inline-text.js";
 import { chatFiles } from "./chat-files.js";
 import { bindAction, bindDirectAi, directAi, keepSettings, selectSettings, settingsTabs, type SettingsSection } from "./settings.js";
@@ -416,6 +418,19 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (!iframe || !validPreviewMessage(iframe, event)) return;
   const data = event.data as Record<string, unknown>;
 
+  if (data.type === "aloha:player") {
+    if (!state.pickerEnabled && !textMode) void previewPlayer(data, isStudioAdmin() ? url => {
+      settingsSection = "site";
+      switchPrimaryTab("settings");
+      const input = document.querySelector<HTMLInputElement>("#embed-url");
+      if (input) {
+        input.value = url;
+        input.focus();
+        input.scrollIntoView({block:"center"});
+      }
+    } : undefined);
+    return;
+  }
   if (data.type === "aloha:text" && textMode && canEdit()) {
     if (!data.selection) {
       addToast("Select a single heading, label or paragraph. For mixed content use Pick Element.");
@@ -4115,6 +4130,7 @@ function renderShareAiTab(main: HTMLElement): void {
           </div>
         </section>
 
+        ${isStudioAdmin() ? embedSettings : ""}
         <section class="card card-pad site-defaults">
           <h2 class="card-title">Site settings</h2>
           <div class="settings-pair">
@@ -4308,6 +4324,7 @@ function renderShareAiTab(main: HTMLElement): void {
     addToast(data.agentConfig ? "Direct API selected." : "Budget saved.", "success");
   });
   if (!existing) {
+    mountEmbeds(main);
     mountQuality(main, escapeHtml);
     mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
     const opsPanelsHost = main.querySelector<HTMLElement>("#site-ops-panels");

@@ -16,24 +16,35 @@ export function migrationStages(checks: MigrationCheck[]) {
   const paths = Array.from(new Set(checks.map(c=>c.path)));
   if (paths.length < 4 || checks.some(c=>c.gate)) return [];
   const forms = new Set(checks.filter(c => c.form || c.trap || c.trapLabel || c.trapTiming).map(c => c.path));
-  const timed = new Set(checks.filter(c => c.trapTiming).map(c => c.path));
+  // Older saved checks only recorded the presence of the original timing field.
+  const controls = checks.flatMap(c => (c.formProtection ?? [{
+    trap: c.trap || c.trapLabel ? "website" : undefined, timing: c.trapTiming ? "form_start" : undefined
+  }]).map(control => ({path:c.path, ...control})));
+  const timed = new Set(controls.filter(c => c.timing).map(c => c.path));
+  const timingNames = [...new Set(controls.map(c=>c.timing).filter(Boolean))].join(", ");
+  const trapNames = [...new Set(controls.map(c=>c.trap).filter(Boolean))].join(", ");
+  const protectedFields = (path:string) => controls.filter(c=>c.path===path).map(c=>
+    (c.trap ? " Preserve the empty offscreen trap "+c.trap+" and its original label." : "") +
+    (c.timing ? (c.trap ? (c.timingFirst ? " Before" : " After")+" the empty offscreen trap render" : " Render")+
+      " an enabled hidden "+c.timing+" with fresh server epoch milliseconds in its original form position." : "")).join("");
   const navigation = checks.some(check => check.menu) ? [
     "Use one native mobile menu button with aria-controls and synchronized aria-expanded.",
     "Use one visibility mechanism for its panel. With Alpine x-show, use x-cloak for initial loading and never a static hidden class or hidden attribute. Keep the desktop breakpoint separate.",
     "At 375px a tap must reveal clickable links. A second tap must remove them from keyboard navigation."
   ].join(" ") : "";
   const backend = [
-    "Put validation, time comparison, and parameter binding into a small, pure lib/contact.lua module. Pass the current time and the database as function arguments. It must also work in standalone LuaJIT with no ngx, Lapis, application setup, global changes or runtime-only dependencies. Call these functions from app.lua.",
-    "Wire approved forms to local POST handlers. Validate _csrf, fields, required consent and spam traps before any write or notification. Preserve input on errors. Confirm only a successful save.",
-    ...(timed.size ? ["For form_start on "+JSON.stringify([...timed])+", reject premature posts server-side. Respect the specified minimum (default 4 seconds)."] : []),
+    "Put validation and parameter binding into a small Lua module named for the form, for example a pure lib/contact.lua for contact requests. Pass the database and any required clock as function arguments. It must also work in standalone LuaJIT with no ngx, Lapis, application setup, global changes or runtime-only dependencies. Call these functions from app.lua.",
+    "Wire approved forms to local POST handlers. Validate _csrf, fields and required consent before any write or notification. Preserve input on errors. Confirm only a successful save.",
+    ...(trapNames ? ["Reject filled offscreen fields before storage or notification only on their original forms ("+trapNames+")."] : []),
+    ...(timed.size ? ["For "+timingNames+" on "+JSON.stringify([...timed])+", reject premature posts server-side only for the corresponding forms. Respect the specified minimum (default 4 seconds)."] : []),
     "For storage create matching SQLite and PostgreSQL columns and keys idempotently. Preserve data. Use SQL NULL for absent nullable fields. Bind creation timestamps explicitly as UTC with os.date('!%Y-%m-%dT%H:%M:%SZ') for transfer to TIMESTAMPTZ."
   ].join(" ");
   const browser = [
     "Keep browser and server validation aligned. Display inline errors even for empty required fields, without relying on native validation bubbles. Match each approved form's action, _csrf, field names and error and success states to the actual POST handler. Keep unconfigured forms inactive.",
-    ...(timed.size ? ["On "+JSON.stringify([...timed])+" capture valid FormData first, prevent duplicates and wait only the remaining time since opening before sending once. Match the server minimum (default 4 seconds). Show progress after 650 ms. Clear timers and unlock on completion."] : [])
+    ...(timed.size ? ["On "+JSON.stringify([...timed])+" capture valid FormData first, prevent duplicates and wait only the remaining time since opening before sending once, only for forms with the documented timing field. Match the server minimum (default 4 seconds). Show progress after 650 ms. Clear timers and unlock on completion."] : [])
   ].join(" ");
-  const luaTests = "Test validation and synthetic inserts with and without optional values and the UTC suffix in standalone LuaJIT. Mock both database dialects by passing plain Lua tables into the same lib.contact functions as app.lua. Use require('lib.contact') directly. The runner already sets the module path. Never import the entire application, change package.path, package.preload or package.loaded, edit globals, read files or use os.getenv. No OpenResty, Lapis or external dependencies in offline tests." +
-    (timed.size ? " Test immediate rejection for form_start and acceptance after the minimum without sleeping." : "");
+  const luaTests = "Test validation and synthetic inserts with and without optional values and the UTC suffix in standalone LuaJIT. Mock both database dialects by passing plain Lua tables into the same module functions as app.lua. Import the actual form module directly, for example require('lib.contact') for contact requests. The runner already sets the module path. Never import the entire application, change package.path, package.preload or package.loaded, edit globals, read files or use os.getenv. No OpenResty, Lapis or external dependencies in offline tests." +
+    (timed.size ? " Test immediate rejection for "+timingNames+" and acceptance after the minimum without sleeping." : "");
   const sqlTests = "Test SQLite storage with and without optional values. Browser rows already exist. Immediately assert only your own synthetic row after each insert.";
   const coverage = paths.length <= 10
     ? "Give each listed path its own ui-checks.json entry where space permits, even if linked elsewhere."
@@ -59,7 +70,7 @@ export function migrationStages(checks: MigrationCheck[]) {
     ["Building shared layout", "Implement shared files ONLY: app.lua GET routes (list below), 404 handling, reusable metadata (use the request origin and supplied site settings, never process environment or secrets), layout, responsive navigation and CSS. Remove starter content and fix overlapping mobile links. At 320–768px give standalone actions, header and footer links, menu toggles and checkbox labels at least 44px of clickable height and width. Use inline-flex with wrapping where appropriate. Keep the header in normal flow (no sticky or fixed positioning) so it never covers breadcrumbs, anchors or form controls on long pages. Hide collapsed mobile navigation with display:none so it is excluded from keyboard navigation. Allow grid and flex children to shrink with min-width:0. Use the document language, responsive type and natural hyphenation for long headings without clipping or splitting off single letters. "+navigation+" Use render names matching the per-page filenames. Leave page templates, storage and tests to the following turns."],
     ...paths.map((path,i)=>["Building page "+(i+1)+"/"+paths.length+" "+path,
       "Implement ONLY the complete page for "+path+". Read app.lua and layout first. Write its full view and necessary page metadata. Verify routes and assets. Preserve shared interfaces and all other pages. Keep form controls, _csrf, field errors and stable selectors. Leave storage and tests to later turns." +
-      (timed.has(path) ? " After the empty offscreen trap render an enabled hidden form_start with fresh server epoch milliseconds." : "")]),
+      protectedFields(path)]),
     ...finish
   ];
   return steps.map(([label,task],i)=>({label, page:paths[i-1] as string|undefined, instruction:

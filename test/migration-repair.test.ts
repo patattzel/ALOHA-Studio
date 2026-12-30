@@ -80,7 +80,7 @@ test("Check new Lua tests before locking them, without running their code or quo
     const issues=await preflightImportChecks([],()=>code,true);
     assert.equal(issues.length,1,code);
     assert.match(issues[0],/tests\/kernbox.lua failed validation/);
-    assert.doesNotMatch(issues[0],/sensitive/);
+    assert.doesNotMatch(issues[0],/sensitive|lib\.contact/);
   }
   assert.deepEqual(await preflightImportChecks([],()=>safe,true),[]);
   await assert.rejects(preflightImportChecks([],()=>{throw Error("Unsafe workspace file.");},true),/Unsafe workspace file/);

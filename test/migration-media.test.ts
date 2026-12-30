@@ -471,6 +471,24 @@ test("Import only referenced static Astro URLs and offer separate consent-gated 
   assert.ok(linksOnly.includes(watch) && !linksOnly.includes(embed));
 });
 
+test("Migration normalises supported video addresses and asks for declared click-to-load controls", async () => {
+  const html = [
+    '<iframe src="https://www.youtube.com/embed/aZ_3-678901"></iframe>',
+    '<button data-aloha-player-url="https://player.vimeo.com/video/1234">Play</button>',
+    '<button data-aloha-player data-src="https://player.vimeo.com/video/42?token=secret">Bad</button>',
+    '<a href="https://www.youtube.com/watch?v=aZ_3-678901">Watch</a>',
+  ].join("");
+  const report = await inspectArchive(fixture(logo,html));
+  const links = report.externalLinks!;
+  assert.deepEqual(links.filter(l=>l.kind==="player").map(l=>l.url), [
+    "https://www.youtube-nocookie.com/embed/aZ_3-678901", "https://player.vimeo.com/video/1234"
+  ]);
+  assert.ok(links.some(l=>l.url==="https://www.youtube.com/watch?v=aZ_3-678901" && !l.kind));
+  const prompt = migrationPrompt(report.reference, [], [], true, links);
+  assert.match(prompt, /data-aloha-player-url/);
+  assert.doesNotMatch(prompt, /token=secret|youtube\.com\/embed/);
+});
+
 test("Astro class templates retain literal utilities and boolean prop defaults without executing expressions", async () => {
   const extra = '<a class={`px-3 font-medium ${check(path) ? "text-green" : "text-red"}`}>Page</a>';
   const component = '---\nconst { centered = true, filled = false } = Astro.props;\n---\n' +
@@ -677,6 +695,30 @@ test("SQL advice checks only the new row after six synthetic form submissions", 
   }
 });
 
+test("Archive anti-spam controls retain names and relative order only inside their actual forms", async () => {
+  const extra = '<input type="hidden" name="form_start" value="outside-canary">' +
+    '<form><input type="hidden" name="formStartedAt" value="private-canary">' +
+    '<div aria-hidden="true"><label for="field">Leave empty</label><input id="field" name="company_url" tabindex="-1" value="private-canary"></div></form>' +
+    '<form><span><input type="hidden" name="form-start-time"></span></form>' +
+    '<form><div aria-hidden="true"><input name="botcheck" tabindex="-1"><input type="hidden" name="hp_time"></div></form>' +
+    '<form><input type="hidden" name="timestamp"><input type="hidden" name="form_start_token">' +
+    '<input type="hidden" name="form_time" disabled><input type="text" name="form_start"></form>';
+  const report = await inspectArchive(fixture(logo,extra));
+  assert.doesNotMatch(JSON.stringify(report), /canary|form_start|form_time/);
+  const check = report.checks?.find(c=>c.path==="/about");
+  assert.equal(check?.trapTiming,true);
+  assert.deepEqual(check?.formProtection,[
+    {timing:"formStartedAt",trap:"company_url",label:"Leave empty",timingFirst:true},
+    {timing:"form-start-time"},
+    {trap:"botcheck",timing:"hp_time"}
+  ]);
+  const onlyTime = await inspectArchive(fixture(logo,'<form><input type="hidden" name="form_timestamp"></form>'));
+  const standalone = onlyTime.checks?.find(c=>c.path==="/about");
+  assert.equal(standalone?.trap,false);
+  assert.deepEqual(standalone?.formProtection,[{timing:"form_timestamp"}]);
+  assert.doesNotMatch(migrationPrompt(onlyTime.reference,[],[],true), /form_start|named website/);
+});
+
 test("Schema inventory keeps safe literal and bound facts without unrelated script data", async () => {
   const header = 'const structured = { "@context":"https://schema.org","@graph":[{"@type":"VideoObject","duration":"PT4M","url":"https://private.invalid/","token":"discard"}] }; const other={"name":"unrelated"};';
   const inline = '<script type="application/ld+json" set:html={JSON.stringify(structured)}></script>';
@@ -694,7 +736,7 @@ test("Schema inventory keeps safe literal and bound facts without unrelated scri
   assert.match(r.reference,/Spam trap/);
   const selected = [r.media![0].url];
   const plan = await upload(zip,selected,migrationPrompt(r.reference,[],[],true));
-  assert.deepEqual(plan.checks?.find(c=>c.path==="/about"),{path:"/about",schemas:["Article"],robots:false,menu:false,trap:true,form:true});
+  assert.deepEqual(plan.checks?.find(c=>c.path==="/about"),{path:"/about",schemas:["Article"],robots:false,menu:false,trap:true,form:true,formProtection:[{trap:"website"}]});
   assert.equal((await upload(zip,selected,migrationPrompt("Edited",[],[],true))).checks,undefined);
   assert.equal((await upload(zip,selected,migrationPrompt(r.reference,[],[],false))).checks,undefined);
   assert.equal(checkReason("UI checks failed 320px / Horizontal overflow 345px"),"Content extends past the screen at 320px.");

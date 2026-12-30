@@ -722,7 +722,7 @@ try {
         try {
         const response = await page.goto(origin + check.path,{timeout:5500});
         if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
-        const missing = await page.evaluate(({schemas, title, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, trapTiming, inheritHeading=[], player}) => {
+        const missing = await page.evaluate(({schemas, title, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, trapTiming, formProtection, inheritHeading=[], player}) => {
           const failures = [];
           if (title && !document.title.trim().includes(title.trim())) failures.push("missing original page title");
           if (gate && (!document.querySelector('form input[inputmode="numeric"],form input[type="password"]') ||
@@ -761,13 +761,31 @@ try {
             if (!h || getComputedStyle(h).color!==getComputedStyle(h.parentElement).color)
               failures.push("restore inherited h3 color");
           }
-          if (trapLabel || trapTiming) {
-            const trapInput = document.querySelector("form input:is([name=website],[name=honeypot],[name=botcheck],[name=company_url])");
-            if (trapLabel && ![...trapInput?.labels??[]].some(l=>l.textContent.trim()===trapLabel)) failures.push("restore original spam trap label");
-            const timing = trapInput?.form?.querySelector("input[name=form_start]");
-            if (trapTiming && (!timing || timing.type!=="hidden" || timing.disabled)) failures.push("restore hidden form_start field");
-            if (timing && !(trapInput.compareDocumentPosition(timing)&Node.DOCUMENT_POSITION_FOLLOWING))
-              failures.push("place original trap before form_start");
+          if (formProtection || trap || trapLabel || trapTiming) {
+            const forms = [...document.forms].map(form=>[...form.querySelectorAll("input")].filter(input=>input.form===form));
+            // Old plans used booleans and only recognized form_start.
+            for (const field of formProtection ?? [{label:trapLabel, timing:trapTiming && "form_start"}]) {
+              const needsTrap = formProtection ? !!field.trap : trap || trapLabel;
+              const matchesTrap = input => field.trap ? input.name===field.trap :
+                /^(website|honeypot|botcheck|company_url)$/.test(input.name);
+              const matchesTiming = input => input.name===field.timing && input.type==="hidden" && !input.matches(":disabled");
+              const candidates = forms.filter(inputs=>!needsTrap || inputs.some(matchesTrap));
+              if (needsTrap && !candidates.length) {
+                failures.push(field.label ? "restore original spam trap label" : "missing offscreen spam trap");
+                continue;
+              }
+              const inputs = candidates.find(inputs=>!field.timing || inputs.some(matchesTiming));
+              if (!inputs) { failures.push("restore hidden "+field.timing+" field"); continue; }
+              forms.splice(forms.indexOf(inputs),1);
+              if (!needsTrap) continue;
+              const input = inputs.find(matchesTrap);
+              if (input.value || input.matches(":disabled") || ((trap || field.trap) && input.tabIndex!==-1))
+                failures.push("restore empty offscreen spam trap");
+              if (field.label && ![...input.labels??[]].some(l=>l.textContent.trim()===field.label))
+                failures.push("restore original spam trap label");
+              if (field.timing && (inputs.findIndex(matchesTiming)<inputs.indexOf(input))!==!!field.timingFirst)
+                failures.push("place original trap "+(field.timingFirst ? "after " : "before ")+field.timing);
+            }
           }
           if (player) {
             const box = document.querySelector("[data-aloha-player]");
@@ -777,8 +795,6 @@ try {
             if (document.querySelector("iframe[src^='http'],iframe[src^='//']")) failures.push("external player loaded before consent");
           }
           if (robots && !document.querySelector('meta[name="robots" i]')?.content.trim()) failures.push("missing robots metadata");
-          if (trap && !document.querySelector('form input:is([name=website],[name=honeypot],[name=botcheck],[name=company_url])[tabindex="-1"]'))
-            failures.push("missing offscreen spam trap");
           if (menu && [...document.querySelectorAll("header button,nav button")].some(e =>
               e.getClientRects().length && /menu|menü|navigation/i.test([e.id,e.getAttribute("aria-label"),e.getAttribute("aria-controls")].join(" "))))
             failures.push("mobile menu button also visible at desktop width");

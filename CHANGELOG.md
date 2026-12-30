@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.7] - 2026-12-30
+
+- Let supported video players use their own origin after confirmation in Studio. The draft keeps its isolated sandbox.
+- Share player validation between imports and preview. Show the provider before connecting, omit the referrer and offer the matching public video page.
+- Explain blocked embeds in Preview. Admins can approve and revoke exact external HTTPS addresses under Settings → Site → Preview embeds.
+- Derive spam checks from the imported form fields and guide migrations to use supported app settings.
+
 ## [0.21.6] - 2026-12-30
 
 - In migrations with a mobile menu, test the opened links on a touch screen even when the project supplies its own browser journeys. Check that closing the menu hides the links again.

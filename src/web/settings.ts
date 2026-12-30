@@ -148,7 +148,7 @@ export function bindAction(target: HTMLElement | null, run: () => Promise<void>)
 export function keepSettings(main: HTMLElement) {
   const previous = main.querySelector<HTMLElement>(".settings-page");
   const top = previous?.parentElement?.scrollTop || 0;
-  const panels = previous?.querySelectorAll<HTMLElement>("#settings-tools,#settings-access") ?? [];
+  const panels = previous?.querySelectorAll<HTMLElement>("#settings-tools,#settings-access,#preview-embeds") ?? [];
   const fields = previous?.querySelectorAll<HTMLInputElement|HTMLSelectElement>("[data-edited][id]") ?? [];
   const focused = document.activeElement;
   return () => {

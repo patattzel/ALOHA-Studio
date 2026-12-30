@@ -79,3 +79,16 @@ test("Route coverage fits the browser budget without losing pages beyond ten", (
   assert.ok(eleven.includes('"/item-10"'));
   assert.match(eleven, /remaining paths via local links.*at most 10 journeys/);
 });
+
+test("A different timing name never adds a trap or delays another form", () => {
+  const plan = migrationStages([...withForm, {...routes[1], form:true, trapTiming:true, formProtection:[{timing:"formStartTime"}]}]);
+  const instructions = plan.map(s=>s.instruction).join(" ");
+  assert.doesNotMatch(instructions,/form_start|offscreen trap|website/);
+  assert.match(plan.find(s=>s.page==="/catalog")!.instruction,/hidden formStartTime/);
+  assert.doesNotMatch(plan.find(s=>s.page==="/request")!.instruction,/formStartTime/);
+  assert.match(plan.at(-5)!.instruction,/formStartTime on \["\/catalog"\]/);
+  assert.match(plan.at(-3)!.instruction,/immediate rejection for formStartTime/);
+  const trap = migrationStages([...routes, {...routes[1],form:true,trap:true,formProtection:[{trap:"botcheck"}]}]);
+  assert.match(trap.find(s=>s.page==="/catalog")!.instruction,/offscreen trap botcheck/);
+  assert.doesNotMatch(trap.map(s=>s.instruction).join(" "),/remaining time|form_start|website/);
+});

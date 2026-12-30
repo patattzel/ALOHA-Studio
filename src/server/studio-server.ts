@@ -11,6 +11,8 @@ import {editorDocument,validTab} from "./security/studio-tab.js";
 import {getTrustedClientIp} from "./app-router.js";
 import { editLiteral } from "./inline-text.js";
 import { parseFiles } from "./agents/chat-files.js";
+import { customEmbedUrl } from "../shared/video-player.js";
+import { validateOutboundUrl } from "./security/ssrf.js";
 import { defaultProjectName } from "../shared/migration.js";
 import {transferPreview} from "./table-transfer.js";
 import { inspectArchive, inspectSite, migrationBrand, readMigrationBuild } from "./agents/site-source.js";
@@ -387,6 +389,7 @@ export class StudioServer {
       /^\/research(\/|$)/.test(path) || (path==="/insights" && m!=="GET" && m!=="HEAD") ||
       path.toLowerCase().startsWith("/migration/") ||
       path === "/settings" ||
+      (path === "/preview/embeds" && m !== "GET" && m !== "HEAD") ||
       path === "/secrets" ||
       path === "/app-secrets" ||
       /^\/(publish|restore|data|mail|observability|self-heal|errors)(\/|$)/.test(path) ||
@@ -1752,6 +1755,44 @@ export class StudioServer {
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
       }
+    });
+
+    // Permissions belong to Studio, not the editable site, agent context or exports.
+    const embedKey = "preview.approvedEmbeds";
+    const permittedEmbed = (raw: unknown) => {
+      const url = customEmbedUrl(raw);
+      if (!url) return;
+      const host = new URL(url).hostname;
+      if ([this.options.getStudioOriginUrl(),this.options.getLiveOriginUrl()]
+        .some(origin => new URL(origin).hostname === host)) return;
+      return url;
+    };
+    const currentEmbeds = () => (this.options.eventsDb.getSetting<string[]>(embedKey) ?? [])
+      .filter(url => permittedEmbed(url) === url);
+    this.app.get("/api/preview/embeds", (_req, res) => {
+      res.set("Cache-Control","no-store").json({urls:currentEmbeds()});
+    });
+    this.app.put("/api/preview/embeds", async (req,res) => {
+      const {urls,previous} = req.body ?? {};
+      if (!Array.isArray(urls) || urls.length > 32 || !Array.isArray(previous) || previous.length > 32 ||
+          urls.some(u => typeof u !== "string" || permittedEmbed(u) !== u) || new Set(urls).size !== urls.length) {
+        res.status(400).json({error:"Use up to 32 unique public HTTPS embed addresses outside Studio and Live."});
+        return;
+      }
+      const unchanged = () => JSON.stringify(currentEmbeds()) === JSON.stringify(previous);
+      const conflict = () => res.status(409).json({error:"Another admin changed preview embeds. Reload settings and try again."});
+      if (!unchanged()) { conflict(); return; }
+      // DNS check only on additions. An unreachable host must remain removable.
+      const additions = urls.filter(url => !previous.includes(url));
+      try {
+        await Promise.all(additions.map(url => validateOutboundUrl(url)));
+      } catch {
+        res.status(400).json({error:"The new embed must resolve to a public host."});
+        return;
+      }
+      if (!unchanged()) { conflict(); return; }
+      this.options.eventsDb.setSetting(embedKey,urls);
+      res.set("Cache-Control","no-store").json({urls});
     });
 
     this.app.put("/api/preview/text", async (req,res) => {

@@ -102,3 +102,21 @@ test("The longer anti-spam wait applies only to a timed route", {timeout:60000},
     return true;
   });
 });
+
+test("Form comparison checks the original trap and timing field within the same form", {timeout:60000}, async () => {
+  const timing = '<input type="hidden" name="formStartTime">';
+  const trap = '<input name="company_url" tabindex="-1" hidden>';
+  const check = {path:"/next",schemas:[],trap:true,trapTiming:true,
+    formProtection:[{timing:"formStartTime",trap:"company_url",timingFirst:true}]};
+  const run = (fields:string) => journey("<main>Home</main>",{visible:"main"},[check],"<form>"+fields+"</form>");
+  await run(timing+trap);
+  await assert.rejects(run(trap+timing), /place original trap after formStartTime/);
+  await assert.rejects(run(timing+"</form><form>"+trap), /restore hidden formStartTime field/);
+  await assert.rejects(run(timing+trap.replace("hidden",'hidden value="canary"')), (err:any) => {
+    assert.match(err.stderr,/empty offscreen spam trap/);
+    assert.doesNotMatch(err.stderr,/canary/);
+    return true;
+  });
+  await journey("<main>Home</main>",{visible:"main"},[{...check,trap:false,formProtection:[{timing:"formStartTime"}]}],
+    "<form>"+timing+"</form>");
+});

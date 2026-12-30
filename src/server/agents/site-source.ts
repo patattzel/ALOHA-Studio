@@ -6,8 +6,9 @@ import { crc32 } from "node:zlib";
 import { fromBufferPromise, type Entry } from "yauzl";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { bundledInter, mediaExtension, mediaLimit, readMedia, type MediaFile } from "./migration-media.js";
-import { maxReference, rehearsalDecision, reviewedSource, type ExternalLink, type SourceReport } from "../../shared/migration.js";
+import { maxReference, rehearsalDecision, reviewedSource, type ExternalLink, type FormProtection, type SourceReport } from "../../shared/migration.js";
 import { ssrfSafeFetch } from "../security/ssrf.js";
+import { playerProviders, videoPlayer } from "../../shared/video-player.js";
 
 const MiB = 1024 * 1024;
 
@@ -104,16 +105,6 @@ function markup(name: string, text: string) {
   return text.replace(/<\?[\s\S]*?(?:\?>|$)|<%[\s\S]*?(?:%>|$)/g, " ");
 }
 
-// Only these player URLs can be suggested. Keep arbitrary query parameters,
-// remote thumbnails, scripts and provider secrets out of the brief.
-const srfVideo = /^https:\/\/www\.srf\.ch\/play\/(embed|tv\/[a-z0-9-]+\/video\/[a-z0-9-]+)\?urn=urn:srf:video:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-function playerUrl(url: string) {
-  return url.length <= 350 && (
-    srfVideo.exec(url)?.[1] === "embed" ||
-    /^https:\/\/(?:www\.youtube-nocookie\.com\/embed\/[\w-]{11}|player\.vimeo\.com\/video\/[0-9]{1,12})$/.test(url)
-  );
-}
-
 // Read only complete string literals used by a visible href or player src.
 // The same validation applies to resolved and ordinary HTML attributes.
 function astroDestinations(header: string) {
@@ -128,8 +119,8 @@ function astroDestinations(header: string) {
 // Reviewable anchor destinations only. Never follow these to gather content.
 function anchorLink(href: string, node: DefaultTreeAdapterMap["element"]): ExternalLink | undefined {
   if (href.length > 350) return;
-  const video = srfVideo.exec(href);
-  if (video ? video[1] === "embed" : !/^https:\/\/(?:[a-z\d-]+\.)+[a-z]{2,}(?:\/[a-z\d._~/-]*)?$/i.test(href)) return;
+  if (videoPlayer(href)) return;
+  if (!playerProviders.some(p => p.watch.test(href)) && !/^https:\/\/(?:[a-z\d-]+\.)+[a-z]{2,}(?:\/[a-z\d._~/-]*)?$/i.test(href)) return;
   if (
     /\.(?:local|internal|localhost|lan|home|onion)(?:\/|$)|\b(?:token|secret|password|reset|invite|auth|login|logout|unsubscribe)\b/i.test(
       href,
@@ -196,7 +187,8 @@ function extract(source: Source) {
   let schemas: string[] = [];
   const order: number[] = [];
   const refs = new Set<string>();
-  let trapLabel = "", trapTiming = false, scrollTable = false, gate = false;
+  const protections: FormProtection[] = [];
+  let scrollTable = false, gate = false;
   const postGateLinks = new Set<string>();
   let hasPublicLink = false;
   const inheritHeading: string[] = [];
@@ -309,9 +301,9 @@ function extract(source: Source) {
     lines.push(...schemas);
     const root = parse(html);
     type Node = DefaultTreeAdapterMap["node"];
-    const stack: [Node, string, number][] = [[root, "", 0]];
+    const stack: [Node, string, number, FormProtection?][] = [[root, "", 0]];
     while (stack.length) {
-      const [node, parent, depth] = stack.pop()!;
+      const [node, parent, depth, form] = stack.pop()!;
       if ("value" in node) {
         if (parent === "textarea") continue;
         if (parent === "style") {
@@ -332,25 +324,32 @@ function extract(source: Source) {
       const tag = "tagName" in node ? node.tagName : "";
       if ("attrs" in node) {
         const attr = (key: string) => node.attrs.find((a) => a.name === key)?.value ?? "";
-        // Describe only offscreen anti-spam controls, never arbitrary hidden content or values.
-        if (tag === "div" && attr("aria-hidden") === "true" && node.childNodes.some(c =>
-          "tagName" in c && c.tagName === "input" &&
-          c.attrs.some(a => a.name === "tabindex" && a.value === "-1") &&
-          c.attrs.some(a => a.name === "name" && /^(website|honeypot|botcheck|company_url)$/.test(a.value))))
-        {
-          const form = node.parentNode;
-          if (form && "tagName" in form && form.tagName === "form")
-            trapTiming ||= form.childNodes.slice(form.childNodes.indexOf(node) + 1).some(c =>
-              "tagName" in c && c.tagName === "input" &&
-              c.attrs.some(a=>a.name==="name" && a.value==="form_start") &&
-              c.attrs.some(a=>a.name==="type" && a.value==="hidden"));
-          const label = node.childNodes.find(c => "tagName" in c && c.tagName === "label" &&
-            c.attrs.some(a=>a.name==="for" && /^(website|honeypot|botcheck|company_url)$/.test(a.value)));
-          const text = label && "childNodes" in label && label.childNodes.find(c=>"value" in c);
-          if (text && "value" in text && /^[\p{L} .-]{1,60}$/u.test(text.value)) trapLabel = clean(text.value);
-          lines.push("Spam trap: offscreen empty website field, tabindex -1, aria-hidden, autocomplete off" + (trapLabel ? ", label " + trapLabel : ""));
+        // Inspect only recognized field names, never hidden values. The normal
+        // traversal skips aria-hidden wrappers, so inspect their inputs here.
+        const offscreen = attr("aria-hidden") === "true";
+        if (form && (tag === "input" || offscreen)) {
+          for (const input of tag === "input" ? [node] : node.childNodes) {
+            if (!("tagName" in input) || input.tagName !== "input" ||
+                input.attrs.some(a=>a.name==="disabled" || a.name==="form")) continue;
+            const field = (key:string) => input.attrs.find(a=>a.name===key)?.value ?? "";
+            const fieldName = field("name");
+            if (!form.timing && field("type").toLowerCase()==="hidden" &&
+                /^_?(?:form[-_]?(?:start(?:ed)?(?:[-_]?(?:at|ms|time|timestamp))?|(?:loaded|rendered)[-_]?at|time|timestamp|ts)|(?:hp|honeypot)[-_]?(?:start|time|timestamp))$/i.test(fieldName)) {
+              form.timing = fieldName;
+              lines.push("Hidden timing field " + fieldName);
+            }
+            if (form.trap || !offscreen || field("tabindex")!=="-1" || !/^(text|url)$/i.test(field("type") || "text") ||
+                !/^(website|honey[-_]?pot|bot[-_]?check|company[-_]?url)$/i.test(fieldName)) continue;
+            form.trap = fieldName;
+            if (form.timing) form.timingFirst = true;
+            const id = field("id") || fieldName;
+            const label = node.childNodes.find(c => "tagName" in c && c.tagName === "label" &&
+              c.attrs.some(a=>a.name==="for" && a.value===id));
+            const text = label && "childNodes" in label && label.childNodes.find(c=>"value" in c);
+            if (text && "value" in text && /^[\p{L} .-]{1,60}$/u.test(text.value)) form.label = clean(text.value);
+            lines.push("Spam trap: offscreen empty "+fieldName+" field, tabindex -1, aria-hidden, autocomplete off" + (form.label ? ", label " + form.label : ""));
+          }
         }
-        if (tag === "input" && attr("type")==="hidden" && attr("name")==="form_start") lines.push("Hidden timing field form_start");
         if (tag === "footer") footerSpacing.push(...visualClasses(attr("class")).split(" ").filter(t=>/^(pt|pb|mt|mb)-\d+$/.test(t)));
         if (tag === "table" && "parentNode" in node && node.parentNode && "attrs" in node.parentNode &&
           node.parentNode.attrs.some(a=>a.name==="class" && /\boverflow-x-(auto|scroll)\b/.test(a.value))) {
@@ -382,13 +381,14 @@ function extract(source: Source) {
           attr("aria-hidden") === "true"
         )
           continue;
-        if (tag === "iframe") {
-          const url = destination(attr("src"));
-          if (externalLinks.length < 64 && playerUrl(url) && !node.attrs.some(a => a.name === "srcdoc")) {
+        if (tag === "iframe" || attr("data-aloha-player-url") ||
+            (node.attrs.some(a => a.name === "data-aloha-player") && attr("data-src"))) {
+          const player = videoPlayer(destination(attr("data-aloha-player-url") || attr("data-src") || attr("src")));
+          if (externalLinks.length < 64 && player && !node.attrs.some(a => a.name === "srcdoc")) {
             const title = clean(attr("title")).slice(0, 100);
-            externalLinks.push({ label: title && !/[{}]/.test(title) ? title : "Video", url, kind: "player" });
+            externalLinks.push({ label: title && !/[{}]/.test(title) ? title : "Video", url: player.src, kind: "player" });
           }
-          continue;
+          if (tag === "iframe") continue;
         }
         if (/\.astro$/i.test(name) && ["banner", "hero", "calltoaction", "cta"].includes(tag)) {
           for (const key of ["title", "subtitle", "text", "buttontext", "url"]) {
@@ -468,7 +468,9 @@ function extract(source: Source) {
           sheets.add(attr("href"));
         if (attr("style")) style(attr("style"));
       }
-      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push([node.childNodes[i], tag, depth + 1]);
+      const activeForm = tag === "form" ? {} : form;
+      if (tag === "form" && activeForm) protections.push(activeForm);
+      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push([node.childNodes[i], tag, depth + 1, activeForm]);
     }
   }
   return {
@@ -479,7 +481,7 @@ function extract(source: Source) {
     sheets,
     forms,
     postGateLinks, hasPublicLink,
-    layout: [...layout], gate, trapLabel, trapTiming, scrollTable, inheritHeading, footerSpacing, contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
+    layout: [...layout], gate, protections: protections.filter(p=>p.trap || p.timing).slice(0,16), scrollTable, inheritHeading, footerSpacing, contactComponent, usesLayout, usesCrumbs, usesSeo, schemas,
     order,
     body: [
       ...lines,
@@ -531,7 +533,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   const gatedPath = gatedNavigation(useful);
   const menu = useful.some(p => p.layout.some(l => /:button .*?\bmd:hidden\b/.test(l)) &&
     p.layout.some(l => /:nav .*?\bmd:(block|flex)\b/.test(l)));
-  const hasTrap = useful.some(p => p.body.includes("Spam trap: offscreen empty"));
+  const contact = useful.find(p => /(?:^|\/)ContactForm\.astro$/i.test(p.name));
   const rendersForm = (p: Page) => p.forms || p.contactComponent;
   for (const p of useful) {
     const route = p.body.match(/^Route (\/[\w/-]*)$/m)?.[1];
@@ -551,9 +553,9 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
         .replace(/^Article if og:type article, otherwise WebSite\..*/, p.body.includes("og:type: article") ? "Article" : "WebSite")
         .split(/[ ,|]/)[0]).filter(k => /^[A-Z][a-zA-Z0-9]{1,59}$/.test(k));
       const robots = Boolean((p.usesSeo || (p.usesLayout && layoutSeo)) && shared?.body.match(/^robots: /m));
-      const trap = Boolean(hasTrap && rendersForm(p));
-      const trapSource = trap ? useful.find(c=>(c.trapLabel || c.trapTiming) && (c===p || p.contactComponent)) : undefined;
-      const trapLabel = trapSource?.trapLabel;
+      const formProtection = p.contactComponent && contact ? [...p.protections, ...contact.protections] : p.protections;
+      const trap = formProtection.some(c=>c.trap);
+      const trapLabel = formProtection.find(c=>c.label)?.label;
       const footerSpacing = p.footerSpacing.length ? p.footerSpacing : p.usesLayout && useful.find(c=>/\/Footer\.astro$/i.test(c.name))?.footerSpacing;
       const player = p.externalLinks.some(l=>l.kind==="player");
       const shape = blocks.flatMap(b=>b.split(" | ").filter(v=>/^(?:headline=page title|image=URL string|makesOffer=array|about=)/.test(v))).slice(0,20);
@@ -562,7 +564,8 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       const title=p.body.match(/^Title: ([^\n]{1,160})$/m)?.[1];
       if (!checks.some(c=>c.path===route))
         checks.push({path: route, schemas, ...(title ? {title}:{}), robots, trap, menu: menu && route === "/",
-          ...(rendersForm(p) ? {form:true}:{}), ...(trapLabel ? {trapLabel}:{}), ...(trapSource?.trapTiming ? {trapTiming:true}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
+          ...(rendersForm(p) ? {form:true}:{}), ...(trapLabel ? {trapLabel}:{}), ...(formProtection.some(c=>c.timing) ? {trapTiming:true}:{}),
+          ...(formProtection.length ? {formProtection}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
           ...(player ? {player,playerUrls:p.externalLinks.filter(l=>l.kind==="player").map(l=>l.url)}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
           ...(p.inheritHeading.length ? {inheritHeading:p.inheritHeading.slice(0,8)}:{}), ...(shape.length ? {schemaShape:shape}:{})});
     }

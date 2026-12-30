@@ -12,6 +12,7 @@ import type { Duplex } from "node:stream";
 import {scryptAsync} from "./security/scrypt.js";
 import express from "express";
 import type { SiteConfig } from "../shared/types.js";
+import { playerProviders } from "../shared/video-player.js";
 import type { EventsDb } from "./db/events-db.js";
 import type { SelfHealService } from "./loops/self-heal.js";
 import { parseOpenRestyErrorLine } from "./runtime/openresty-manager.js";
@@ -178,6 +179,16 @@ function buildPreviewScript(studioOrigin: string, split = false, expired = false
   }
 
   function reportClientError(errorClass, message, status) {
+    if (/the operation is insecure/i.test(message)) {
+      var player = document.querySelector("[data-aloha-player], [data-aloha-player-url]");
+      if (player && !document.querySelector("[data-aloha-player-error]")) {
+        var note = document.createElement("p");
+        note.setAttribute("role","alert");
+        note.setAttribute("data-aloha-player-error","");
+        note.textContent = "The browser restricted access in this preview. If a video cannot play, open it in the Studio player or on the provider’s website.";
+        player.after(note);
+      }
+    }
     var now = Date.now();
     if (now - lastErrAt < 2000) return;
     lastErrAt = now;
@@ -320,7 +331,30 @@ function buildPreviewScript(studioOrigin: string, split = false, expired = false
       }:null}, STUDIO_ORIGIN);
       return;
     }
-    if (!pickerEnabled) return;
+    if (!pickerEnabled) {
+      // A nested player would inherit the draft's opaque origin. Intercept
+      // marked controls before Alpine or a deferred loader can start a request.
+      var poster = ev.target.closest && ev.target.closest("[data-aloha-player], [data-aloha-player-url]");
+      if (!poster || window.parent === window) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (!channel || !ev.isTrusted) return;
+      var button = ev.target.closest("button,[role=button]");
+      var frame = poster.querySelector("template")?.content.querySelector("iframe") || poster.querySelector("iframe[data-src]");
+      var source = button?.dataset.alohaPlayerUrl || poster.dataset.alohaPlayerUrl ||
+        button?.dataset.src || poster.dataset.src || frame?.dataset.src || frame?.getAttribute("src");
+      var patterns = [${playerProviders.map(p => `[${p.embed},${p.watch}]`).join(",")}];
+      if (!source || source.length > 512 || !source.startsWith("https://")) return notifyStudio("aloha:player");
+      var rule = patterns.find(function(pair) { return pair[0].test(source); });
+      var id = rule && rule[0].exec(source)[1];
+      var watch = rule && Array.from(document.links).find(function(link) {
+        var href = link.getAttribute("href");
+        return href && href.length <= 350 && rule[1].exec(href)?.[1] === id;
+      });
+      window.parent.postMessage({type:"aloha:player", channel:channel, source:source,
+        watch:watch?.getAttribute("href")}, parentOrigin);
+      return;
+    }
     var target = ev.target && ev.target.closest ? ev.target.closest("[data-aloha], section, article, form, nav, header, main, table, button, a") : ev.target;
     if (!target || target === document.body || target.hasAttribute("data-aloha-overlay")) return;
     ev.preventDefault();

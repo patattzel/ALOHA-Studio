@@ -111,7 +111,7 @@ export async function preflightImportChecks(checks:{path:string;trapTiming?:bool
   if (lua.trim()) {
     const result=await validateSingleFileContent(path,lua,{safeMode});
     const issues=[...new Set(result.blocks.map(b=>b.code+" at line "+(b.line??"?")))];
-    if (issues.length) problems.push(path+" failed validation: "+issues.slice(0,8).join(", ")+". Use require('lib.contact') directly and pass a mock database as an argument. Standalone LuaJIT already has the module path. Do not use package.path, package.loaded, package.preload, application globals, environment variables or dynamic loaders.");
+    if (issues.length) problems.push(path+" failed validation: "+issues.slice(0,8).join(", ")+". Require the project's pure Lua validation module directly by its dotted module name and pass any mock dependencies as arguments. Standalone LuaJIT already has the module path. Do not use package.path, package.loaded, package.preload, application globals, environment variables or dynamic loaders.");
   }
   return problems;
 }

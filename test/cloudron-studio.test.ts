@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import dns from "node:dns/promises";
+import { approvedPlayer, customEmbedUrl } from "../src/shared/video-player.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -52,9 +54,9 @@ async function fixture(t: TestContext, fetchImpl?: typeof fetch) {
     rmSync(dir,{ recursive: true, force: true });
     assert.equal(forwarded, 0);
   });
-  const request = (path: string, headers: Record<string, string> = {}, data?: object) =>
+  const request = (path: string, headers: Record<string, string> = {}, data?: object, method = data ? "POST" : "GET") =>
     new Promise<{ status: number | undefined; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
-      http.request({ host: "127.0.0.1", port, path, method: data ? "POST" : "GET",
+      http.request({ host: "127.0.0.1", port, path, method,
         headers: { host, ...(data ? { "content-type": "application/json" } : {}), ...headers }
       }, res => {
         let body = "";
@@ -70,7 +72,7 @@ async function fixture(t: TestContext, fetchImpl?: typeof fetch) {
   const session = "__Host-aloha_studio=" + await auth.signSessionToken(owner);
   const cookie = session + "; " + tabCookie;
   const headers = { cookie, "x-aloha-tab": proof, origin: studioOrigin, "sec-fetch-site": "same-origin" };
-  return { auth, port, request, proof, session, headers };
+  return { auth, port, request, proof, session, headers, eventsDb };
 }
 
 test("Cloudron Studio rejects alternate hosts, visitor routes, cross-origin calls and missing tab proofs", async t => {
@@ -211,4 +213,53 @@ test("Cloudron OIDC exchanges a single valid code and the resulting cookie autho
   assert.equal((await request("/api/jobs", requestHeaders)).status, 200);
   assert.equal((await callback()).status, 401);
   assert.equal(exchanges, 1);
+});
+
+test("Exact embed approvals are private to one Studio, admin-managed and revocable", async t => {
+  const {request, headers, eventsDb, auth, session} = await fixture(t);
+  const route = "/api/preview/embeds";
+  const src = "https://media.example.org/embed/movie?id=42";
+  const put = (urls:string[], previous:string[]=[], h=headers) => request(route,h,{urls,previous},"PUT");
+  const read = async (h=headers) => {
+    const result = await request(route,h);
+    assert.equal(result.status,200);
+    assert.equal(result.headers["cache-control"],"no-store");
+    return JSON.parse(result.body).urls;
+  };
+  const lookups:string[]=[];
+  t.mock.method(dns, "lookup", async (host:string) => {
+    lookups.push(host);
+    return [{address:"8.8.8.8",family:4},...(host==="internal.example.org"?[{address:"10.0.0.1",family:4}]:[])];
+  });
+  assert.deepEqual(await read(),[]);
+  assert.equal(approvedPlayer(src,[]),undefined);
+  for (const role of ["viewer","editor"] as const) {
+    eventsDb.upsertStudioRole(role,"user",role);
+    const jwt = await auth.signSessionToken({...owner,id:role,username:role,groups:[]});
+    const h = {...headers,cookie:headers.cookie.replace(session,"__Host-aloha_studio="+jwt)};
+    assert.deepEqual(await read(h),[]);
+    assert.equal((await put([src],[],h)).status,403);
+    assert.equal((await request("/api/Preview/EMBEDS/",h,{urls:[src],previous:[]},"PUT")).status,403);
+  }
+  for (const bad of ["http://media.example.org/a","https://localhost/a","https://127.0.0.1/a",
+    "https://*.example.org/a","https://user@media.example.org/a","https://media.example.org:444/a",
+    "https://media.example.org/a/../x",src+"#fragment",src+"&token=secret",src+"&id=12",
+    src+"&url=https://evil.org","https://media.example.org/login","https://media.example.org/abc%2fdef"]) {
+    assert.equal(customEmbedUrl(bad),undefined);
+    assert.equal((await put([bad])).status,400);
+  }
+  for (const list of [[studioOrigin+"/embed"],[liveOrigin+"/embed"],[src,src],Array.from({length:33},(_,i)=>src+i)]) {
+    assert.equal((await put(list)).status,400);
+  }
+  assert.deepEqual(lookups,[]);
+  assert.equal((await put(["https://internal.example.org/share"])).status,400);
+  assert.equal((await put([src])).status,200);
+  const urls = await read();
+  assert.deepEqual(urls,[src]);
+  assert.equal(approvedPlayer(src,urls)?.src,src);
+  assert.equal(approvedPlayer(src+"0",urls),undefined);
+  assert.equal((await put([],urls)).status,200);
+  assert.equal((await put([src+"0"],urls)).status,409);
+  assert.equal(approvedPlayer(src,await read()),undefined);
+  assert.deepEqual(lookups,["internal.example.org","media.example.org"]);
 });

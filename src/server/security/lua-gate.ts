@@ -759,7 +759,7 @@ function checkLuaTokensSafeMode(
         (literal?.value === "CLOUDRON_POSTGRESQL_URL" || literal?.value === "ALOHA_SESSION_SECRET");
       if (!allowedConfig && (literal?.type !== "string" || !/^(?:ALOHA_(?:SITE_NAME|LIVE_ORIGIN|SAFE_MODE|DB_PATH|UPLOADS_DIR|LOG_QUERIES)|PORT|LAPIS_ENVIRONMENT)$/.test(literal.value))) {
         issues.push({ severity:"block", code:"FORBIDDEN_ENVIRONMENT", file:relPath, line:resolveLine(tok.line),
-          message:"Use the ALOHA SDK for private settings in Safe Mode" });
+          message:"This os.getenv call is blocked in Safe Mode. Remove the environment lookup and use the documented SDK for configuration." });
       }
     }
     // 4. package.loadlib / loaders / searchers / path / cpath
