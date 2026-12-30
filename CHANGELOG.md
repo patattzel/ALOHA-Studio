@@ -2,7 +2,8 @@
 
 ## [0.19.1] - 2026-12-30
 
-- Let Antigravity apply a matching file diff when the original text includes CSS escapes or URLs. Studio continues to check the project path and blocks inconsistent edit requests.
+- Let Antigravity apply a matching file diff when the original text contains CSS comments, escapes or URLs. Studio continues to check the project path and blocks inconsistent edit requests.
+- Keep following a long publication through proxy timeouts. Studio submits the selected rows once and checks progress until the server returns the result.
 
 ## [0.19.0] - 2026-12-30
 
