@@ -18,6 +18,34 @@ import { LIVE_SSO_VERSION, parseCookies, type StudioAuth, type StudioUser } from
 import type { SecretVault } from "./security/vault.js";
 
 const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|password)(?:[/?]|$)/i;
+
+// Chrome can send both legacy Lax and partitioned cookies on iframe GETs,
+// but only the partitioned cookie on POST. Never fall back between the jars.
+const legacyPrefix = "aloha_draft_";
+const framePrefix = "aloha_frame_";
+const reservedCookie = /^(?:__Host-aloha_(?:studio|tab)|aloha_(?:tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso))\s*=/;
+function cookiePrefix(preview: boolean, grant: string | null, protocol: string): string {
+  if (!preview) return "";
+  return grant && protocol === "https:" ? framePrefix : legacyPrefix;
+}
+
+function isAppCookie(pair: string): boolean {
+  return pair.indexOf("=") > 0 && !reservedCookie.test(pair) &&
+    !pair.startsWith(legacyPrefix) && !pair.startsWith(framePrefix);
+}
+
+function appCookieHeader(header: string | undefined, prefix: string): string {
+  return (header || "").split(";").map(pair => pair.trim())
+    .filter(pair => pair.startsWith(prefix)).map(pair => pair.slice(prefix.length).trimStart())
+    .filter(isAppCookie).join("; ");
+}
+
+function appSetCookie(cookie: string, prefix: string): string {
+  if (prefix !== framePrefix) return prefix + cookie;
+  const value = cookie.replace(/;\s*(?:SameSite\s*=[^;]*|Secure|Partitioned)\s*(?=;|$)/gi, "");
+  return prefix + value + "; Secure; SameSite=None; Partitioned";
+}
+
 async function verifyScryptPassword(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt") return false;
@@ -766,13 +794,8 @@ export class AppRouterServer {
       }
       forwardHeaders[k] = v;
     }
-    const prefix = "aloha_draft_";
-    const reserved = /^(?:__Host-aloha_(?:studio|tab)|aloha_(?:tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso))=/;
-    const pairs = (req.headers.cookie || "").split(/;\s*/).filter(Boolean);
-    forwardHeaders.cookie = pairs.flatMap(pair => {
-      if (opts.previewAuthorized) return pair.startsWith(prefix) ? [pair.slice(prefix.length)] : [];
-      return reserved.test(pair) || pair.startsWith(prefix) ? [] : [pair];
-    }).join("; ");
+    const prefix = cookiePrefix(opts.previewAuthorized, opts.grant, draftBase.protocol);
+    forwardHeaders.cookie = appCookieHeader(req.headers.cookie, prefix);
     if (opts.previewAuthorized) {
       delete forwardHeaders.authorization;
       delete forwardHeaders.referer;
@@ -828,8 +851,8 @@ export class AppRouterServer {
           }
           const cookies = upstreamRes.headers["set-cookie"];
           if (cookies) {
-            const appCookies = cookies.filter(cookie => !reserved.test(cookie) && !cookie.startsWith(prefix));
-            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => opts.previewAuthorized ? prefix + (opts.grant && draftBase.protocol==="https:" ? cookie.replace(/;\s*SameSite=[^;]*/gi,"")+"; Secure; SameSite=None; Partitioned" : cookie) : cookie));
+            const appCookies = cookies.map(cookie => cookie.trimStart()).filter(isAppCookie);
+            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => appSetCookie(cookie, prefix)));
             delete upstreamRes.headers["set-cookie"];
           }
           const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
@@ -1105,16 +1128,8 @@ export class AppRouterServer {
       urlObj.searchParams.delete("aloha_preview");
       const targetPath = `${urlObj.pathname}${urlObj.search}`;
 
-      const prefix = "aloha_draft_";
-      const reserved = /^(?:__Host-aloha_(?:studio|tab)|aloha_(?:tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso))=/;
-      const filteredCookie = (req.headers.cookie || "")
-        .split(/;\s*/)
-        .filter(Boolean)
-        .flatMap((pair) => {
-          if (previewAuthorized) return pair.startsWith(prefix) ? [pair.slice(prefix.length)] : [];
-          return reserved.test(pair) || pair.startsWith(prefix) ? [] : [pair];
-        })
-        .join("; ");
+      const prefix = cookiePrefix(previewAuthorized, grant, new URL(config.liveOriginUrl).protocol);
+      const filteredCookie = appCookieHeader(req.headers.cookie, prefix);
 
       const headerLines: string[] = [`${req.method || "GET"} ${targetPath} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
