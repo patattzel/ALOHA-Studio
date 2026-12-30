@@ -179,24 +179,38 @@ const fixtures = width => ({
 });
 // Run in the test sandbox after the homepage has installed the app's schema.
 // Leave registration journeys in control of the first account unless they request fixtures.
+const rehearsal = process.env.ALOHA_REHEARSAL_POSTGRES;
+if (rehearsal && !/^postgresql:\/\/rehearsal:[0-9a-f]{48}@127\.0\.0\.1:\d{5}\/rehearsal$/.test(rehearsal))
+  throw Error("Expected disposable PostgreSQL credentials");
 async function seedMembers() {
   if (!visual || !socketPath.endsWith("/checks/test.sock") ||
-      !existsSync("../scratch/test.db") || !existsSync("app.lua")) return false;
+      (!rehearsal && !existsSync("../scratch/test.db")) || !existsSync("app.lua")) return false;
   if (manual && !/{{(member|admin)}}/.test(JSON.stringify(plans))) return false;
   if (!manual && !/auth\.mount_routes\s*\(/.test(readFileSync("app.lua", "utf8"))) return false;
-  const { DatabaseSync } = await import("node:sqlite");
   const { randomBytes, scryptSync } = await import("node:crypto");
+  const seed = role => {
+    const salt = randomBytes(16);
+    const hash = scryptSync(fixtures(390).password, salt, 64).toString("hex");
+    const encoded = ["scrypt",16384,8,1,salt.toString("hex"),hash].join("$");
+    return [fixtures(390)[role], "Demo " + role, role, encoded, new Date().toISOString()];
+  };
+  const insert = "INSERT INTO _aloha_users (email,display_name,role,password_hash,email_verified,created_at) VALUES ";
+  if (rehearsal) {
+    const { Client } = await import("pg");
+    const db = new Client({ connectionString: rehearsal, connectionTimeoutMillis: 3000, statement_timeout: 5000 });
+    try {
+      await db.connect();
+      if (!(await db.query("SELECT to_regclass('public._aloha_users') AS users")).rows[0].users) return false;
+      for (const role of ["member","admin"]) await db.query(insert+"($1,$2,$3,$4,1,$5)", seed(role));
+      return true;
+    } finally { await db.end(); }
+  }
+  const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync("../scratch/test.db");
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_aloha_users'").get()) return false;
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=2000");
-    for (const role of ["member","admin"]) {
-      const salt = randomBytes(16);
-      const hash = scryptSync(fixtures(390).password, salt, 64).toString("hex");
-      const encoded = ["scrypt",16384,8,1,salt.toString("hex"),hash].join("$");
-      db.prepare("INSERT INTO _aloha_users (email,display_name,role,password_hash,email_verified,created_at) VALUES (?,?,?,?,1,?)")
-        .run(fixtures(390)[role], "Demo " + role, role, encoded, new Date().toISOString());
-    }
+    for (const role of ["member","admin"]) db.prepare(insert+"(?,?,?,?,1,?)").run(...seed(role));
     return true;
   } finally { db.close(); }
 }
@@ -618,7 +632,7 @@ try {
     } finally { await ctx.close(); }
   }
   // Check only the disposable database. Never open a user-selected preview DB.
-  if (visual && socketPath.endsWith("/checks/test.sock") && existsSync("../scratch/test.db")) {
+  if (visual && !rehearsal && socketPath.endsWith("/checks/test.sock") && existsSync("../scratch/test.db")) {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync("../scratch/test.db", {readOnly: true});
     try {

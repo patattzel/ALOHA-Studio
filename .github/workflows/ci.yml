@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release build-essential git sqlite3 libsqlite3-dev zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks libssl-dev
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release postgresql postgresql-client build-essential git sqlite3 libsqlite3-dev zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks libssl-dev
           curl -fsSL https://openresty.org/package/pubkey.gpg | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg
           ARCH="$(dpkg --print-architecture)"
           CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-noble}")"
@@ -57,6 +57,7 @@ jobs:
       - run: npm test
         env:
           ALOHA_TEST_WEBKIT: "1"
+          ALOHA_TEST_POSTGRES: "1"
       - run: npm run cloudron:verify
 
   container-smoke:

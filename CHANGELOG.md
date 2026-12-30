@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0] - 2026-12-30
+
+- Data & Mail shows the actual live database, including PostgreSQL, alongside the SQLite draft. Search, filter, edit and transfer CSV files in either view.
+- Rehearse publication on a private copy of the SQLite database or a temporary PostgreSQL server. Review schema changes, block detected data loss and select individual preview rows for new tables. No rows are selected automatically.
+- Give managed agents the live schema without records. Support PostgreSQL table initialization in Lapis and run browser journeys on both engines.
+- Restrict administrator handoffs, strengthen identity checks, bound logs and reduce writes for anonymous Insights. Existing visitor SSO handoffs may require signing in again. Local Studio terminals can connect on WebKit without an external network.
+
 ## [0.18.3] - 2026-12-30
 
 - Keep local form redirects inside the private preview behind HTTPS proxies. External destinations and Studio routes receive no draft grant.

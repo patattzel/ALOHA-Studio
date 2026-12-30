@@ -225,6 +225,8 @@ export class EventsDb {
 
   private readonly cache = new Map<string,unknown>();
   private readonly logs = new Map<string,string>();
+  private readonly views = new Map<string, { day: string; path: string; bucket: string; amount: number }>();
+  private viewTimer?: NodeJS.Timeout;
   private flushTimer?:NodeJS.Timeout;
   private readonly housekeeping=setInterval(()=>this.maintain(),86400000).unref();
   private maintain(){
@@ -237,11 +239,44 @@ export class EventsDb {
   close(): void {
     clearInterval(this.housekeeping);
     clearTimeout(this.flushTimer);
+    clearTimeout(this.viewTimer);
+    this.flushViews();
     this.flushLogs();
     this.db.close();
   }
 
   // One aggregate per path, UTC day and category. No event-level log.
+  recordView(day: string, path: string, buckets: string[]) {
+    for (const bucket of buckets) {
+      const key = [day, path, bucket].join("\0");
+      const prev = this.views.get(key);
+      if (prev) prev.amount++;
+      else if (this.views.size < 8192) this.views.set(key, { day, path, bucket, amount: 1 });
+    }
+    if (!this.viewTimer) this.viewTimer = setTimeout(() => {
+      this.viewTimer = undefined;
+      try { this.flushViews(); }
+      catch { console.warn("Insight counts deferred until the next write"); }
+    }, 500).unref();
+  }
+
+  // Coalesce page hits outside the request path. Reads, policy changes and
+  // shutdown always drain this buffer before touching the stored aggregates.
+  private flushViews() {
+    if (!this.views.size) return;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const upsert = this.db.prepare(`INSERT INTO insight_daily(day,path,bucket,views) VALUES (?,?,?,?)
+        ON CONFLICT(day,path,bucket) DO UPDATE SET views=views+excluded.views`);
+      for (const {day, path, bucket, amount} of this.views.values()) upsert.run(day, path, bucket, amount);
+      this.db.exec("COMMIT");
+      this.views.clear();
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   addViews(day: string, path: string, buckets: string[], amount = 1) {
     const sql = buckets.map(() => "(?,?,?,?)").join(",");
     this.db.prepare(`INSERT INTO insight_daily(day,path,bucket,views) VALUES ${sql}
@@ -250,11 +285,13 @@ export class EventsDb {
   }
 
   trimViews(before: string) {
+    this.flushViews();
     this.db.prepare("DELETE FROM insight_daily WHERE day < ?").run(before);
   }
 
   saveCounting(settings: {paths: string[]; breakdowns: boolean; funnels: {id:string}[]}, before: string,
       legacy: Record<string, Record<string, number>> = {}) {
+    this.flushViews();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const [day, counts] of Object.entries(legacy))
@@ -273,6 +310,7 @@ export class EventsDb {
   }
 
   viewRows(from: string, to: string, path: string) {
+    this.flushViews();
     return this.db.prepare("SELECT day,path,bucket,views FROM insight_daily WHERE day BETWEEN ? AND ? AND (?='' OR path=?) ORDER BY day")
       .iterate(from,to,path,path) as Iterable<{day:string; path:string; bucket:string; views:number}>;
   }

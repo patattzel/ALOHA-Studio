@@ -1,3 +1,5 @@
+import { watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
+import { applySelection, compareSchema, reviewMigration, schema, schemaForAgent, shape, type Rehearsal } from "./versioning/publish-data.js";
 import { insightNotice } from "./insights.js";
 import { standaloneOrigin } from "./standalone.js";
 import { execFile } from "node:child_process";
@@ -342,6 +344,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     };
   };
   const preview = sandbox(previewData, "sockets");
+  const liveDb = {sqlite: appDbPath, postgres: env.CLOUDRON_POSTGRESQL_URL};
+  if (siteConfig.postgresConfigured !== Boolean(liveDb.postgres)) {
+    saveSiteConfig({...siteConfig, postgresConfigured: Boolean(liveDb.postgres)});
+  }
   const kernbox = new Kernbox(env, join(REPO_ROOT, "vendor/kernbox-runtime.tar.gz"), explicitDevAuth, studioDir);
   const slots = [
     { id: "openresty-live", socketPath: liveSocketPath, runtimeDir: join(runDir, "nginx-live"), appRoot: join(publishedDir, "blue") },
@@ -356,7 +362,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   let dataReview: DataReview;
   function reviewData() {
     try {
-      const flagged = dataReview.review().filter(t => t.candidate || t.brokenLinks);
+      const flagged = liveDb.postgres ? [] : dataReview.review().filter(t => t.candidate || t.brokenLinks);
       eventsDb.setSetting("data.review", {at:new Date().toISOString(),flagged});
     } catch {
       try { eventsDb.setSetting("data.review",{unavailable:true}); }
@@ -371,7 +377,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const timeMachine = new TimeMachine({
     prepareWorkspace: async () => { await runtimeBackend.prepareWorkspace?.(); },
     // Boot restores a previously accepted version even during a test infrastructure outage.
-    checkRelease: async (root,tree,draft) => { if (active) await checkRelease(root,tree,draft); },
+    checkRelease: async (root,tree,draft) => { if (active) return checkRelease(root,tree,draft); },
     notes: {
       read: key => eventsDb.getSetting("history." + key),
       write: (key, note) => eventsDb.setSetting("history." + key, note)
@@ -383,7 +389,19 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       const cfg = getSiteConfig();
       return cfg.liveHeld ? cfg.publishedCommitSha : null;
     },
-    activateRelease: async (tree, sha, hold) => {
+    activateRelease: async (tree, sha, hold, check, migration) => {
+      const selected = check && migration !== undefined
+        ? reviewMigration(liveDb, preview.config.dbPath, check).select(migration) : [];
+      if (check && selected.length) {
+        // Check constraints, existing seed rows and types before running any live DDL.
+        await rehearseDatabase(tree,check.tree,false,selected);
+      }
+      if (check) {
+        const current = await schema(liveDb);
+        if (JSON.stringify(current) !== JSON.stringify(shape(check.before)))
+          throw Error("Live schema changed during release checks. Review publication again.");
+        if (compareSchema(check.before,check.after).changes.length || selected.length) await timeMachine.takeDbSnapshot();
+      }
       const previous = active;
       const candidate = active === slots[0] ? slots[1] : slots[0];
       await appRouter?.waitUntilIdle(candidate.socketPath);
@@ -395,6 +413,15 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       try {
         await startInstance(candidate);
         if (!(await probeUnixHealth(candidate.socketPath))) throw Error("Live worker failed readiness check");
+        // Preserve lazy first access for automatic SQLite releases. A reviewed
+        // initial transfer must have a verified destination before the switch.
+        if (check && (liveDb.postgres || (migration !== undefined && compareSchema(check.before,check.after).changes.length))) {
+          if (!await probeUnixHealth(candidate.socketPath, "/")) throw Error("Live database initialization failed.");
+          const actual = await schema(liveDb);
+          if (JSON.stringify(actual) !== JSON.stringify(shape(check.after)))
+            throw Error("Live database differs from the rehearsed schema. Check the migration.");
+          await applySelection(liveDb,selected);
+        }
         const cfg = getSiteConfig();
         if (cfg.publishedCommitSha !== sha) {
           cfg.lastGoodCommitSha = cfg.publishedCommitSha || sha;
@@ -482,9 +509,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
   };
   const reviews = join(appBaseDir, "reviews");
-  const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean, revision: number | undefined) => {
+  const checkUi = async (root: string, socketPath: string, record: Report, baseline: boolean, revision: number | undefined, rehearsalUrl?:string) => {
     const account = baseline ? null : getSiteConfig().agentConfig.accountAdapter;
     const uiEnv: Record<string, string> = { PATH: process.env.PATH!, HOME: process.env.HOME || "/tmp" };
+    if (rehearsalUrl) uiEnv.ALOHA_REHEARSAL_POSTGRES=rehearsalUrl;
     const checks = !baseline && activeAgent?.currentMigrationChecks();
     if (checks && checks.length) uiEnv.ALOHA_IMPORT_CHECKS = JSON.stringify(checks);
     if (process.env.PLAYWRIGHT_BROWSERS_PATH) uiEnv.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -520,47 +548,62 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     return summary + (account ? "\nVisual review passed" : "");
   };
 
-  const checkLiveDbMigrationCopy = async (root: string, data: string, socketPath: string): Promise<string | null> => {
-    if (env.CLOUDRON_POSTGRESQL_URL || !existsSync(appDbPath)) return null;
-    const migrationDb = join(data, "migration-check.db");
-    const migSandbox = sandbox(join(data, "migration-run"), "checks");
-    migSandbox.config.dbPath = migrationDb;
-    try {
-      mkdirSync(join(data, "migration-run"), { recursive: true, mode: 0o2770 });
-      const escaped = migrationDb.replace(/'/g, "''");
-      await execFileAsync("sqlite3", [appDbPath, `VACUUM INTO '${escaped}';`], { timeout: 20_000 });
-      const tableCheck = await execFileAsync(
-        "sqlite3",
-        [migrationDb, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"],
-        { timeout: 10_000 }
-      );
-      if (Number.parseInt(tableCheck.stdout.trim(), 10) <= 0) return null;
-      chmodSync(migrationDb, 0o660);
-      await migSandbox.bridge.start();
+  // Only a disposable cluster or a private SQLite copy is passed to the test worker.
+  // Capture the shape before synthetic browser journeys can write any records.
+  const rehearseDatabase = async (source:string,tree:string,browser:boolean, selected:Parameters<typeof applySelection>[1]=[]) => {
+    const root = join(checksDir,"migration-source");
+    const data = join(checksDir,"migration-data");
+    const socketPath = join(runDir,"checks","test.sock");
+    const isolated = sandbox(data,"checks");
+    const sqlite = isolated.config.dbPath;
+    const clean = () => {
+      rmSync(socketPath,{force:true});
+      for(const dir of [root,data]) rmSync(dir,{recursive:true,force:true});
+    };
+    const run = async (postgres?:string) => {
+      const target = {sqlite,postgres};
+      isolated.config.postgresUrl = postgres ?? "";
+      if (!postgres && existsSync(appDbPath)) {
+        await execFileAsync("sqlite3",["-cmd",".timeout 5000",appDbPath,"VACUUM INTO '"+sqlite.replaceAll("'","''")+"';"],{timeout:20000});
+      } else writeFileSync(sqlite,"");
+      chmodSync(sqlite,0o660);
+      const before = await schema(target,true);
+      const observed = postgres ? await watchRehearsalDeletes(postgres) : undefined;
+      let summary = postgres ? "PostgreSQL schema rehearsal" : "Live-DB copy migration check passed";
+      await isolated.bridge.start();
       try {
-        await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, migSandbox);
-        if (!(await probeUnixHealth(socketPath, "/"))) {
-          throw new CheckFailure("Candidate failed against a copy of the live database schema. Live version unchanged.");
+        await startInstance({id:"openresty-test",socketPath,runtimeDir:join(runDir,"nginx-test"),appRoot:root},isolated);
+        if(!await probeUnixHealth(socketPath,"/"))
+          throw new CheckFailure("Candidate failed against a copy of the live database schema ("+(postgres?"PostgreSQL":"SQLite")+"). Live version unchanged.");
+        const after = await schema(target,true);
+        const check = {tree,before,after,warnings:await observed?.()};
+        if (selected.length) {
+          await openresty.stop("openresty-test");
+          await applySelection(target,selected);
         }
+        if (!postgres) {
+          const integrity = await execFileAsync("sqlite3",["-cmd",".timeout 5000",sqlite,"PRAGMA integrity_check; PRAGMA foreign_key_check;"],{timeout:15000});
+          if(integrity.stdout.trim()!=="ok") throw new CheckFailure("Migration failed SQLite integrity or foreign key checks.");
+        } else if (browser) {
+          const report=quality.begin(tree);
+          Object.assign(report,planFor(root));
+          try { summary += ": " + await checkUi(root,socketPath,report,true,undefined,postgres); }
+          catch(error) { throw new CheckFailure("PostgreSQL journeys failed. "+(error instanceof Error?error.message:"")); }
+        }
+        return {check,summary};
       } finally {
-        try { await openresty.stop("openresty-test"); }
-        finally { await migSandbox.bridge.stop(); }
+        try {await openresty.stop("openresty-test");}
+        finally {await isolated.bridge.stop();}
       }
-      const integrity = await execFileAsync("sqlite3", [migrationDb, "PRAGMA integrity_check;"], { timeout: 15_000 });
-      if (integrity.stdout.trim().toLowerCase() !== "ok") {
-        throw new CheckFailure("Migration check failed SQLite integrity_check on a copy of the live database.");
-      }
-      const fk = await execFileAsync("sqlite3", [migrationDb, "PRAGMA foreign_key_check;"], { timeout: 15_000 });
-      if (fk.stdout.trim().length > 0) {
-        throw new CheckFailure("Migration check detected broken foreign keys on a copy of the live database.");
-      }
-      return "Live-DB copy migration check passed";
-    } finally {
-      rmSync(migrationDb, { force: true });
-      rmSync(`${migrationDb}-wal`, { force: true });
-      rmSync(`${migrationDb}-shm`, { force: true });
-      rmSync(join(data, "migration-run"), { recursive: true, force: true });
-    }
+    };
+    clean();
+    try {
+      cpSync(source,root,{recursive:true});
+      timeMachine.setReadOnlyGroupAccess(root);
+      mkdirSync(data,{mode:0o2770});
+      chmodSync(data,0o2770);
+      return liveDb.postgres ? await withPostgresSandbox(studioDir,liveDb.postgres,run) : await run();
+    } finally { clean(); }
   };
 
   const runChecks = async (tree: string, record: Report, revision: number | undefined, baseline = false) => {
@@ -573,6 +616,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       for (const dir of [root, data]) rmSync(dir, { recursive: true, force: true });
     };
     const results = ["OpenResty, fresh SQLite"];
+    let check:Rehearsal|undefined;
     clear();
     try {
       try { Object.assign(record, planFor(tree)); }
@@ -594,8 +638,13 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       }
       if (!baseline) await verifyRevision(revision, record);
       if (!baseline) {
-        const migResult = await checkLiveDbMigrationCopy(root, data, socketPath);
-        if (migResult) results.push(migResult);
+        checkProgress?.("Rehearsing live database changes");
+        const result = await rehearseDatabase(tree,record.tree,true);
+        check=result.check;
+        const {risks,changes}=compareSchema(check.before,check.after);
+        risks.push(...check.warnings??[]);
+        if(risks.length) throw new CheckFailure("Possible data loss. "+risks.join(". "));
+        results.push(result.summary,...changes);
       }
       if (!baseline) await verifyRevision(revision, record);
       if (!baseline) checkProgress?.("Checking database and offline tests");
@@ -603,7 +652,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       else if (!baseline && ["kernbox.sql", "kernbox.lua"].some(name => existsSync(join(tree, "tests", name)))) {
         results.push(await kernbox.runLocal(tree, test.config.dbPath));
       }
-      return results.join("\n");
+      return {check,summary:results.join("\n")};
     } finally {
       clear();
     }
@@ -637,10 +686,11 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
     try {
       await verifyRevision(revision, record);
-      const result = await runChecks(root, record, revision);
+      const {check,summary:result} = await runChecks(root, record, revision);
       await verifyRevision(revision, record);
       quality.finish(record,true,result);
       report("Release checks passed", result);
+      return check;
     } catch (err) {
       const reason = err instanceof Error ? err.message : "Test failed";
       if (err instanceof WorkspaceChanged) throw err;
@@ -734,6 +784,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       llmProxy,
       timeMachine,
       dataInspector: new DataInspector(preview.config.dbPath, true),
+      liveSchema: () => schemaForAgent(liveDb),
       kernboxEnabled: kernbox.enabled,
       runtimeBackend,
       toolsDir,
@@ -828,6 +879,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       ensurePreview: () => openresty.ensurePreview(),
       getLiveSocketPath: () => active!.socketPath,
       liveRoot: () => active?.appRoot,
+      isLiveAdmin: user => studioServerRef?.isLiveAdmin(user) ?? false,
       studioAuth,
       vault,
       selfHeal,
@@ -918,6 +970,11 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       port: requestedStudioPort,
       previewMail: preview.mail,
       previewDbPath: preview.config.dbPath,
+      livePostgresUrl: liveDb.postgres,
+      publishPlan: sha => timeMachine.inspectCommit(sha, getSiteConfig().safeMode, async (dir,tree) => {
+        const result=await rehearseDatabase(dir,tree,false);
+        return reviewMigration(liveDb,preview.config.dbPath,result.check).plan;
+      }),
       kernboxEnabled: kernbox.enabled,
       webDistDir: join(REPO_ROOT, "dist", "web"),
       toolsDir,

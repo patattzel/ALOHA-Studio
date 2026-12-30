@@ -100,12 +100,33 @@ export function shareImage(site: Branding) {
   return png;
 }
 
-export function withPageMetadata(html: string, site: Branding, target: string): string {
+type HeadPatch = { start: number; end: number; html: string };
+function applyPatches(html: string, patches: HeadPatch[]) {
+  for (const p of patches) html = html.slice(0, p.start) + p.html + html.slice(p.end);
+  return html;
+}
+
+// Per-router cache of small head edits for anonymous, public documents.
+// The key includes the entire source digest. No response bodies are retained.
+export class MetadataCache extends Map<string, HeadPatch[]> {
+  remember(key: string, patches: HeadPatch[]) {
+    if (patches.length > 64 || patches.reduce((n, p) => n + p.html.length, 0) > 16_384) return;
+    if (this.size >= 64) this.delete(this.keys().next().value!);
+    this.set(key, patches);
+  }
+}
+
+export function withPageMetadata(html: string, site: Branding, target: string, cache?: MetadataCache): string {
   if (html.length > 1_000_000 || !/<head[\s>]/i.test(html)) return html;
   const origin = new URL(site.liveOriginUrl).origin;
+  if (!URL.canParse(target, origin)) return html;
   const page = new URL(target, origin);
   if (page.origin !== origin || page.pathname.startsWith("//")) return html;
   const canonical = origin + page.pathname;
+  const identity = cache && createHash("sha256")
+    .update(JSON.stringify([canonical, site.liveOriginUrl, site.siteName])).update(html).digest("hex");
+  const stored = identity && cache?.get(identity);
+  if (stored) return applyPatches(html, stored);
   const root = parse(html, { sourceCodeLocationInfo: true });
   const elements: Element[] = [];
   const stack: DefaultTreeAdapterMap["node"][] = [root];
@@ -128,7 +149,7 @@ export function withPageMetadata(html: string, site: Branding, target: string): 
   const meta = new Map<string, string>();
   let authoredCanonical = "";
   const empty = new Map<string, Element>();
-  const patches: { start: number; end: number; html: string }[] = [];
+  const patches: HeadPatch[] = [];
   let title = "",
     titleEl: Element | undefined;
   for (const n of head.childNodes) {
@@ -139,7 +160,7 @@ export function withPageMetadata(html: string, site: Branding, target: string): 
     }
     if (n.tagName === "link" && attr(n, "rel").toLowerCase() === "canonical") {
       const raw = attr(n, "href");
-      const url = new URL(raw || canonical, canonical);
+      const url = new URL(URL.canParse(raw, canonical) ? raw : canonical, canonical);
       authoredCanonical = /^https?:$/.test(url.protocol) ? url.href : canonical;
       const loc = n.sourceCodeLocation;
       if (loc && raw !== authoredCanonical)
@@ -152,10 +173,11 @@ export function withPageMetadata(html: string, site: Branding, target: string): 
     if (n.tagName !== "meta") continue;
     const key = (attr(n, "name") || attr(n, "property")).toLowerCase();
     let value = tidy(attr(n, "content"));
-    if (["og:image", "twitter:image", "og:url"].includes(key) && value && !/^https?:\/\//i.test(value)) {
+    if (["og:image", "twitter:image", "og:url"].includes(key) && value) {
       const loc = n.sourceCodeLocation?.attrs?.content;
-      const url = new URL(value, canonical);
-      if (loc && url.origin === origin) {
+      const url = URL.canParse(value, canonical) ? new URL(value, canonical) : undefined;
+      if (!url || !/^https?:$/.test(url.protocol)) value = "";
+      else if (loc && url.origin === origin && !/^https?:\/\//i.test(value)) {
         value = url.href;
         patches.push({ start: loc.startOffset, end: loc.endOffset, html: `content="${escape(value)}"` });
       }
@@ -230,7 +252,7 @@ export function withPageMetadata(html: string, site: Branding, target: string): 
     else additions.push(tag);
   }
   patches.push({ start: end, end, html: additions.join("\n") });
-  for (const p of patches.sort((a, b) => b.start - a.start))
-    html = html.slice(0, p.start) + p.html + html.slice(p.end);
-  return html;
+  patches.sort((a, b) => b.start - a.start);
+  if (identity) cache?.remember(identity, patches);
+  return applyPatches(html, patches);
 }

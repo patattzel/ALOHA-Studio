@@ -10,6 +10,8 @@ import {
 
 export const STUDIO_COOKIE_HTTPS = "__Host-aloha_studio";
 export const STUDIO_COOKIE_HTTP = "aloha_studio_sid";
+// Earlier handoffs assigned an administrator role to every Studio editor.
+export const LIVE_SSO_VERSION = 2;
 
 const TYP_STUDIO_SESSION = "aloha_studio_session";
 const TYP_PREVIEW = "aloha_preview";
@@ -725,14 +727,9 @@ export class StudioAuth {
       throw new Error("Invalid or expired OIDC state");
     }
 
-    if (Object.prototype.hasOwnProperty.call(params, "oidcStateCookie")) {
-      if (
-        typeof params.oidcStateCookie !== "string" ||
-        params.oidcStateCookie.length === 0 ||
-        !timingSafeStringEqual(params.oidcStateCookie, pending.oidcStateCookie)
-      ) {
-        throw new Error("OIDC state cookie mismatch");
-      }
+    if (typeof params.oidcStateCookie !== "string" ||
+        !timingSafeStringEqual(params.oidcStateCookie, pending.oidcStateCookie)) {
+      throw new Error("OIDC state cookie mismatch");
     }
 
     const meta = await this.getOidcDiscovery();
@@ -758,8 +755,8 @@ export class StudioAuth {
     });
 
     if (!tokenRes.ok) {
-      const errText = await tokenRes.text().catch(() => "");
-      throw new Error(`OIDC token exchange failed (${tokenRes.status}): ${errText}`);
+      await tokenRes.body?.cancel().catch(() => {});
+      throw new Error(`OIDC token exchange failed (${tokenRes.status})`);
     }
 
     const tokenData = (await tokenRes.json()) as {
@@ -773,14 +770,15 @@ export class StudioAuth {
     const jwks = this.getJwks(meta.jwks_uri);
     const { payload } = await jwtVerify(tokenData.id_token, jwks, {
       issuer: meta.issuer,
-      audience: this.oidcConfig.clientId
+      audience: this.oidcConfig.clientId,
+      requiredClaims: ["exp", "iat", "sub"]
     });
 
-    if (typeof payload.nonce === "string" && payload.nonce !== pending.nonce) {
-      throw new Error("OIDC id_token nonce mismatch");
-    }
     if (payload.nonce === undefined) {
       throw new Error("OIDC id_token missing required nonce claim");
+    }
+    if (payload.nonce !== pending.nonce) {
+      throw new Error("OIDC id_token nonce mismatch");
     }
 
     let claims: Record<string, unknown> = { ...payload };

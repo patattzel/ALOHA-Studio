@@ -32,10 +32,11 @@ See the [security policy](https://github.com/patattzel/ALOHA-Studio/blob/main/SE
 | Reload preview or run `aloha-ui --quick /` in a Studio shell | Editable workspace | Persistent preview SQLite, uploads and sandbox bridge |
 | Run `aloha-ui --flow 1` | Same preview | First saved journey. It can change preview data |
 | Choose **Test draft** | Frozen candidate | Dedicated OpenResty test worker, disposable SQLite, uploads and Firefox journeys |
-| SQLite migration check | Candidate against a copy | Checks the homepage, integrity and foreign keys on a temporary copy of a populated live SQLite database. This does not cover PostgreSQL migrations |
+| SQLite migration check | Candidate against a temporary copy | Checks the homepage, schema, integrity and foreign keys. The copy can include live rows |
+| PostgreSQL migration check | Candidate against a temporary PostgreSQL cluster | Rehearses against the live `public` schema with applied migration IDs and runs browser journeys using disposable data. Application rows stay on Live |
 | Visit the public site without preview authorization | Active published slot | Live database, uploads and configured integrations |
 
-Use synthetic data. The migration copy can contain real records. AI reviews can send code, notes and screenshots to the configured provider. [Review the privacy and access controls](quality.md) before enabling them.
+Use synthetic data in journeys. The SQLite migration copy can contain real records. AI reviews can send code, notes and screenshots to the configured provider. [Review the privacy and access controls](quality.md) before enabling them.
 
 ## Process boundaries and deployment
 
@@ -72,6 +73,6 @@ On Cloudron, Studio and the preview worker share the workspace group. Startup pr
 
 Use **History → Publish & hold** to leave the draft and database in place while switching the live code. Use a code-only restore to replace draft files. A full restore replaces the database and also uploads when the checkpoint includes them. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Keep a separate whole-installation backup as checkpoints cover only the application.
 
-The optional PostgreSQL configuration uses `pg_dump` for database snapshots. Test restoration and schema changes against a private PostgreSQL copy before deployment. The automated SQLite migration check cannot verify them.
+The PostgreSQL configuration uses `pg_dump` for snapshots. Rehearsal requires the PostgreSQL server tools in the Studio container and the default `public` schema. Studio blocks publication if the active schema differs. For migration checks, Studio starts a separate local cluster and imports the `public` schema plus `_aloha_migrations` metadata. A rehearsal cannot reproduce every live constraint failure, external integration or concurrent write. Verify backup recovery and data-dependent changes on a private clone. [Review the migration and choose initial rows](migrate.md#review-database-changes-before-publishing) before going live.
 
 Implementation references include [startup](https://github.com/patattzel/ALOHA-Studio/blob/main/start.sh), [orchestration](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/index.ts), [OpenResty management](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/runtime/openresty-manager.ts), [routing](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/app-router.ts), [history](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/versioning/time-machine.ts) and [review and repair](https://github.com/patattzel/ALOHA-Studio/blob/main/src/server/loops/self-heal.ts).

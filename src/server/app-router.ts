@@ -1,8 +1,9 @@
 import {DraftLinks,draftCss,draftPage,localLink} from "./security/preview-links.js";
 import {pathIndex} from "./insight-navigation.js";
 import { countPage, countStep } from "./insights.js";
-import { sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
+import { MetadataCache, sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
 import crypto from "node:crypto";
+import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
@@ -12,7 +13,8 @@ import express from "express";
 import type { SiteConfig } from "../shared/types.js";
 import type { EventsDb } from "./db/events-db.js";
 import type { SelfHealService } from "./loops/self-heal.js";
-import { parseCookies, type StudioAuth } from "./security/studio-auth.js";
+import { parseOpenRestyErrorLine } from "./runtime/openresty-manager.js";
+import { LIVE_SSO_VERSION, parseCookies, type StudioAuth, type StudioUser } from "./security/studio-auth.js";
 import type { SecretVault } from "./security/vault.js";
 
 const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|password)(?:[/?]|$)/i;
@@ -29,13 +31,13 @@ async function verifyScryptPassword(password: string, storedHash: string): Promi
   return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
 }
 
-function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boolean): string {
+function buildPreviewScript(studioOrigin: string): string {
   const safeStudioOrigin = JSON.stringify(studioOrigin);
   return `
 <script data-aloha-runtime>
 (function() {
   var STUDIO_ORIGIN = ${safeStudioOrigin};
-  var PREVIEW_MODE = ${previewAuthorized ? "true" : "false"};
+  var draft = new URL(window.location.href).searchParams.get("__aloha_draft");
   var channel = "", lastErrAt = 0;
 
   function isTrustedStudioOrigin(origin) {
@@ -58,7 +60,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
     if (now - lastErrAt < 2000) return;
     lastErrAt = now;
     try {
-      fetch("/__errors", {
+      fetch(new URL("/__errors" + (draft ? "?__aloha_draft=" + encodeURIComponent(draft) : ""), window.location.href), {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
@@ -87,7 +89,34 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
     }
   });
 
-  if (!PREVIEW_MODE) return;
+  // Browser GET submissions replace the entire query string, including the
+  // draft grant. Only restore a grant already present on the effective action.
+  if (draft) document.addEventListener("submit", function(ev) {
+    var form = ev.target, button = ev.submitter;
+    var method = button && button.hasAttribute("formmethod") ? button.formMethod : form.method;
+    if (method !== "get") return;
+    var attach = function(data) {
+      var action = button && button.hasAttribute("formaction") ? button.formAction : form.action;
+      var url = new URL(action, window.location.href);
+      if (url.origin === window.location.origin && url.searchParams.get("__aloha_draft") === draft) {
+        data.formData.set("__aloha_draft", draft);
+      }
+    };
+    form.addEventListener("formdata", attach, {once:true});
+    setTimeout(function() { form.removeEventListener("formdata", attach); }, 0);
+  }, true);
+
+  function safeSnippet(target) {
+    var copy = target.cloneNode(true);
+    [copy].concat(Array.from(copy.querySelectorAll("*"))).forEach(function(el) {
+      if (el.matches("input,button,option")) el.removeAttribute("value");
+      if (el.matches("textarea")) el.textContent = "";
+      Array.from(el.attributes).forEach(function(attr) {
+        if (/__aloha_(draft|preview_token)/.test(attr.value)) el.removeAttribute(attr.name);
+      });
+    });
+    return copy;
+  }
 
   var pickerEnabled = false;
   var textMode = false;
@@ -175,6 +204,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
     if (highlightEl) highlightEl.style.display = "none";
     document.body.style.cursor = "";
     var label = target.getAttribute("data-aloha") || target.tagName.toLowerCase();
+    var snippet = safeSnippet(target);
     var payload = {
       type: "aloha:element-selected", channel:channel,
       element: {
@@ -182,8 +212,8 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
         selector: buildSelector(target),
         route: window.location.pathname || "/",
         tagName: target.tagName.toLowerCase(),
-        textSnippet: (target.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140),
-        htmlSnippet: (target.outerHTML || "").slice(0, 420)
+        textSnippet: (snippet.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140),
+        htmlSnippet: (snippet.outerHTML || "").slice(0, 420)
       }
     };
     if (window.parent && window.parent !== window) {
@@ -194,7 +224,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
   window.addEventListener("message", function(ev) {
     if (!isTrustedStudioOrigin(ev.origin)) return;
     var data = ev.data || {};
-    if(!PREVIEW_MODE || ev.source !== window.parent || window === window.parent)return;
+    if(ev.source !== window.parent || window === window.parent)return;
     if(data.type === "aloha:init" && /^[a-f0-9]{32}$/.test(data.channel)){
       channel=data.channel;
       window.parent.postMessage({type:"aloha:ready",channel:channel,route:window.location.pathname},ev.origin);
@@ -275,6 +305,7 @@ export interface AppRouterOptions {
   getLiveSocketPath: () => string;
   liveRoot?: () => string | undefined;
   studioAuth: StudioAuth;
+  isLiveAdmin?: (user: StudioUser) => boolean;
   vault: SecretVault;
   selfHeal: SelfHealService;
   eventsDb?: EventsDb;
@@ -350,6 +381,7 @@ export class AppRouterServer {
 
   private readonly grants = new DraftLinks();
   private readonly pageNames = pathIndex();
+  private readonly metadata = new MetadataCache();
   private setupRoutes(): void {
     this.app.post("/__aloha/step", express.json({limit:"256b"}), (req,res)=>{
       const config=this.options.getSiteConfig();
@@ -384,12 +416,14 @@ export class AppRouterServer {
       async (req, res) => {
         const cookies = parseCookies(req.headers.cookie);
         const queryToken = typeof req.query.__aloha_preview_token === "string" ? req.query.__aloha_preview_token : null;
-        const previewToken = queryToken ?? cookies.aloha_preview_token ?? "";
+        const grant = typeof req.query.__aloha_draft === "string" ? req.query.__aloha_draft : "";
+        const previewToken = queryToken ?? (grant ? this.grants.resolve(grant) : cookies.aloha_preview_token);
         const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
         if (!previewClaims) {
           res.status(403).json({ error: "Preview authorization required" });
           return;
         }
+        if (grant && req.headers.origin === "null") res.set("Access-Control-Allow-Origin", "null").vary("Origin");
         const clientIp = getTrustedClientIp(req);
         if (!this.checkIpRateLimit("errors", clientIp, 10, 60_000)) {
           res.status(429).json({ error: "Too many error reports" });
@@ -458,18 +492,21 @@ export class AppRouterServer {
     this.app.get("/__aloha_access/sso", async (req, res) => {
       const token = typeof req.query.token === "string" ? req.query.token : "";
       const claims = token ? await this.options.studioAuth.verifyVisitorToken(token, "live_handoff") : null;
-      if (!claims?.ssoUser) {
+      const config = this.options.getSiteConfig();
+      res.set("Cache-Control","private, no-store").set("Referrer-Policy","no-referrer");
+      if (!claims?.ssoUser || claims.version !== LIVE_SSO_VERSION || claims.accessMode !== config.accessMode ||
+          (config.accessMode !== "cloudron_team" && !(config.accessMode === "only_me" && claims.ssoUser.role === "admin"))) {
         res.status(403).type("html").send(
           `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>SSO Handoff Invalid or Expired</h2><p>Please sign in again through ALOHA Studio.</p></body></html>`
         );
         return;
       }
 
-      const config = this.options.getSiteConfig();
       const liveSsoJwt = await this.options.studioAuth.signVisitorToken(
         {
           accessMode: config.accessMode === "only_me" ? "only_me" : "cloudron_team",
           purpose: "live_sso",
+          version: LIVE_SSO_VERSION,
           ssoUser: claims.ssoUser
         },
         43_200
@@ -651,23 +688,18 @@ export class AppRouterServer {
             ? await this.options.studioAuth.verifyVisitorToken(liveSsoJwt, "live_sso")
             : null;
 
-          let ssoUser = liveSsoClaims?.ssoUser ?? null;
-          if (!ssoUser) {
-            const studioUser = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps(req));
-            if (studioUser && studioUser.authMode !== "invite") {
-              ssoUser = {
-                id: studioUser.id,
-                username: studioUser.username,
-                name: studioUser.name,
-                email: studioUser.email,
-                role:
-                  studioUser.authMode === "dev" ||
-                  studioUser.role === "admin" ||
-                  (studioUser.groups ?? []).some((g) => ["admin", "admins", "owners"].includes(g.toLowerCase()))
-                    ? "admin"
-                    : "member"
-              };
-            }
+          // Prefer the current same-origin identity and role over any previous handoff.
+          const studioUser = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie,this.options.studioAuth.detectHttps(req));
+          let ssoUser = !studioUser && liveSsoClaims?.version === LIVE_SSO_VERSION &&
+            liveSsoClaims.accessMode === config.accessMode ? liveSsoClaims.ssoUser : null;
+          if (studioUser && studioUser.authMode !== "invite") {
+            ssoUser = {
+              id: studioUser.id,
+              username: studioUser.username,
+              name: studioUser.name,
+              email: studioUser.email,
+              role: this.options.isLiveAdmin?.(studioUser) ? "admin" : "member"
+            };
           }
 
           if (!ssoUser || (config.accessMode === "only_me" && ssoUser.role !== "admin")) {
@@ -690,7 +722,14 @@ export class AppRouterServer {
         }
       }
 
-      for(const value of Object.values(trustedUserHeaders)) if(/[\r\n\0]/.test(value)) return null;
+      for (const [key, value] of Object.entries(trustedUserHeaders)) {
+        if (/[\x00-\x1f\x7f]/.test(value)) {
+          res?.sendStatus(403);
+          return null;
+        }
+        // Node's request headers use Latin-1 as a byte container. Lua expects UTF-8.
+        if (res) trustedUserHeaders[key] = Buffer.from(value).toString("latin1");
+      }
       return trustedUserHeaders;
   }
 
@@ -895,16 +934,20 @@ export class AppRouterServer {
               let errorTail = "";
               if (this.options.previewErrorLogPath) {
                 try {
-                  const file=await open(this.options.previewErrorLogPath,"r");
+                  const file=await open(this.options.previewErrorLogPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
                   let logContent="";
                   try{
+                    const stat = await file.stat();
+                    if (!stat.isFile() || stat.nlink !== 1) throw Error("Invalid preview diagnostics file");
                     const b=Buffer.alloc(16384);
-                    const {bytesRead}=await file.read(b,0,b.length,Math.max(0,(await file.stat()).size-b.length));
+                    const {bytesRead}=await file.read(b,0,b.length,Math.max(0,stat.size-b.length));
                     logContent=b.toString("utf8",0,bytesRead);
                   }finally{await file.close()}
+                  // Keep file and line information without request URLs, SQL, tokens or submitted values.
                   const lines = logContent
                     .split(/\r?\n/)
-                    .filter((l) => l.includes("[error]") || l.includes("lua") || l.includes("stack traceback"))
+                    .map(line => parseOpenRestyErrorLine(line)?.message)
+                    .filter(Boolean)
                     .slice(-8);
                   errorTail = lines.join("\n").slice(-1600);
                 } catch {
@@ -913,7 +956,7 @@ export class AppRouterServer {
               }
               const esc = (s: string) =>
                 s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-              const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
+              const script = buildPreviewScript(opts.studioOrigin);
               const calmHtml = `<!doctype html>
 <html lang="en">
 <head>
@@ -962,7 +1005,7 @@ export class AppRouterServer {
               return;
             }
 
-            let script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
+            let script = opts.previewAuthorized ? buildPreviewScript(opts.studioOrigin) : "";
             if(this.options.eventsDb && status===200 && !opts.previewAuthorized && opts.site.accessMode==="public" &&
               !sensitivePage.test(targetPath) && !/noindex|none/i.test(String(upstreamRes.headers["x-robots-tag"]||"")) &&
               !/<meta\b[^>]*\b(?:noindex|none)\b/i.test(rawHtml)){
@@ -976,14 +1019,16 @@ export class AppRouterServer {
                 (opts.previewAuthorized || opts.site.accessMode === "public") &&
                 !req.headers.authorization && !upstreamRes.headers["content-encoding"] &&
                 !sensitivePage.test(targetPath)) {
-              try { page = withPageMetadata(rawHtml, opts.site, targetPath); }
+              const cacheable = !opts.previewAuthorized && !req.headers.cookie && !cookies && !targetPath.includes("?") &&
+                !/private|no-store|no-cache/i.test(upstreamRes.headers["cache-control"] ?? "");
+              try { page = withPageMetadata(rawHtml, opts.site, targetPath, cacheable ? this.metadata : undefined); }
               catch { /* Malformed page metadata must never interrupt a response. */ }
             }
             if (opts.grant) {
               try{page=draftPage(page,draftBase,opts.grant)}
               catch{res.status(502).end("Unable to prepare this preview.");done();return;}
             }
-            const injected = page.includes("</body>")
+            const injected = !script ? page : page.includes("</body>")
               ? page.replace("</body>", () => `${script}</body>`)
               : `${page}${script}`;
             const outBuf = Buffer.from(injected, "utf8");
@@ -1036,12 +1081,15 @@ export class AppRouterServer {
       const cookies = parseCookies(req.headers.cookie);
       const urlObj = new URL(req.url || "/", "http://localhost");
       const queryToken = urlObj.searchParams.get("__aloha_preview_token");
-      const previewToken = queryToken ?? cookies.aloha_preview_token ?? null;
+      const grant = urlObj.searchParams.get("__aloha_draft");
+      const previewToken = queryToken ?? (grant ? this.grants.resolve(grant) : cookies.aloha_preview_token);
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
       const trusted = await this.accessHeaders(req,config,previewClaims);
-      if (!trusted || (req.headers.origin && req.headers.origin !== new URL(config.liveOriginUrl).origin)) {
+      const privateDraft = grant && previewAuthorized && req.headers.origin === "null";
+      if (!trusted || ((grant || queryToken) && !previewAuthorized) ||
+          (req.headers.origin && !privateDraft && req.headers.origin !== new URL(config.liveOriginUrl).origin)) {
         clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
       }
@@ -1053,6 +1101,7 @@ export class AppRouterServer {
       }
       const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
       urlObj.searchParams.delete("__aloha_preview_token");
+      urlObj.searchParams.delete("__aloha_draft");
       urlObj.searchParams.delete("aloha_preview");
       const targetPath = `${urlObj.pathname}${urlObj.search}`;
 

@@ -91,6 +91,11 @@ export interface AppearanceResponse {
   config?: SiteConfig;
 }
 
+export interface PublishMigration {
+  revision: string;
+  selections: Array<{ table: string; keys: string[] }>;
+}
+
 export interface PublishResponse {
   ok?: boolean;
   publishedCommitSha?: string | null;
@@ -112,6 +117,20 @@ export interface RestoreResponse {
   health?: HealthStatus;
   theme?: ThemeTokens;
   checkpoints?: CheckpointSummary[];
+}
+
+export type TableSource = "live" | "preview";
+
+export interface TableList {
+  tables: TableSchemaInfo[];
+  engine: "sqlite" | "postgres";
+}
+
+function tablePath(source: TableSource, name?: string) {
+  const base = source === "preview" ? "/api/data/preview/tables" : "/api/data/tables";
+  if (name === undefined) return base;
+  if (!name || name === "." || name === "..") throw Error("Invalid table name");
+  return base + "/" + encodeURIComponent(name);
 }
 
 export interface TableRowsResponse {
@@ -406,10 +425,10 @@ export const studioApi = {
     return requestJson("/api/tests/run", { method: "POST", body: JSON.stringify({ repair, expectedReport }) });
   },
 
-  async publish(sha?: string, hold?: boolean, expectedLiveSha?: string): Promise<PublishResponse> {
+  async publish(sha?: string, hold?: boolean, expectedLiveSha?: string, migration?: PublishMigration): Promise<PublishResponse> {
     return requestJson<PublishResponse>("/api/publish", {
       method: "POST",
-      body: JSON.stringify({ sha, hold, expectedLiveSha })
+      body: JSON.stringify({ sha, hold, expectedLiveSha, migration })
     });
   },
 
@@ -420,40 +439,32 @@ export const studioApi = {
     });
   },
 
-  async listTables(source: "live" | "preview" = "live"): Promise<TableSchemaInfo[]> {
-    const raw = await requestJson<{ tables?: TableSchemaInfo[] } | TableSchemaInfo[]>(
-      source === "preview" ? "/api/data/preview/tables" : "/api/data/tables"
-    );
-    if (Array.isArray(raw)) return raw;
-    return Array.isArray(raw.tables) ? raw.tables : [];
+  async listTables(source: TableSource): Promise<TableList> {
+    const response = await requestJson<TableList>(tablePath(source));
+    if (!Array.isArray(response.tables) || !["sqlite", "postgres"].includes(response.engine)) {
+      throw Error("Invalid database response.");
+    }
+    return response;
   },
 
   async getTableRows(
     table: string,
-    opts: { search?: string; limit?: number; offset?: number; source?: "live" | "preview" } = {}
+    opts: { search?: string; filterColumn?: string; filterValue?: string; limit?: number; offset?: number; source: TableSource }
   ): Promise<TableRowsResponse> {
     const params = new URLSearchParams();
     if (opts.search) params.set("search", opts.search);
+    if (opts.filterColumn) {
+      params.set("filterColumn", opts.filterColumn);
+      params.set("filterValue", opts.filterValue ?? "");
+    }
     if (opts.limit !== undefined) params.set("limit", String(opts.limit));
     if (opts.offset !== undefined) params.set("offset", String(opts.offset));
-    const qs = params.toString();
-    const path = opts.source === "preview" ? "/api/data/preview/tables" : "/api/data/tables";
-    const url = `${path}/${encodeURIComponent(table)}/rows${qs ? `?${qs}` : ""}`;
-    const raw = await requestJson<TableRowsResponse | Record<string, unknown>[]>(url);
-    if (Array.isArray(raw)) {
-      return { rows: raw, total: raw.length };
-    }
-    const rows = Array.isArray(raw.rows) ? raw.rows : [];
-    return {
-      rows,
-      total: typeof raw.total === "number" ? raw.total : rows.length,
-      columns: raw.columns
-    };
+    return requestJson<TableRowsResponse>(`${tablePath(opts.source, table)}/rows?${params}`);
   },
 
-  async createTableRow(table: string, values: Record<string, unknown>): Promise<{ ok?: boolean; row?: Record<string, unknown> }> {
+  async createTableRow(source: TableSource, table: string, values: Record<string, unknown>): Promise<{ ok?: boolean; row?: Record<string, unknown> }> {
     return requestJson<{ ok?: boolean; row?: Record<string, unknown> }>(
-      `/api/data/tables/${encodeURIComponent(table)}/rows`,
+      `${tablePath(source, table)}/rows`,
       {
         method: "POST",
         body: JSON.stringify({ values })
@@ -462,13 +473,14 @@ export const studioApi = {
   },
 
   async updateTableRow(
+    source: TableSource,
     table: string,
     pkColumn: string,
     pkValue: unknown,
     values: Record<string, unknown>
   ): Promise<{ ok?: boolean; row?: Record<string, unknown> }> {
     return requestJson<{ ok?: boolean; row?: Record<string, unknown> }>(
-      `/api/data/tables/${encodeURIComponent(table)}/rows`,
+      `${tablePath(source, table)}/rows`,
       {
         method: "PATCH",
         body: JSON.stringify({ pkColumn, pkValue, values })
@@ -476,13 +488,9 @@ export const studioApi = {
     );
   },
 
-  async deleteTableRow(table: string, pkColumn: string, pkValue: unknown): Promise<{ ok?: boolean }> {
-    const params = new URLSearchParams({
-      pkColumn,
-      pkValue: String(pkValue)
-    });
+  async deleteTableRow(source: TableSource, table: string, pkColumn: string, pkValue: unknown): Promise<{ ok?: boolean }> {
     return requestJson<{ ok?: boolean }>(
-      `/api/data/tables/${encodeURIComponent(table)}/rows?${params.toString()}`,
+      `${tablePath(source, table)}/rows`,
       {
         method: "DELETE",
         body: JSON.stringify({ pkColumn, pkValue })
@@ -490,32 +498,32 @@ export const studioApi = {
     );
   },
 
-  async exportTableCsv(table: string): Promise<{ blob: Blob; filename: string }> {
-    const res = await studioFetch(`/api/data/tables/${encodeURIComponent(table)}/csv`, {
+  async exportTableCsv(source: TableSource, table: string): Promise<{ blob: Blob; filename: string }> {
+    const res = await studioFetch(`${tablePath(source, table)}/csv`, {
       credentials: "same-origin"
     });
     if (!res.ok) {
       const parsed = await parseErrorBody(res);
       throw new ApiError(parsed.message, res.status, parsed.details);
     }
+    if (!res.headers.get("content-type")?.includes("text/csv")) throw Error("Expected a CSV file.");
     const blob = await res.blob();
-    const disp = res.headers.get("content-disposition") ?? "";
-    const match = disp.match(/filename="?([^"]+)"?/i);
-    const filename = match?.[1] ?? `${table}.csv`;
+    const filename = `${source}-${table}.csv`;
     return { blob, filename };
   },
 
-  async importTableCsv(table: string, csv: string): Promise<CsvImportResponse> {
-    return requestJson<CsvImportResponse>(`/api/data/tables/${encodeURIComponent(table)}/csv`, {
+  async importTableCsv(source: TableSource, table: string, csv: string): Promise<CsvImportResponse> {
+    return requestJson<CsvImportResponse>(`${tablePath(source, table)}/csv`, {
       method: "POST",
       body: JSON.stringify({ csv })
     });
   },
 
-  async listUsers(): Promise<AppUserSummary[]> {
-    const raw = await requestJson<{ users?: AppUserSummary[] } | AppUserSummary[]>("/api/data/users");
-    if (Array.isArray(raw)) return raw;
-    return Array.isArray(raw.users) ? raw.users : [];
+  async listUsers() {
+    const raw = await requestJson<{ users: AppUserSummary[]; hasAuthTables: boolean } | AppUserSummary[]>("/api/data/users");
+    if (Array.isArray(raw)) return { users: raw, hasAuthTables: true };
+    if (!Array.isArray(raw.users)) throw Error("Invalid site users response.");
+    return raw;
   },
 
   async createUser(payload: CreateUserRequest): Promise<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }> {

@@ -41,7 +41,6 @@ export async function mountOpsSubtab(
   callbacks: OpsPanelCallbacks
 ): Promise<void> {
   const isAdmin = role === "admin";
-  const isEditor = role === "admin" || role === "editor";
   host.innerHTML = `<div class="card card-pad"><p class="card-desc">Loading operational status…</p></div>`;
 
   const render = async () => {
@@ -58,8 +57,9 @@ export async function mountOpsSubtab(
               <div>
                 <h2 class="card-title">Preview Database Sync &amp; Runtime</h2>
                 <p class="card-desc">
-                  Copy your live database schema or data into the isolated Preview database to test changes against real tables without risking production data.
-                  ${obs.postgresConfigured ? "<strong>PostgreSQL 18</strong> is attached (snapshots use <code class=\"mono\">pg_dump</code>; SQLite tools apply to SQLite mode)." : "Using <strong>SQLite WAL</strong> with automatic pre-publish live-schema migration checks."}
+                  ${obs.postgresConfigured
+                    ? "Live uses <strong>PostgreSQL</strong>. Inspect live records under Tables. Preview uses separate SQLite data. Release checks rehearse the live schema in a temporary PostgreSQL cluster."
+                    : "Live and Preview use separate <strong>SQLite</strong> databases. Syncing replaces the preview database and removes your draft rows. Use schema only to keep live records private."}
                 </p>
               </div>
               <span class="pill pill-accent">
@@ -67,7 +67,7 @@ export async function mountOpsSubtab(
               </span>
             </div>
             ${
-              isEditor && !obs.postgresConfigured
+              isAdmin && !obs.postgresConfigured
                 ? `
               <div class="ops-btn-row">
                 <button id="btn-sync-preview-schema" type="button" class="btn">Sync Live Schema → Preview</button>
@@ -199,6 +199,7 @@ export async function mountOpsSubtab(
       });
 
       host.querySelector("#btn-sync-preview-full")?.addEventListener("click", async () => {
+        if (!window.confirm("Replace Preview with live SQLite records? Draft code and tools could read personal data. All current preview rows will be lost.")) return;
         try {
           const res = await api.syncLiveToPreview("full");
           callbacks.notify(`Copied live data (${res.tablesCopied} table(s)) into Preview.`, "success");

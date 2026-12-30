@@ -1,3 +1,5 @@
+import type { Rehearsal } from "./publish-data.js";
+import { pgEnv } from "./postgres-sandbox.js";
 import { explainCheckpoint, type ChangeNote } from "../agents/history.js";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
@@ -71,12 +73,12 @@ export interface TimeMachineOptions {
     write(key: string, note: ChangeNote): void;
   };
   prepareWorkspace?: () => Promise<void>;
-  checkRelease?: (dir: string, tree: string, draft?: boolean) => Promise<void>;
+  checkRelease?: (dir: string, tree: string, draft?: boolean) => Promise<Rehearsal | void>;
   onCheckChange?: () => void;
   onRejected?: (tree: string, reason: string, repairable: boolean) => void;
   onCheckedSave?: (dir: string, sha: string, subject: string) => void;
   heldCommit?: () => string | null;
-  activateRelease?: (tree: string, sha: string, hold?: boolean) => Promise<void>;
+  activateRelease?: (tree: string, sha: string, hold?: boolean, check?: Rehearsal | void, migration?: unknown) => Promise<void>;
 }
 
 export class TimeMachine {
@@ -317,8 +319,8 @@ export class TimeMachine {
       const zstName = `snap_${stamp}_${uid}.pg.zst`;
       const zstPath = join(this.options.snapshotsDir, zstName);
       try {
-        await execFileAsync("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "-f", rawTmp, pgUrl], {
-          timeout: 60_000
+        await execFileAsync("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "-f", rawTmp], {
+          env: pgEnv(pgUrl), timeout: 60_000
         });
         await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, rawTmp], { timeout: 30_000 });
         chmodSync(zstPath, 0o600);
@@ -431,7 +433,7 @@ export class TimeMachine {
 
     const tree = await this.stageTree();
     return this.withTree(tree, opts.safeMode, async (dir) => {
-      await this.checkDraft(tree, dir);
+      const check = await this.checkDraft(tree, dir);
       await opts.afterChecks?.();
       const snap = await this.takeDbSnapshot();
       const message = [
@@ -451,7 +453,7 @@ export class TimeMachine {
       const publish = !this.options.heldCommit?.() && (opts.publishMode === "turbo" || Boolean(opts.forcePublish));
       if (publish) {
         if (tree !== await this.git(["rev-parse", sha + "^{tree}"])) throw Error("Untested commit");
-        await this.activate(dir, sha);
+        await this.activate(dir, sha, undefined, check);
       }
 
       if (opts.note) this.options.notes?.write(sha, opts.note);
@@ -520,7 +522,7 @@ export class TimeMachine {
 
   private async checkDraft(tree: string, dir: string) {
     try {
-      await this.options.checkRelease?.(dir, tree, true);
+      return await this.options.checkRelease?.(dir, tree, true);
     } finally {
       // A terminal may write while a VM is running. Never repair or roll back a different draft.
       await this.assertDraftUnchanged(tree);
@@ -533,23 +535,26 @@ export class TimeMachine {
     return tree;
   }
 
-  async publishCommit(sha: string | undefined, safeMode: boolean, hold?: boolean): Promise<string> {
+  async inspectCommit<T>(sha: string | undefined, safeMode: boolean, work: (dir:string, tree:string, commit:string)=>Promise<T>) {
     if (sha && !/^[a-f0-9]{7,40}$/i.test(sha)) throw new Error("Invalid commit SHA");
     const targetSha = await this.git(["rev-parse", "--verify", (sha || "HEAD") + "^{commit}"]);
     await this.git(["merge-base", "--is-ancestor", targetSha, "HEAD"]);
-    const held = this.options.heldCommit?.();
-    if (held && held !== targetSha && !(hold && sha)) throw Error("Live version held. Choose a version in History.");
-
     const tree = await this.git(["rev-parse", targetSha + "^{tree}"]);
-    await this.withTree(tree, safeMode, async (dir) => {
-      await this.options.checkRelease?.(dir, tree);
-      await this.activate(dir, targetSha, hold);
-    });
-    return targetSha;
+    return this.withTree(tree, safeMode, dir => work(dir,tree,targetSha));
   }
 
-  private async activate(dir: string, sha: string, hold?: boolean) {
-    if (this.options.activateRelease) return this.options.activateRelease(dir, sha, hold);
+  async publishCommit(sha: string | undefined, safeMode: boolean, hold?: boolean, migration?: unknown): Promise<string> {
+    return this.inspectCommit(sha, safeMode, async (dir,tree,targetSha) => {
+      const held = this.options.heldCommit?.();
+      if (held && held !== targetSha && !(hold && sha)) throw Error("Live version held. Choose a version in History.");
+      const check = await this.options.checkRelease?.(dir, tree);
+      await this.activate(dir, targetSha, hold, check, migration);
+      return targetSha;
+    });
+  }
+
+  private async activate(dir: string, sha: string, hold?: boolean, check?:Rehearsal | void, migration?:unknown) {
+    if (this.options.activateRelease) return this.options.activateRelease(dir, sha, hold, check, migration);
     rmSync(this.options.publishedDir, { recursive: true, force: true });
     cpSync(dir, this.options.publishedDir, { recursive: true });
     this.setReadOnlyGroupAccess(this.options.publishedDir);
@@ -769,8 +774,8 @@ export class TimeMachine {
         try {
           await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpDump, zstPath], { timeout: 30_000 });
           if (opts.beforeDatabaseSwap) await opts.beforeDatabaseSwap();
-          await execFileAsync("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-acl", "-d", pgUrl, tmpDump], {
-            timeout: 60_000
+          await execFileAsync("pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-acl", "--single-transaction", "-d", pgEnv(pgUrl).PGDATABASE, tmpDump], {
+            env: pgEnv(pgUrl), timeout: 60_000
           });
           await restoreUploadsIfPresent();
         } finally {
@@ -779,6 +784,7 @@ export class TimeMachine {
         return;
       }
 
+      if (this.options.postgresUrl) throw Error("Cannot restore a SQLite snapshot over PostgreSQL.");
       const tmpRestoreDb = `${this.options.appDbPath}.restore.${Date.now()}`;
       try {
         await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpRestoreDb, zstPath], { timeout: 30_000 });
@@ -975,7 +981,11 @@ export class TimeMachine {
     return stdout;
   }
 
-  async exportStandaloneTarGz(siteName: string): Promise<Buffer> {
+  exportStandaloneTarGz(siteName: string): Promise<Buffer> {
+    return this.withStandaloneExport(siteName, file=>readFile(file));
+  }
+
+  async withStandaloneExport<T>(siteName: string, consume: (file:string)=>Promise<T>): Promise<T> {
     const stageDir = join(this.options.snapshotsDir, `.export-${crypto.randomUUID()}`);
     const bundleRoot = join(stageDir, "aloha-app");
     const outTar = join(stageDir, "export.tar.gz");
@@ -1002,7 +1012,12 @@ export class TimeMachine {
       cpSync(this.options.luaSdkDir, join(bundleRoot, "lua"), { recursive: true });
 
       mkdirSync(join(bundleRoot, "data"), { recursive: true });
-      if (existsSync(this.options.appDbPath)) {
+      const postgres = this.options.postgresUrl;
+      if (postgres) {
+        // Keep the private backup out of the Docker build context and web root.
+        await execFileAsync("pg_dump", ["--format=custom", "--no-owner", "--no-acl",
+          "-f", join(stageDir, "live.pg.dump")], {env:pgEnv(postgres), timeout:60000});
+      } else if (existsSync(this.options.appDbPath)) {
         const exportDb = join(bundleRoot, "data", "app.db").replace(/'/g, "''");
         await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${exportDb}';`]);
       }
@@ -1039,12 +1054,12 @@ CMD test -n "$ALOHA_SESSION_SECRET" && test -n "$ALOHA_LIVE_ORIGIN" && mkdir -p 
 
       writeFileSync(
         join(bundleRoot, "README.md"),
-        `# ${siteName} (Exported from ALOHA Studio)\n\nThis archive contains the SQLite database. Keep it private. It excludes Studio accounts, secrets, uploads and bridge services such as email. Review the code before deployment and mount persistent volumes for /app/data and /app/uploads.\n\n\`\`\`sh\ndocker build -t aloha-app .\nexport ALOHA_SESSION_SECRET="$(openssl rand -hex 32)" # store once, reuse securely\nexport ALOHA_LIVE_ORIGIN=https://your-site.example\ndocker run -p 127.0.0.1:8080:8080 -e ALOHA_SESSION_SECRET -e ALOHA_LIVE_ORIGIN aloha-app\n\`\`\`\n`,
+        `# ${siteName} (Exported from ALOHA Studio)\n\n${postgres ? "This archive includes live.pg.dump next to the app directory. Restore it to a fresh PostgreSQL database with pg_restore --no-owner --no-acl. Set CLOUDRON_POSTGRESQL_URL with a reachable IP address for the running container." : "This archive contains the SQLite database."} Keep it private. It excludes Studio accounts, secrets, uploads and bridge services such as email. Review the code before deployment and mount persistent volumes for /app/data and /app/uploads.\n\n\`\`\`sh\ndocker build -t aloha-app .\nexport ALOHA_SESSION_SECRET="$(openssl rand -hex 32)" # store once, reuse securely\nexport ALOHA_LIVE_ORIGIN=https://your-site.example\ndocker run -p 127.0.0.1:8080:8080${postgres ? " -e CLOUDRON_POSTGRESQL_URL" : ""} -e ALOHA_SESSION_SECRET -e ALOHA_LIVE_ORIGIN aloha-app\n\`\`\`\n`,
         "utf8"
       );
 
-      await execFileAsync("tar", ["-czf", outTar, "-C", stageDir, "aloha-app"], { timeout: 30_000 });
-      return await readFile(outTar);
+      await execFileAsync("tar", ["-czf", outTar, "-C", stageDir, "aloha-app", ...(postgres ? ["live.pg.dump"] : [])], { timeout: 30_000 });
+      return await consume(outTar);
     } finally {
       rmSync(stageDir, { recursive: true, force: true });
     }

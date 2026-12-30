@@ -300,6 +300,7 @@ export class LauncherDaemon {
     // Only the trusted browser runner may receive a plan. Keep it out of
     // OpenResty services, interactive terminals and agent processes.
     const env = test ? { ...this.sanitizeAppEnv(spec.env), HOME: "/tmp/aloha-test" } : this.sanitizeAppEnv(spec.env, "agent");
+    if (test && spec.env.ALOHA_REHEARSAL_POSTGRES) env.ALOHA_REHEARSAL_POSTGRES = spec.env.ALOHA_REHEARSAL_POSTGRES;
     if (test && spec.env.ALOHA_IMPORT_CHECKS !== undefined) {
       env.ALOHA_IMPORT_CHECKS = spec.env.ALOHA_IMPORT_CHECKS;
     }

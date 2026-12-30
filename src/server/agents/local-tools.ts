@@ -1,3 +1,4 @@
+import { schemaForAgent } from "../versioning/publish-data.js";
 import { checkInGuest } from "../runtime/guest.js";
 import { chmodSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -17,7 +18,7 @@ const tools = [
   ["memory","Owner preferences, observations and the agent notebook.",[]],
   ["remember","Create or update one short durable observation. Include the existing revision for updates.",["key","text"],["revision"]],
   ["forget","Remove one obsolete agent note by key and revision.",["key","revision"]],
-  ["data","Inspect live table counts, missing references and broken links. No row contents or deletion.",[]]
+  ["data","Inspect the live PostgreSQL schema or SQLite table counts, missing references and broken links. No row contents or deletion.",[]]
 ] as const;
 export const localCatalog = tools.map(([name,description,required,optional=[]]) => ({
   name,description,inputSchema:{type:"object",required,additionalProperties:false,
@@ -63,7 +64,11 @@ export async function localCall(o: StudioServerOptions, name: string, args: Reco
     }
     return {target};
   }
-  if (name === "data") return o.dataReview.review();
+  if (name === "data") {
+    if (!o.livePostgresUrl) return o.dataReview.review();
+    try { return await schemaForAgent({sqlite:tm.options.appDbPath,postgres:o.livePostgresUrl}); }
+    catch { throw Error("Live PostgreSQL schema unavailable."); }
+  }
   if (name === "test") {
     if (o.orchestrator.isBusy() || tm.isChecking) throw Error("Studio is busy. Check status after the current run.");
     return {result:await o.orchestrator.testDraft(false)};

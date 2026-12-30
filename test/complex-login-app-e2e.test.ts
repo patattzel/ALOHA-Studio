@@ -213,7 +213,7 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     assert.match(homeRes.text, /\/static\/vendor\/htmx\.min\.js/);
     assert.match(homeRes.text, /\/static\/vendor\/alpine\.min\.js/);
     assert.match(homeRes.text, /\/static\/css\/theme\.css/);
-    assert.match(homeRes.text, /data-aloha-runtime/);
+    assert.doesNotMatch(homeRes.text, /data-aloha-runtime|aloha:toggle-picker|__aloha_draft/);
 
     for (const staticPath of [
       "/static/vendor/htmx.min.js",

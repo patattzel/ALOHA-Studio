@@ -1,0 +1,298 @@
+import { protectedColumn, quoteIdent as ident, visibleTable as visible } from "../data-inspector.js";
+import { advanceSequences } from "../postgres-inspector.js";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync } from "node:fs";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { withClient } from "./postgres-sandbox.js";
+
+export type Database = { sqlite: string; postgres?: string };
+type Column = { name: string; type: string; key: boolean; required: boolean };
+type Table = { name: string; columns: Column[]; count?: number };
+export type Schema = Table[];
+type Choice = { table: string; keys: string[] };
+type Batch = { table: string; columns: string[]; values: SQLInputValue[][] };
+
+const secret = /(?:password|secret|credential|token|api_key|^pin$)/i;
+
+function open(file: string, readOnly = true) {
+  for (const suffix of ["", "-shm", "-wal", "-journal"]) {
+    const st = lstatSync(file + suffix, { throwIfNoEntry: false });
+    if ((!st && !suffix) || (st && (!st.isFile() || st.nlink !== 1))) throw Error("Unsafe database file.");
+  }
+  const db = new DatabaseSync(file, { readOnly });
+  db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON");
+  return db;
+}
+
+export async function schema(db: Database, counts = false): Promise<Schema> {
+  if (db.postgres)
+    return withClient(db.postgres, async (client) => {
+      const { rows } = await client.query(`SELECT t.relname AS tbl, a.attname AS name,
+      format_type(a.atttypid,a.atttypmod) AS type, a.attnotnull AS required,
+      EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=t.oid AND i.indisprimary AND a.attnum=ANY(i.indkey)) AS key
+      FROM pg_class t JOIN pg_namespace n ON t.relnamespace=n.oid
+      JOIN pg_attribute a ON t.oid=a.attrelid AND a.attnum>0 AND NOT a.attisdropped
+      WHERE n.nspname='public' AND t.relkind IN ('r','p') ORDER BY t.relname COLLATE "C",a.attnum LIMIT 10001`);
+      if (rows.length > 10000) throw Error("Schema too large to review.");
+      const tables = new Map<string, Table>();
+      for (const { tbl, ...column } of rows) {
+        if (!tables.has(tbl)) tables.set(tbl, { name: tbl, columns: [] });
+        tables.get(tbl)!.columns.push(column as Column);
+      }
+      return [...tables.values()];
+    });
+  if (!existsSync(db.sqlite)) return [];
+  const file = open(db.sqlite);
+  try {
+    const tables: Schema = [];
+    for (const row of file
+      .prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' ORDER BY name")
+      .all()) {
+      const name = String(row.name);
+      if (/^sqlite_/i.test(name)) continue;
+      const columns = file
+        .prepare("SELECT * FROM pragma_table_xinfo(?) ORDER BY cid")
+        .all(name)
+        .map((c) => ({
+          name: String(c.name),
+          type: String(c.type).toUpperCase(),
+          key: !!c.pk,
+          required: !!c.notnull,
+        }));
+      const table: Table = { name, columns };
+      if (counts && visible(name))
+        table.count = Number(file.prepare("SELECT COUNT(*) AS n FROM " + ident(name)).get()!.n);
+      tables.push(table);
+    }
+    return tables;
+  } finally {
+    file.close();
+  }
+}
+
+export async function schemaForAgent(db: Database) {
+  return (
+    (db.postgres ? "PostgreSQL" : "SQLite") +
+    " " +
+    JSON.stringify((await schema(db)).filter((t) => visible(t.name) && !secret.test(t.name)))
+  );
+}
+
+export function compareSchema(before: Schema, after: Schema) {
+  const changes: string[] = [],
+    risks: string[] = [];
+  for (const table of before) {
+    const next = after.find((t) => t.name === table.name);
+    if (!next) {
+      risks.push("Table removed: " + table.name);
+      continue;
+    }
+    if ((next.count ?? 0) < (table.count ?? 0)) risks.push("Fewer rows in " + table.name);
+    for (const c of table.columns) {
+      const field = next.columns.find((f) => f.name === c.name);
+      const path = table.name + "." + c.name;
+      if (!field) risks.push("Column removed: " + path);
+      else if (field.type !== c.type || field.key !== c.key || field.required !== c.required)
+        risks.push("Type, key or nullability changed: " + path);
+    }
+  }
+  for (const table of after.filter((t) => visible(t.name))) {
+    const old = before.find((t) => t.name === table.name);
+    if (!old)
+      changes.push("Create " + table.name + " (" + table.columns.map((c) => c.name + " " + c.type).join(", ") + ")");
+    else
+      for (const c of table.columns)
+        if (!old.columns.some((f) => f.name === c.name))
+          changes.push("Add " + table.name + "." + c.name + " " + c.type);
+  }
+  return { changes, risks };
+}
+
+type Offer = { name: string; rows: number; keys: string[]; reason?: string };
+export type Rehearsal = { before: Schema; after: Schema; tree: string; warnings?: string[] };
+export const shape = (s: Schema) => s.map(({ name, columns }) => ({ name, columns }));
+export function reviewMigration(db: Database, preview: string, check: Rehearsal) {
+  const { before, after, tree } = check;
+  const engine = db.postgres ? "postgres" : "sqlite";
+  const { changes, risks } = compareSchema(before, after);
+  risks.push(...(check.warnings ?? []));
+  const hash = createHash("sha256").update(JSON.stringify([engine, tree, shape(before), shape(after)]));
+  const tables: Offer[] = [];
+  const records = new Map<string, Batch>();
+  let remaining = 2000,
+    bytes = 4 * 1024 * 1024;
+  const file = existsSync(preview) ? open(preview) : null;
+  try {
+    file?.exec("BEGIN");
+    for (const t of after) {
+      if (!file || !visible(t.name) || before.some((b) => b.name === t.name)) continue;
+      if (!file.prepare("SELECT 1 FROM pragma_table_list WHERE schema='main' AND type='table' AND name=?").get(t.name))
+        continue;
+      const name = t.name,
+        sql = ident(name);
+      const rows = Number(file.prepare("SELECT count(*) AS n FROM " + sql).get()!.n);
+      if (!rows) continue;
+      const offer: Offer = { name, rows, keys: [] };
+      tables.push(offer);
+      const pk = t.columns.filter((c) => c.key);
+      const cols = t.columns.map((c) => c.name);
+      const previewColumns = file.prepare("SELECT name,pk FROM pragma_table_xinfo(?)").all(name);
+      if (
+        pk.length !== 1 ||
+        previewColumns.length !== cols.length ||
+        !t.columns.every((c) => previewColumns.some((p) => p.name === c.name && !!p.pk === c.key))
+      ) {
+        offer.reason = "Match the published columns and use a single primary key.";
+        continue;
+      }
+      if (rows > 500 || rows > remaining || cols.length > 64) {
+        offer.reason = "Use CSV for larger imports.";
+        continue;
+      }
+      if (cols.some((c) => secret.test(c)) || secret.test(name) || protectedColumn(pk[0].name, pk[0].type)) {
+        offer.reason = "Restricted fields cannot be copied.";
+        continue;
+      }
+      const values: SQLInputValue[][] = [];
+      const query = "SELECT " + cols.map(ident).join(",") + " FROM " + sql + " ORDER BY " + ident(pk[0].name);
+      const read = file.prepare(query);
+      read.setReadBigInts(true);
+      for (const row of read.iterate()) {
+        const key = row[pk[0].name];
+        if (
+          key === null ||
+          String(key).length > 256 ||
+          !String(key).length ||
+          cols.some(
+            (c) =>
+              row[c] !== null &&
+              (row[c] instanceof Uint8Array ||
+                (typeof row[c] === "number" && !Number.isFinite(row[c])) ||
+                protectedColumn(c, "")),
+          )
+        ) {
+          offer.reason = "Check primary keys, binary data and session identifiers.";
+          break;
+        }
+        const vals = cols.map((c) => row[c]);
+        const encoded = JSON.stringify(vals, (_, v) => (typeof v === "bigint" ? { integer: v.toString() } : v));
+        if ((bytes -= Buffer.byteLength(encoded)) < 0) {
+          offer.reason = "Use CSV for larger imports.";
+          break;
+        }
+        hash.update(encoded);
+        offer.keys.push(String(key));
+        values.push(vals);
+      }
+      if (new Set(offer.keys).size !== rows || offer.reason) {
+        offer.keys = [];
+        offer.reason ??= "Ambiguous keys.";
+        continue;
+      }
+      remaining -= rows;
+      records.set(name, { table: name, columns: cols, values });
+    }
+  } finally {
+    file?.close();
+  }
+  const revision = hash.update(JSON.stringify(tables)).digest("hex");
+  const plan = { engine, revision, changes, risks, tables };
+  function select(input: unknown) {
+    if (risks.length) throw Error("Possible data loss. " + risks.join(". "));
+    if (input === undefined) return [];
+    const request = input as { revision: string; selections: Choice[] };
+    if (request?.revision !== revision || !Array.isArray(request.selections))
+      throw Error("Database plan changed. Review publication again.");
+    const batches: Batch[] = [];
+    const seen = new Set<string>();
+    for (const selection of request.selections) {
+      const batch = records.get(selection?.table);
+      if (
+        !batch ||
+        seen.has(batch.table) ||
+        !Array.isArray(selection.keys) ||
+        new Set(selection.keys).size !== selection.keys.length
+      )
+        throw Error("Invalid first import selection.");
+      seen.add(batch.table);
+      const keys = tables.find((t) => t.name === batch.table)!.keys;
+      const values = selection.keys.map((k) => batch.values[keys.indexOf(k)]);
+      if (values.some((v) => !v)) throw Error("Unknown preview key.");
+      if (values.length) batches.push({ ...batch, values });
+    }
+    return batches;
+  }
+  return { plan, select };
+}
+
+export async function applySelection(db: Database, batches: Batch[]) {
+  if (!batches.length) return;
+
+  try {
+    if (db.postgres)
+      return await withClient(db.postgres, async (c) => {
+        await c.query("BEGIN");
+        try {
+          await c.query("SET CONSTRAINTS ALL DEFERRED");
+          // PostgreSQL checks ordinary (non-deferrable) references immediately.
+          // Insert parents first even when the UI lists dependent tables first.
+          const { rows: links } = await c.query<{
+            child: string;
+            parent: string;
+          }>(`SELECT ch.relname AS child,par.relname AS parent
+          FROM pg_constraint fk JOIN pg_class ch ON ch.oid=fk.conrelid JOIN pg_class par ON par.oid=fk.confrelid
+          WHERE fk.contype='f' AND NOT fk.condeferrable AND ch.relnamespace='public'::regnamespace
+          AND par.relnamespace=ch.relnamespace AND ch.oid<>par.oid`);
+          const pending = new Map(batches.map((b) => [b.table, b]));
+          while (pending.size) {
+            const b = [...pending.values()].find(
+              (item) => !links.some((l) => l.child === item.table && pending.has(l.parent)),
+            );
+            if (!b) throw Error("Cyclic references");
+            pending.delete(b.table);
+            await c.query("LOCK TABLE public." + ident(b.table) + " IN SHARE ROW EXCLUSIVE MODE");
+            if ((await c.query("SELECT 1 FROM public." + ident(b.table) + " LIMIT 1")).rows.length) throw Error();
+            const tuples = b.values.map(
+              (_, i) => "(" + b.columns.map((_, j) => "$" + (i * b.columns.length + j + 1)).join(",") + ")",
+            );
+            const sql =
+              "INSERT INTO public." +
+              ident(b.table) +
+              " (" +
+              b.columns.map(ident).join(",") +
+              ") VALUES " +
+              tuples.join(",");
+            const result = await c.query(sql, b.values.flat());
+            if (result.rowCount !== b.values.length) throw Error("Unexpected row count");
+            await advanceSequences(c, b.table, b.columns, "public");
+          }
+          await c.query("COMMIT");
+        } catch (err) {
+          await c.query("ROLLBACK");
+          throw err;
+        }
+      });
+    const file = open(db.sqlite, false);
+    try {
+      file.exec("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON;");
+      for (const b of batches) {
+        if (file.prepare("SELECT 1 FROM " + ident(b.table) + " LIMIT 1").get()) throw Error();
+        const stmt = file.prepare(
+          "INSERT OR ABORT INTO " +
+            ident(b.table) +
+            " (" +
+            b.columns.map(ident).join(",") +
+            ") VALUES (" +
+            b.columns.map(() => "?").join(",") +
+            ")",
+        );
+        for (const row of b.values) if (stmt.run(...row).changes !== 1) throw Error("Unexpected row count");
+      }
+      file.exec("COMMIT");
+    } finally {
+      file.close();
+    }
+  } catch {
+    throw Error("No preview rows copied. Check for existing records, required fields or missing references.");
+  }
+}

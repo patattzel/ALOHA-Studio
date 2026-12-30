@@ -1,6 +1,6 @@
 {
   "name": "aloha-studio",
-  "version": "0.18.3",
+  "version": "0.19.0",
   "description": "Self-hosted ALOHA Studio for Cloudron, Docker Compose and Ubuntu. Build and review Lapis websites with an AI agent.",
   "license": "MIT",
   "type": "module",
@@ -36,6 +36,7 @@
     "ipaddr.js": "2.3.0",
     "jose": "^6.0.10",
     "parse5": "^8.1.1",
+    "pg": "^8.23.1",
     "playwright-core": "1.66.0",
     "postcss": "8.5.35",
     "tailwindcss": "3.4.17",
@@ -48,6 +49,7 @@
     "@types/express": "^5.0.1",
     "@types/markdown-it": "14.2.0",
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.1",
     "@types/yauzl": "^3.4.0",
     "@xterm/addon-fit": "^0.11.0",

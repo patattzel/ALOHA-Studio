@@ -108,19 +108,37 @@ python3 scripts/export-tables.py sample.db events tips --with-sample-rows > samp
 3. Choose **Check tables** to rehearse the entire import in a transaction that rolls back. Review the number of columns, new rows and identical rows for each table. Choose **Import into preview** to repeat validation and commit. The importer reads back every value. Check again to verify that no new rows would be added.
 4. Studio refreshes the list and selects the first changed table. Compare the table names, row counts, column types and primary keys with your source. Search for a synthetic record and check its linked rows in the other tables. Try the corresponding feature in the draft, then refresh the table view to verify the result.
 
-### Inspect preview and live tables
-
-Administrators can switch between **Preview** and **Live SQLite** under **Tables**. Each count covers visible SQLite tables only. On Cloudron, PostgreSQL tables and rows are outside this view. A site can have records in PostgreSQL even when **Live SQLite** shows zero.
-
-On an **Only me** site with preview tables, Studio selects Preview first. Select a table to see its rows and columns. Enter a filter and press **Search** to search across the table. Clear the field and search again to reset it. **Previous** and **Next** move through 100 rows at a time.
-
-The Preview grid is read-only. It omits internal Studio tables and masks common credential fields and binary values. The masking rules cannot identify all personal information. Use synthetic data even on private installations. The reader waits briefly for an active SQLite writer. If preview storage is still unavailable, open the draft and refresh data. Users without administrator privileges see only Live SQLite.
-
-Publishing the draft does not copy preview records. **Live SQLite** edits and CSV imports change the site's SQLite database immediately. Replacing preview data from the live database can remove your test rows.
-
 The version 1 JSON format supports up to 16 simple tables, 64 columns each, 5,000 rows total and a 4 MiB file. It preserves TEXT, safe INTEGER, finite REAL, null, empty strings, one primary key per table and simple references to another included primary key. The exporter clears session ID columns. It does **not** anonymise names, emails or other values. Never run the second command on customer data. Unsupported structures such as triggers, composite keys and custom indexes require a separate migration plan. This flow does not import SQL scripts, credentials, accounts, attachments or production data.
 
 Missing tables are created in preview. Existing schemas must match. Repeated identical keys are skipped across imports. Conflicting values, duplicate input keys, wrong types and missing references abort the whole transaction. The row importer does not invoke a model.
+
+### Inspect preview and live tables
+
+Open **Data & Mail → Tables** or **Data → Tables** on standalone. Administrators can switch between the draft and the live database. Studio viewers can read and export visible live data. Editors can also change live rows. Grant those roles only to people allowed to access these records.
+
+| View | What you see | Effect of edits |
+| --- | --- | --- |
+| **Preview SQLite** | Persistent draft records, including sample imports | The draft can read the changes immediately. Use synthetic data. |
+| **Live SQLite** or **Live PostgreSQL** | Application tables in the database used by the published version | Writes and CSV imports affect the live site immediately, even when publishing is on hold. |
+
+Each count covers visible application tables in that database. On an **Only me** site with draft tables, Preview opens first. An empty **Live PostgreSQL** list can be normal before first publication. An unavailable database displays a separate message. Open the draft and refresh if its file is unavailable. Studio never switches a failed preview read to Live.
+
+1. Choose a table. Search across visible fields or choose a column and enter an exact value. You can combine both conditions. Press **Search**, then **Clear** to reset. **Previous** and **Next** move through 100 rows at a time.
+2. Use **Add Row** for a new record. For edits or deletion, Studio needs a single visible primary key or an available SQLite row ID. Generated columns and protected fields stay read-only. Editors can manage Live records. Viewers can inspect Live and export CSV.
+3. **Import CSV** accepts a header with unique column names and up to 10,000 data rows in a 4 MiB file. Match writable fields and include required values. **Export CSV** downloads the table, including rows outside the current search and page, up to 10,000 rows. It excludes protected and generated columns. CSV exports can contain personal data. Store them securely and keep them out of chats and ZIP uploads.
+
+Studio omits internal tables and masks common credential and binary columns. This cannot identify every sensitive field. Preview code and tools may read draft records. Replacing preview data from live SQLite can remove test rows.
+
+### Review database changes before publishing
+
+1. Keep **Safe Preview** on for the first publication. Back up the installation, run **Test draft** and verify form submissions in Preview. Use compatible SQL for both engines if Live uses PostgreSQL. A working SQLite draft alone cannot verify PostgreSQL behavior.
+2. Choose **Publish**. Studio [rehearses the migration](architecture.md#which-copy-did-i-just-test). Review proposed tables and columns. A removed table or column, a changed type, primary key or nullability can block publication. Resolve the reported risks, then run the checks again.
+3. When the candidate creates a table that also exists in Preview, expand the table name and select the primary keys to copy. Leave synthetic bookings, contacts and other test rows unchecked. For example, choose the three public sessions for a new event schedule and leave the registration table empty. Include any referenced rows needed by your selection.
+4. Confirm **Publish**. The initial selection is empty. If the reviewed plan changes, repeat the review. Open **Tables → Live** and verify counts and selected keys, then submit a test form on a private installation.
+
+Initial copying requires matching columns and a single primary key. Studio limits the selection to 500 rows per table, 2,000 total, 64 columns per table and 4 MiB of data. Restricted fields and unsupported values can make a table ineligible. Follow the reason shown under its name. Existing live tables stay outside the initial copy. Use the live table tools for later imports. Automatic publishing has no interactive selection.
+
+The agent receives schema information such as column names, types, keys and required fields. The schema context excludes row values. Screenshots, attachments, source files and prompts may still expose data to your provider. Keep private records out of test pages and agent requests.
 
 ### When the agent leaves the starter unchanged
 

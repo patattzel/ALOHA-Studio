@@ -1,4 +1,6 @@
-import {previewTables} from "./preview-tables.js";
+import { pipeline } from "node:stream/promises";
+import { createReadStream } from "node:fs";
+import { tableRoutes } from "./table-routes.js";
 import {editorDocument,validTab} from "./security/studio-tab.js";
 import {getTrustedClientIp} from "./app-router.js";
 import { editLiteral } from "./inline-text.js";
@@ -61,7 +63,7 @@ import type { RuntimeBackend, TerminalHandle } from "./runtime/launcher.js";
 import type { OpenRestyManager } from "./runtime/openresty-manager.js";
 import type { LlmProxyServer } from "./security/llm-proxy.js";
 import { validateSingleFileContent } from "./security/lua-gate.js";
-import { parseCookies, type StudioAuth, type StudioUser } from "./security/studio-auth.js";
+import { LIVE_SSO_VERSION, parseCookies, type StudioAuth, type StudioUser } from "./security/studio-auth.js";
 import {
   exportEncryptedAiProfile,
   importEncryptedAiProfile,
@@ -89,6 +91,7 @@ export interface StudioServerOptions {
   toolsDir: string;
   previewSocketPath: string;
   previewDbPath?: string;
+  publishPlan?: (sha?:string)=>Promise<unknown>;
   previewMail: MailService;
   kernboxEnabled: boolean;
   eventsDb: EventsDb;
@@ -96,6 +99,7 @@ export interface StudioServerOptions {
   studioAuth: StudioAuth;
   timeMachine: TimeMachine;
   dataInspector: DataInspector;
+  livePostgresUrl?: string;
   orchestrator: AgentOrchestrator;
   selfHeal: SelfHealService;
   cronScheduler?: CronScheduler;
@@ -186,6 +190,7 @@ export class StudioServer {
   lastTerminalOutput = 0;
   private readonly app = express();
   private server: http.Server | null = null;
+  private closeInspector?: () => Promise<void>;
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WebSocket>();
   private readonly wsTerminals = new Map<WebSocket, TerminalHandle>();
@@ -326,8 +331,8 @@ export class StudioServer {
     return bestRole;
   }
 
-  private isStudioAuthorized(user: StudioUser, claimOwnerIfUnset = true): boolean {
-    return this.resolveStudioRole(user, claimOwnerIfUnset) !== null;
+  isLiveAdmin(user: StudioUser): boolean {
+    return this.resolveStudioRole(user, false) === "admin";
   }
 
   private hasMinimumRole(actual: StudioRole, required: StudioRole): boolean {
@@ -346,7 +351,7 @@ export class StudioServer {
       path === "/settings" ||
       path === "/secrets" ||
       path === "/app-secrets" ||
-      path === "/publish" ||
+      path === "/publish" || path === "/publish/plan" || path === "/data/sync-preview" ||
       path === "/restore" ||
       path === "/export" ||
       path === "/terminals" ||
@@ -562,8 +567,9 @@ export class StudioServer {
       }
 
       const config = this.options.getSiteConfig();
-      const isAdmin = this.isStudioAuthorized(user, false);
-      if (config.accessMode === "only_me" && !isAdmin) {
+      const isAdmin = this.isLiveAdmin(user);
+      if (user.authMode === "invite" || (config.accessMode === "only_me" && !isAdmin) ||
+          !["only_me", "cloudron_team"].includes(config.accessMode)) {
         res.status(403).type("html").send(
           `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>Owner Access Only</h2><p>This site is restricted to the site owner.</p></body></html>`
         );
@@ -574,6 +580,7 @@ export class StudioServer {
         {
           accessMode: config.accessMode === "only_me" ? "only_me" : "cloudron_team",
           purpose: "live_handoff",
+          version: LIVE_SSO_VERSION,
           ssoUser: {
             id: user.id,
             username: user.username,
@@ -620,6 +627,9 @@ export class StudioServer {
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append("Set-Cookie", this.options.studioAuth.buildClearSessionCookieHeader(isHttps));
       if(isHttps)res.append("Set-Cookie",this.options.studioAuth.buildClearSessionCookieHeader(false));
+      for (const name of ["aloha_live_sso", "aloha_preview_token"]) {
+        res.append("Set-Cookie", `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`);
+      }
       res.json({ ok: true });
     });
 
@@ -1147,6 +1157,18 @@ export class StudioServer {
       }
     });
 
+    this.app.post("/api/publish/plan", async (req,res) => {
+      res.set("Cache-Control","no-store");
+      const {sha} = req.body ?? {};
+      try {
+        const plan=this.options.publishPlan;
+        if (!plan || (sha !== undefined && (typeof sha !== "string" || !/^[a-f0-9]{7,40}$/i.test(sha)))) throw Error("Invalid checkpoint");
+        res.json(await this.options.orchestrator.withWorkspaceLock(()=>plan(sha)));
+      } catch (err) {
+        res.status(409).json({error:err instanceof Error ? err.message : "Database rehearsal failed."});
+      }
+    });
+
     this.app.post("/api/publish", async (req, res) => {
       try {
         const { sha, hold, expectedLiveSha } = req.body ?? {};
@@ -1166,7 +1188,7 @@ export class StudioServer {
             return cfg.publishedCommitSha!;
           }
           if (hold === false || (cfg.liveHeld && !hold)) throw Error("Live version held. Choose a version in History.");
-          const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold);
+          const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold, req.body?.migration);
           this.options.eventsDb.resetTrippedCircuits();
           return selected;
         });
@@ -1241,10 +1263,12 @@ export class StudioServer {
 
     // 5. Data & Users Inspector
     this.app.get("/api/data/review", (_req,res) => {
+      if (this.options.livePostgresUrl) return res.json([]);
       try { res.json(this.options.dataReview.review()); }
       catch { res.status(409).json({error:"Review unavailable. Check the workspace and SQLite schema."}); }
     });
     this.app.post("/api/data/cleanup",async (req,res) => {
+      if (this.options.livePostgresUrl) return res.status(409).json({ error: "Quick cleanup is only available for SQLite." });
       const {name,revision,confirm} = req.body ?? {};
       try {
         if (typeof name !== "string") throw Error("Choose a table");
@@ -1273,156 +1297,7 @@ export class StudioServer {
         res.json({report});
       } catch(err) {res.status(400).json({error:err instanceof Error ? err.message:"Check table export."});}
     });
-    previewTables(this.app,this.options.previewDbPath);
-    this.app.get("/api/data/tables", (_req, res) => {
-      try {
-        const tables = this.options.dataInspector.listTables();
-        res.json({ tables });
-      } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.get("/api/data/tables/:table/rows", (req, res) => {
-      try {
-        const search = typeof req.query.search === "string" ? req.query.search : "";
-        const limit = typeof req.query.limit === "string" ? Number.parseInt(req.query.limit, 10) || 50 : 50;
-        const offset = typeof req.query.offset === "string" ? Number.parseInt(req.query.offset, 10) || 0 : 0;
-        const result = this.options.dataInspector.queryRows(req.params.table, search, limit, offset);
-        res.json(result);
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.post("/api/data/tables/:table/rows", (req, res) => {
-      try {
-        const values = (req.body?.values ?? req.body ?? {}) as Record<string, unknown>;
-        const row = this.options.dataInspector.insertRow(req.params.table, values);
-        res.json({ ok: true, row });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.patch("/api/data/tables/:table/rows", (req, res) => {
-      try {
-        const pkColumn = typeof req.body?.pkColumn === "string" ? req.body.pkColumn : undefined;
-        const pkValue = req.body?.pkValue;
-        const values = (req.body?.values ?? {}) as Record<string, unknown>;
-        if (pkValue === undefined) {
-          res.status(400).json({ error: "pkValue is required" });
-          return;
-        }
-        const row = this.options.dataInspector.updateRow(req.params.table, pkValue as string | number, values, pkColumn);
-        res.json({ ok: true, row });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.delete("/api/data/tables/:table/rows", (req, res) => {
-      try {
-        const pkColumn =
-          typeof req.body?.pkColumn === "string"
-            ? req.body.pkColumn
-            : typeof req.query.pkColumn === "string"
-              ? req.query.pkColumn
-              : undefined;
-        const pkValue = req.body?.pkValue ?? req.query.pkValue;
-        if (pkValue === undefined) {
-          res.status(400).json({ error: "pkValue is required" });
-          return;
-        }
-        this.options.dataInspector.deleteRow(req.params.table, pkValue as string | number, pkColumn);
-        res.json({ ok: true });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.get("/api/data/tables/:table/csv", (req, res) => {
-      try {
-        const csv = this.options.dataInspector.exportCsv(req.params.table);
-        const safeName = req.params.table.replace(/[^a-zA-Z0-9_-]/g, "_");
-        res.setHeader("content-type", "text/csv; charset=utf-8");
-        res.setHeader("content-disposition", `attachment; filename="${safeName}.csv"`);
-        res.send(csv);
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.post("/api/data/tables/:table/csv", (req, res) => {
-      try {
-        const csvText = typeof req.body?.csv === "string" ? req.body.csv : typeof req.body?.csvText === "string" ? req.body.csvText : "";
-        const result = this.options.dataInspector.importCsv(req.params.table, csvText);
-        res.json({ ok: true, ...result });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.get("/api/data/users", (_req, res) => {
-      try {
-        const result = this.options.dataInspector.listAppUsers();
-        res.json(result);
-      } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.post("/api/data/users", async (req, res) => {
-      try {
-        const body = (req.body ?? {}) as Record<string, unknown>;
-        const user = await this.options.dataInspector.createAppUser({
-          email: String(body.email ?? ""),
-          displayName: String(body.display_name ?? body.displayName ?? ""),
-          password: String(body.password ?? ""),
-          role: body.role === "admin" ? "admin" : "member"
-        });
-        const list = this.options.dataInspector.listAppUsers();
-        res.json({ ok: true, user, users: list.users });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.patch("/api/data/users", async (req, res) => {
-      try {
-        const body = (req.body ?? {}) as Record<string, unknown>;
-        const id = Number(body.id);
-        if (!Number.isFinite(id)) {
-          res.status(400).json({ error: "User id is required" });
-          return;
-        }
-        const user = await this.options.dataInspector.updateAppUser(id, {
-          role: body.role === "admin" || body.role === "member" ? body.role : undefined,
-          disabled: typeof body.disabled === "number" ? body.disabled !== 0 : typeof body.disabled === "boolean" ? body.disabled : undefined,
-          displayName: typeof body.display_name === "string" ? body.display_name : undefined,
-          newPassword: typeof body.password === "string" ? body.password : undefined
-        });
-        const list = this.options.dataInspector.listAppUsers();
-        res.json({ ok: true, user, users: list.users });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
-
-    this.app.delete("/api/data/users", async (req, res) => {
-      try {
-        const id = Number(req.body?.id ?? req.query.id);
-        if (!Number.isFinite(id)) {
-          res.status(400).json({ error: "User id is required" });
-          return;
-        }
-        this.options.dataInspector.deleteAppUser(id);
-        const list = this.options.dataInspector.listAppUsers();
-        res.json({ ok: true, users: list.users });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
+    this.closeInspector = tableRoutes(this.app, this.options);
 
     // 6. Cloudron Mail Inspector & Testing
     this.app.get("/api/mail", (_req, res) => {
@@ -2047,13 +1922,15 @@ export class StudioServer {
           return;
         }
         const config = this.options.getSiteConfig();
-        const tarGz = await this.options.timeMachine.exportStandaloneTarGz(config.siteName);
         const slug = config.siteName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "aloha-app";
-        res.setHeader("content-type", "application/gzip");
-        res.setHeader("content-disposition", `attachment; filename="${slug}-aloha-export.tar.gz"`);
-        res.send(tarGz);
-      } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+        await this.options.timeMachine.withStandaloneExport(config.siteName, async file => {
+          res.setHeader("Cache-Control","no-store");
+          res.setHeader("content-type", "application/gzip");
+          res.setHeader("content-disposition", `attachment; filename="${slug}-aloha-export.tar.gz"`);
+          await pipeline(createReadStream(file),res);
+        });
+      } catch {
+        if (!res.headersSent && !res.destroyed) res.status(500).json({error:"Could not export the app. Check storage and database availability."});
       }
     });
 
@@ -2523,6 +2400,7 @@ export class StudioServer {
 
     this.app.post("/api/data/sync-preview", async (req, res) => {
       try {
+        if (this.options.livePostgresUrl) throw Error("PostgreSQL cannot replace a SQLite draft. Use a reviewed table import instead.");
         if (!this.options.previewDbPath) {
           res.status(400).json({ error: "Preview database path is unavailable" });
           return;
@@ -3262,5 +3140,6 @@ export class StudioServer {
         srv.close((err) => (err ? rejectPromise(err) : resolvePromise()));
       });
     }
+    await this.closeInspector?.();
   }
 }
