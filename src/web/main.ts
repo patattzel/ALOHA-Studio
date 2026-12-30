@@ -3,7 +3,8 @@ import { reviewPublish } from "./publish-review.js";
 import {renderLayer, bindTabs, confirmDialog} from "./layers.js";
 import { safeUrl, cleanPreviewRoute, buildPreviewIframeUrl, validPreviewMessage, sendPreviewControl, initPreview, navigatePreview } from "./preview-channel.js";
 import { studioPrefs, tabPrefs } from "./preferences.js";
-import { createTableBrowser } from "./data-tables.js";
+import { createDataTab, type DataDialog } from "./data-tab.js";
+import { formatBytes, formatDateTime, formatTimeShort, formatUsd } from "./format.js";
 import {showRunConsole} from "./run-console.js";
 import { showEditorial,type Task } from "./editorial.js";
 import { inferResearch } from "../shared/research.js";
@@ -20,7 +21,6 @@ import { mountQuality, panels } from "./quality.js";
 import { mountCliManager } from "./cli-manager.js";
 import {
   bindApprovalBanner,
-  mountOpsSubtab,
   updateCronRun,
   mountSiteOperationsCards,
   renderApprovalBannerHtml
@@ -28,7 +28,7 @@ import {
 import type { CliId, PreviewPersona } from "../shared/types.js";
 import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
-  ApiError, followRelease, pendingRelease, type TableSource,
+  ApiError, followRelease, pendingRelease,
   requestJson,
   StudioSocketClient,
   studioApi,
@@ -52,7 +52,6 @@ import type {
   ActivityCard,
   AgentAdapterId,
   AgentConfig,
-  AppUserSummary,
   BudgetSummary,
   ChatMessageRecord,
   CheckpointSummary,
@@ -60,12 +59,10 @@ import type {
   ErrorEventRecord,
   HealthStatus,
   LuaGateResult,
-  MailLogRecord,
   PublishMode,
   RestoreMode,
   SecretMetaSummary,
   SelectedElementContext,
-  SiteConfig,
   StudioBootstrapPayload,
   TerminalPresetId,
   ThemePresetId,
@@ -77,37 +74,6 @@ import type {
 function safeHex(raw: string | undefined, fallback: string): string {
   if (!raw) return fallback;
   return /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim().toLowerCase() : fallback;
-}
-
-function formatUsd(amount: number): string {
-  const n = Number.isFinite(amount) ? amount : 0;
-  return `$${n.toFixed(n > 0 && n < 0.01 ? 3 : 2)}`;
-}
-
-function formatBytes(bytes: number | null | undefined): string {
-  if (!bytes || !Number.isFinite(bytes)) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatTimeShort(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  });
 }
 
 function getDateBucket(iso: string): "Today" | "Yesterday" | "Older" {
@@ -125,7 +91,6 @@ function getDateBucket(iso: string): "Today" | "Yesterday" | "Older" {
 // ==================== APPLICATION STATE ====================
 
 type PrimaryTab = "design" | "data" | "history" | "settings";
-type DataSubTab = "users" | "tables" | "mail" | "ops";
 type ExpertSubTab = "files" | "diff" | "logs";
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
@@ -140,11 +105,7 @@ type ModalState =
   | { kind: "onboarding"; step: 1 | 2 | 3 }
   | { kind: "cli_terminal"; preset: TerminalPresetId }
   | { kind: "restore"; checkpoint: CheckpointSummary }
-  | { kind: "create_user" }
-  | { kind: "reset_password"; user: AppUserSummary }
-  | { kind: "delete_user"; user: AppUserSummary }
-  | { kind: "test_mail" }
-  | { kind: "simulate_inbound_mail" }
+  | { kind: "data"; dialog: DataDialog }
   | { kind: "ai_profile"; mode: "export" | "import"; exportedText: string };
 
 interface StudioState {
@@ -156,7 +117,6 @@ interface StudioState {
 
   bootstrap: StudioBootstrapPayload | null;
   activeTab: PrimaryTab;
-  dataSubTab: DataSubTab;
 
   // Design & Preview
   mobilePane: "chat" | "preview" | "tests";
@@ -175,13 +135,6 @@ interface StudioState {
   appearanceOpen: boolean;
   draftTheme: ThemeTokens;
   appearanceSaving: boolean;
-
-  // Data, Users & Mail
-  hasAuthTables: boolean;
-  dataLoading: boolean;
-  users: AppUserSummary[];
-  userSearch: string;
-  mailLogs: MailLogRecord[];
 
   // Settings drafts
   draftSitePassword: string;
@@ -258,7 +211,6 @@ const state: StudioState = {
 
   bootstrap: null,
   activeTab: "design",
-  dataSubTab: "users",
 
   mobilePane: "chat",
   mobilePreviewUnread: false,
@@ -275,12 +227,6 @@ const state: StudioState = {
   appearanceOpen: false,
   draftTheme: normalizeThemeTokens(THEME_PRESETS.clean),
   appearanceSaving: false,
-
-  hasAuthTables: false,
-  dataLoading: false,
-  users: [],
-  userSearch: "",
-  mailLogs: [],
 
   draftSitePassword: "",
   draftSecretName: "",
@@ -791,10 +737,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     }
     case "mail":
-      state.mailLogs = upsertById([event.mail, ...state.mailLogs.filter((m) => m.id !== event.mail.id)], event.mail);
-      if (state.activeTab === "data" && state.dataSubTab === "mail") {
-        renderMainBody();
-      }
+      dataTab.receiveMail(event.mail);
       break;
     case "terminal:review":
       if (event.sessionId !== state.wbActiveSessionId) break;
@@ -1071,7 +1014,7 @@ function updateTerminalChromeInPlace(): void {
     urlWrap.innerHTML = safeDetectedUrl
       ? `
         <div class="terminal-url-banner">
-          <span style="font-weight:500;">Sign-in URL detected:</span>
+          <span class="sign-in-label">Sign-in URL detected:</span>
           <a href="${escapeHtml(safeDetectedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
             ${icon("external-link", 12)}
             <span>Open in Browser</span>
@@ -1235,11 +1178,11 @@ function renderAuthScreen(container: HTMLElement): void {
   container.innerHTML = `
     <div class="auth-screen">
       <div class="auth-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <div style="display:flex;align-items:center;gap:10px;">
+        <div class="ui-row ui-between auth-heading">
+          <div class="ui-row brand-row">
             <div class="brand-mark" aria-hidden="true"></div>
             <div>
-              <h1 class="page-title" style="font-size:16px;">ALOHA Studio</h1>
+              <h1 class="page-title">ALOHA Studio</h1>
               <p class="page-subtitle">Sign in to manage your live site</p>
             </div>
           </div>
@@ -1253,7 +1196,7 @@ function renderAuthScreen(container: HTMLElement): void {
         ${
           showOidc
             ? `
-          <a href="${escapeHtml(oidcUrl)}" class="btn btn-primary" style="width:100%;padding:9px 14px;">
+          <a href="${escapeHtml(oidcUrl)}" class="auth-submit btn btn-primary">
             ${icon("shield", 15)}
             Sign in with Cloudron
           </a>
@@ -1263,19 +1206,19 @@ function renderAuthScreen(container: HTMLElement): void {
 
         ${
           showOidc && showDev
-            ? `<div style="text-align:center;font-size:11.5px;color:var(--ink-muted);">or local development sign-in</div>`
+            ? `<div class="ui-caption auth-divider">or local development sign-in</div>`
             : ""
         }
 
         ${
           showDev
             ? `
-          <form id="dev-login-form" style="display:flex;flex-direction:column;gap:12px;">
+          <form id="dev-login-form" class="form-stack">
             <label class="field">
               <span class="field-label">Username</span>
               <input id="dev-username" class="input" type="text" value="admin" ${owner ? "readonly" : ""} required autocomplete="username" />
             </label>
-            <label class="field" ${owner ? 'style="display:none"' : ""}>
+            <label class="field" ${owner ? "hidden" : ""}>
               <span class="field-label">Display Name</span>
               <input id="dev-name" class="input" type="text" value="Studio Owner" autocomplete="name" />
             </label>
@@ -1283,8 +1226,8 @@ function renderAuthScreen(container: HTMLElement): void {
               <span class="field-label">${owner ? "Owner password" : "Password / Dev Token (if configured)"}</span>
               <input id="dev-password" class="input" type="password" ${owner ? 'required placeholder="Enter the server-generated password"' : 'placeholder="Optional in local dev"'} autocomplete="current-password" />
             </label>
-            <div id="dev-login-error" class="pill pill-danger" style="display:none;"></div>
-            <button id="dev-login-submit" type="submit" class="btn ${showOidc ? "" : "btn-primary"}" style="width:100%;padding:9px 14px;">
+            <div id="dev-login-error" class="pill pill-danger" hidden></div>
+            <button id="dev-login-submit" type="submit" class="auth-submit btn ${showOidc ? "" : "btn-primary"}">
               ${icon("key", 14)}
               Sign In to Studio
             </button>
@@ -1305,14 +1248,14 @@ function renderAuthScreen(container: HTMLElement): void {
     const errEl = document.getElementById("dev-login-error") as HTMLElement;
     const submitBtn = document.getElementById("dev-login-submit") as HTMLButtonElement;
 
-    errEl.style.display = "none";
+    errEl.hidden = true;
     submitBtn.disabled = true;
     try {
       await studioApi.devLogin({ username, name, password: password || undefined });
       await loadBootstrap();
     } catch (err) {
       errEl.textContent = err instanceof Error ? err.message : "Sign-in failed.";
-      errEl.style.display = "inline-flex";
+      errEl.hidden = false;
       submitBtn.disabled = false;
     }
   });
@@ -1360,7 +1303,7 @@ async function resumeRelease(b: StudioBootstrapPayload) {
     if (reply.checkpoints) b.checkpoints = reply.checkpoints;
     if (reply.theme) b.theme = normalizeThemeTokens(reply.theme);
     addToast(pending.kind === "restore" ? "Version restored." : "Publication complete.", "success");
-    if (state.activeTab === "data") void refreshDataTab();
+    if (state.activeTab === "data") void dataTab.refresh();
     reloadPreviewIframe();
   } catch (err) {
     addToast(err instanceof Error ? err.message : "Check History for the current version.", "danger");
@@ -1573,7 +1516,7 @@ function renderTopbar(): void {
         if (!res.health) state.bootstrap.health.pendingPublishCount = 0;
       }
       addToast("Published latest version to visitors.", "success");
-      if (state.activeTab === "data") void refreshDataTab();
+      if (state.activeTab === "data") void dataTab.refresh();
       if (state.activeTab === "history") renderMainBody();
       if (state.activeTab === "design") renderPreviewToolbar();
     } catch (err) {
@@ -1609,7 +1552,7 @@ async function signOut() {
 
 function reviewClock(health: HealthStatus) {
   if (!health.phaseStartedAt) return "";
-  return `<div class="tabular" style="font-size:12px;color:var(--ink-muted)">Since ${escapeHtml(new Date(health.phaseStartedAt).toLocaleTimeString())}, <span data-review-clock>${elapsedPhase(health.phaseStartedAt)}</span></div>`;
+  return `<div class="ui-note tabular">Since ${escapeHtml(new Date(health.phaseStartedAt).toLocaleTimeString())}, <span data-review-clock>${elapsedPhase(health.phaseStartedAt)}</span></div>`;
 }
 function elapsedPhase(start: number) {
   const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
@@ -1641,7 +1584,7 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
           ${icon("x", 14)}
         </button>
       </div>
-      <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>${reviewClock(health)}
+      <div class="ui-detail">${escapeHtml(health.detail)}</div>${reviewClock(health)}
       <div class="health-metrics">
         <div class="health-metric">
           <div class="health-metric-label">Open errors</div>
@@ -1655,14 +1598,14 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
       ${
         healCards.length > 0
           ? `
-        <div style="display:flex;flex-direction:column;gap:5px;">
-          <div style="font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Recent Guard &amp; Heal Activity</div>
+        <div class="health-activity">
+          <div class="guard-heading">Recent Guard &amp; Heal Activity</div>
           ${healCards
             .map(
               (c) => `
-            <div style="font-size:11.5px;padding:6px 8px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
-              <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.title)}</span>
-              <span class="tabular" style="color:var(--ink-muted);flex-shrink:0;">${escapeHtml(formatTimeShort(c.timestamp))}</span>
+            <div class="ui-inset health-activity-item">
+              <span class="ui-truncate">${escapeHtml(c.title)}</span>
+              <span class="health-activity-time tabular">${escapeHtml(formatTimeShort(c.timestamp))}</span>
             </div>
           `
             )
@@ -1673,11 +1616,11 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
       }
       ${
         tripped.length > 0
-          ? `<div style="font-size:11.5px;color:var(--danger);">Circuit breaker paused auto-heal for: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
+          ? `<div class="health-warning">Circuit breaker paused auto-heal for: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
           : ""
       }
-      <div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;">
-        <button type="button" id="btn-health-open-log" class="btn btn-primary btn-sm" style="flex:1;">
+      <div class="health-actions">
+        <button type="button" id="btn-health-open-log" class="ui-grow btn btn-primary btn-sm">
           ${icon("heart-pulse", 13)}
           <span>Self-Healing Log</span>
         </button>
@@ -1715,8 +1658,8 @@ function switchPrimaryTab(tab: PrimaryTab): void {
   state.activeTab = tab;
   renderTopbar();
   renderMainBody();
-  if (tab === "data" && !state.dataLoading) {
-    void refreshDataTab();
+  if (tab === "data") {
+    void dataTab.refresh();
   }
 }
 
@@ -1733,7 +1676,7 @@ function renderMainBody(): void {
   if (state.activeTab === "design") {
     renderDesignTab(main);
   } else if (state.activeTab === "data") {
-    renderDataTab(main);
+    dataTab.render(main);
   } else if (state.activeTab === "history") {
     renderTimeMachineTab(main);
   } else {
@@ -1822,7 +1765,7 @@ function renderWorkbenchTabs(): void {
         .join("")}
       <button id="btn-wb-new-tab" aria-label="New shell" type="button" class="wb-icon-btn" title="New background shell tab">+</button>
     </div>
-    <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+    <div class="ui-row workbench-tab-actions">
       <button type="button" class="wb-icon-btn" id="btn-wb-copy" title="Read and copy terminal output">Copy</button>
       <button id="btn-wb-skills" type="button" class="wb-icon-btn ${state.skillsDrawerOpen ? "is-active" : ""}" title="Manage AGENTS.md & .agents/skills">
         ${icon("file", 12)}
@@ -1909,7 +1852,7 @@ async function migrationFinished(message: string) {
     renderPreviewChrome();
     renderChatFeed();
     if (state.activeTab === "history") renderMainBody();
-    if (state.activeTab === "data") void refreshDataTab();
+    if (state.activeTab === "data") void dataTab.refresh();
   } catch {
     addToast("Reload Studio to see the latest versions.", "warning");
   }
@@ -2158,7 +2101,7 @@ function renderDesignTab(main: HTMLElement): void {
               ${icon("upload", 11)}
               <span>Image</span>
             </button>
-            <input id="wb-image-file-input" type="file" accept="image/*" style="display:none;" />
+            <input id="wb-image-file-input" type="file" accept="image/*" hidden />
           </div>
           <div id="wb-url-slot"></div>
           <div class="terminal-choice">
@@ -2169,8 +2112,8 @@ function renderDesignTab(main: HTMLElement): void {
           <div id="workbench-xterm" class="workbench-xterm-wrap"></div>
           <div class="workbench-drop-overlay" aria-hidden="true">
             ${icon("upload", 24)}
-            <div style="font-weight:600;font-size:14px;">Drop image to attach</div>
-            <div style="font-size:12px;color:#a8a29e;">Saves to <code class="mono">.aloha-context/uploads/</code> and inserts <code class="mono">@path</code> into the terminal</div>
+            <div class="drop-heading">Drop image to attach</div>
+            <div class="drop-detail">Saves to <code class="mono">.aloha-context/uploads/</code> and inserts <code class="mono">@path</code> into the terminal</div>
           </div>
           <div class="workbench-keys-bar">
             <div class="workbench-keys-group">
@@ -2414,7 +2357,7 @@ function renderActivityGroupHtml(cards: ActivityCard[]): string {
         <div class="activity-item">
           <div class="activity-main">
             <span class="activity-icon is-${escapeHtml(card.kind)}">${icon(activityIconForKind(card.kind), 13)}</span>
-            <div style="min-width:0;">
+            <div class="ui-shrink">
               <div class="activity-title">${escapeHtml(card.title)}</div>
               ${card.detail ? `<div class="activity-detail">${escapeHtml(card.detail)}</div>` : ""}
             </div>
@@ -3038,7 +2981,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
   const isAgents = state.activeSkillSlug === "__agents__";
   root.innerHTML = `
     <div id="side-drawer-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel" aria-label="Skills & AGENTS.md Manager" style="width:min(540px,100vw);">
+      <aside class="is-medium drawer-panel" aria-label="Skills & AGENTS.md Manager">
         <div class="drawer-head">
           <div>
             <h2 class="card-title">Skills &amp; AGENTS.md</h2>
@@ -3049,8 +2992,8 @@ function renderSkillsDrawer(root: HTMLElement): void {
           </button>
         </div>
 
-        <div class="drawer-body" style="gap:14px;">
-          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+        <div class="drawer-body">
+          <div class="ui-row skill-actions">
             <button type="button" class="table-pill ${isAgents ? "is-active" : ""}" data-skill-select="__agents__">
               ${icon("file", 12)}
               <span>AGENTS.md</span>
@@ -3067,16 +3010,16 @@ function renderSkillsDrawer(root: HTMLElement): void {
               .join("")}
           </div>
 
-          <form id="skill-create-form" style="display:flex;gap:8px;">
-            <input id="skill-new-slug" aria-label="New skill name" class="input mono" type="text" placeholder="new-skill-slug (e.g. newsletter-helper)" style="flex:1;" />
+          <form id="skill-create-form">
+            <input id="skill-new-slug" aria-label="New skill name" class="ui-grow input mono" type="text" placeholder="new-skill-slug (e.g. newsletter-helper)" />
             <button type="submit" class="btn btn-sm">
               ${icon("plus", 12)}
               <span>New Skill</span>
             </button>
           </form>
 
-          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-            <span style="font-size:11.5px;color:var(--ink-muted);">1-click starters:</span>
+          <div class="ui-row skill-actions">
+            <span class="ui-caption">1-click starters:</span>
             ${STARTER_SKILL_TEMPLATES.map(
               (tpl) => `
               <button type="button" class="quick-chip" data-skill-template="${escapeHtml(tpl.slug)}">${escapeHtml(tpl.title)}</button>
@@ -3084,9 +3027,9 @@ function renderSkillsDrawer(root: HTMLElement): void {
             ).join("")}
           </div>
 
-          <label class="field" style="flex:1;">
+          <label class="ui-grow field">
             <span class="field-label mono">${isAgents ? "AGENTS.md" : `.agents/skills/${escapeHtml(state.activeSkillSlug)}/SKILL.md`}</span>
-            <textarea id="skill-editor-textarea" class="input mono" rows="16" style="font-size:12px;line-height:1.5;resize:vertical;" ${state.skillsLoading ? "disabled" : ""}>${escapeHtml(state.activeSkillContent)}</textarea>
+            <textarea id="skill-editor-textarea" class="input mono" rows="16" ${state.skillsLoading ? "disabled" : ""}>${escapeHtml(state.activeSkillContent)}</textarea>
           </label>
         </div>
 
@@ -3094,7 +3037,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
           ${
             !isAgents
               ? `<button id="btn-skill-delete" type="button" class="btn btn-danger btn-sm">${icon("trash", 13)} Delete</button>`
-              : `<span style="font-size:11.5px;color:var(--ink-muted);">Workspace-wide agent rules</span>`
+              : `<span class="ui-caption">Workspace-wide agent rules</span>`
           }
           <button id="btn-skill-save" type="button" class="btn btn-primary" ${state.skillsSaving || state.skillsLoading ? "disabled" : ""}>
             ${icon("check", 14)}
@@ -3199,9 +3142,9 @@ function renderSkillsDrawer(root: HTMLElement): void {
 
 function guardCardDetail(card: ActivityCard) {
   if (!card.detail) return "";
-  const detail = `<div style="font-size:12px;color:var(--ink-secondary);white-space:pre-wrap;overflow-wrap:anywhere;">${escapeHtml(card.detail)}</div>`;
+  const detail = `<div class="ui-detail guard-detail">${escapeHtml(card.detail)}</div>`;
   if (card.kind !== "gate" || card.title !== "Release checks passed" || card.detail.length <= 240) return detail;
-  return `<details><summary style="cursor:pointer;font-size:12px">Show checks and recommendations</summary>${detail}</details>`;
+  return `<details><summary class="guard-summary">Show checks and recommendations</summary>${detail}</details>`;
 }
 
 function renderHealDrawer(root: HTMLElement): void {
@@ -3219,7 +3162,7 @@ function renderHealDrawer(root: HTMLElement): void {
 
   root.innerHTML = `
     <div id="side-drawer-backdrop" class="drawer-backdrop">
-      <aside class="drawer-panel" aria-label="Self-Healing & Guard Activity Log" style="width:min(540px,100vw);">
+      <aside class="is-medium drawer-panel" aria-label="Self-Healing & Guard Activity Log">
         <div class="drawer-head">
           <div>
             <h2 class="card-title">Self-Healing &amp; Guard Log</h2>
@@ -3230,17 +3173,17 @@ function renderHealDrawer(root: HTMLElement): void {
           </button>
         </div>
 
-        <div class="drawer-body" style="gap:14px;">
+        <div class="drawer-body">
           <div class="guide-step-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;">
+            <div class="ui-row ui-between">
+              <div class="ui-row ui-heading">
                 <span class="health-dot is-${escapeHtml(health.state)}"></span>
                 <span>${escapeHtml(health.label)}</span>
               </div>
               <span class="pill tabular">Open errors: ${escapeHtml(health.openErrorsCount)}</span>
             </div>
-            <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>${reviewClock(health)}
-            <div style="font-size:11.5px;color:var(--ink-muted);">
+            <div class="ui-detail">${escapeHtml(health.detail)}</div>${reviewClock(health)}
+            <div class="ui-caption">
               Last self-heal: <strong>${escapeHtml(formatDateTime(health.lastHealAt))}</strong>
               ${health.lastReviewSummary && health.lastReviewSummary !== health.detail ? `, Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
             </div>
@@ -3252,7 +3195,7 @@ function renderHealDrawer(root: HTMLElement): void {
             ${
               hasOpenIssues
                 ? `
-              <div style="padding-top:4px;">
+              <div class="guard-actions">
                 <button id="btn-heal-resolve-all" ${isStudioAdmin()?"":"disabled"} type="button" class="btn btn-primary btn-sm">
                   ${icon("check", 13)}
                   <span>Mark All Resolved</span>
@@ -3263,21 +3206,21 @@ function renderHealDrawer(root: HTMLElement): void {
             }
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Self-Healing &amp; Guard Timeline</div>
+          <div class="guard-section">
+            <div class="guard-heading">Self-Healing &amp; Guard Timeline</div>
             ${
               healCards.length === 0
-                ? `<div style="font-size:12px;color:var(--ink-muted);padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);">No guard or repair activity recorded yet.</div>`
+                ? `<div class="ui-inset ui-note guard-empty">No guard or repair activity recorded yet.</div>`
                 : healCards
                     .map(
                       (c) => `
-                  <div class="guide-step-card" style="gap:4px;padding:10px 12px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                      <span style="font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:6px;">
+                  <div class="guard-entry guide-step-card">
+                    <div class="ui-row ui-between">
+                      <span class="ui-subheading guard-entry-title">
                         ${icon(activityIconForKind(c.kind), 13)}
                         <span>${escapeHtml(c.title)}</span>
                       </span>
-                      <span class="tabular" style="font-size:11px;color:var(--ink-muted);">${escapeHtml(formatTimeShort(c.timestamp))}</span>
+                      <span class="ui-fine-print tabular">${escapeHtml(formatTimeShort(c.timestamp))}</span>
                     </div>
                     ${guardCardDetail(c)}
                   </div>
@@ -3290,21 +3233,21 @@ function renderHealDrawer(root: HTMLElement): void {
           ${
             errors.length > 0
               ? `
-            <div style="display:flex;flex-direction:column;gap:8px;">
-              <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Open Runtime Errors (${escapeHtml(errors.length)})</div>
+            <div class="guard-section">
+              <div class="guard-heading">Open Runtime Errors (${escapeHtml(errors.length)})</div>
               ${errors
                 .map(
                   (err) => `
-                <div class="guide-step-card" style="gap:6px;padding:10px 12px;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <span class="mono" style="font-size:11.5px;font-weight:600;overflow-wrap:anywhere;">${escapeHtml(err.route || "/")}, ${escapeHtml(err.statusCode)}</span>
+                <div class="guard-entry guard-error guide-step-card">
+                  <div class="ui-row ui-between">
+                    <span class="error-route mono">${escapeHtml(err.route || "/")}, ${escapeHtml(err.statusCode)}</span>
                     <button type="button" class="btn btn-sm" data-heal-send-err="${escapeHtml(err.fingerprint)}">
                       ${icon("terminal", 11)}
                       <span>Fix in Chat</span>
                     </button>
                   </div>
                   <small>Last seen ${escapeHtml(new Date(err.lastSeenAt).toLocaleString())}, ${escapeHtml(err.circuitState)}</small>
-                  <div class="mono" style="font-size:11.5px;color:var(--danger);white-space:pre-wrap;word-break:break-word;">${escapeHtml(err.message)}</div>
+                  <div class="error-description mono">${escapeHtml(err.message)}</div>
                 </div>
               `
                 )
@@ -3314,9 +3257,9 @@ function renderHealDrawer(root: HTMLElement): void {
               : ""
           }
 
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Live Runner Output</div>
-            <pre id="heal-cli-stream" class="mono" style="margin:0;padding:10px 12px;border-radius:var(--radius-sm);background:#151412;color:#e7e5e4;font-size:11.5px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;">${escapeHtml(recentLogs || "Waiting for self-healing or guard output…")}</pre>
+          <div class="guard-section guard-output">
+            <div class="guard-heading">Live Runner Output</div>
+            <pre id="heal-cli-stream" class="mono">${escapeHtml(recentLogs || "Waiting for self-healing or guard output…")}</pre>
           </div>
         </div>
 
@@ -3381,23 +3324,23 @@ function renderGuideDrawer(root: HTMLElement): void {
           </button>
         </div>
 
-        <div class="drawer-body" style="gap:12px;">
+        <div class="guide-steps drawer-body">
           <div class="guide-step-card">
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div class="ui-row">
               <span class="guide-step-num">1</span>
-              <strong style="font-size:13px;">Start with a message</strong>
+              <strong class="ui-title">Start with a message</strong>
             </div>
-            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+            <p class="ui-detail">
               Describe your idea in <strong>Chat</strong>. Connect an AI account in <strong>Settings</strong>, then send your message. Try the result in Preview and describe the next change.
             </p>
           </div>
 
           <div class="guide-step-card">
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div class="ui-row">
               <span class="guide-step-num">2</span>
-              <strong style="font-size:13px;">Optional developer tools</strong>
+              <strong class="ui-title">Optional developer tools</strong>
             </div>
-            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+            <p class="ui-detail">
               Open <strong>Terminal</strong> for interactive commands. The regular agent buttons give direct access to your draft. Choose <strong>Isolate</strong> for a temporary copy with its own sign-in and review step.
             </p>
             <div>
@@ -3409,21 +3352,21 @@ function renderGuideDrawer(root: HTMLElement): void {
           </div>
 
           <div class="guide-step-card">
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div class="ui-row">
               <span class="guide-step-num">3</span>
-              <strong style="font-size:13px;">Point at elements &amp; drop screenshots</strong>
+              <strong class="ui-title">Point at elements &amp; drop screenshots</strong>
             </div>
-            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+            <p class="ui-detail">
               Click <strong>Pick Element</strong> in Preview to attach a reference to your next chat message — or drag &amp; drop / paste screenshots directly onto the terminal.
             </p>
           </div>
 
           <div class="guide-step-card">
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div class="ui-row">
               <span class="guide-step-num">4</span>
-              <strong style="font-size:13px;">Publishing, History and recovery</strong>
+              <strong class="ui-title">Publishing, History and recovery</strong>
             </div>
-            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+            <p class="ui-detail">
               Read the line below Chat before sending. Safe Preview waits for you to publish. Instant Live publishes changes after checks pass. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Settings</strong> to control who can visit <code class="mono">/</code>.
             </p>
           </div>
@@ -3497,7 +3440,7 @@ function renderAppearanceDrawer(): void {
 
         <div class="drawer-body">
           <div id="theme-mini-preview" class="theme-mini-preview" style="background:${escapeHtml(safeHex(t.background, "#f8fafc"))};border-color:${escapeHtml(safeHex(t.border, "#e2e8f0"))};border-radius:${escapeHtml(t.radiusPx)}px;font-family:${escapeHtml(t.fontSans)};">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="ui-row ui-between">
               <span style="font-weight:600;color:${escapeHtml(safeHex(t.text, "#0f172a"))};">Live Style Preview</span>
               <span style="padding:3px 9px;border-radius:${escapeHtml(t.radiusPx)}px;background:${escapeHtml(safeHex(t.accent, "#0f766e"))};color:${escapeHtml(safeHex(t.accentContrast, "#ffffff"))};font-size:11.5px;font-weight:600;">Primary Button</span>
             </div>
@@ -3531,7 +3474,7 @@ function renderAppearanceDrawer(): void {
 
           <div class="field">
             <span class="field-label">Color Mode</span>
-            <div class="segmented" style="width:fit-content;">
+            <div class="ui-fit segmented">
               <button type="button" class="seg-btn ${t.colorMode === "light" ? "is-active" : ""}" data-theme-mode="light">
                 ${icon("sun", 13)} Light
               </button>
@@ -3547,7 +3490,7 @@ function renderAppearanceDrawer(): void {
               <input id="theme-accent-picker" class="color-picker" type="color" value="${escapeHtml(safeHex(t.accent, "#0f766e"))}" aria-label="Accent color picker" />
               <input id="theme-accent-hex" class="input mono" type="text" value="${escapeHtml(t.accent)}" maxlength="7" aria-label="Accent hex code" />
             </div>
-            <div style="display:flex;align-items:center;gap:6px;padding-top:4px;">
+            <div class="ui-row accent-swatches">
               ${ACCENT_SWATCHES.map(
                 (hex) => `
                 <button type="button" class="swatch-dot" data-accent-swatch="${escapeHtml(hex)}" style="width:20px;height:20px;background:${escapeHtml(hex)};cursor:pointer;" title="${escapeHtml(hex)}" aria-label="Use accent ${escapeHtml(hex)}"></button>
@@ -3561,28 +3504,28 @@ function renderAppearanceDrawer(): void {
               <span class="field-label">Background</span>
               <div class="color-input-row">
                 <input class="color-picker" type="color" data-token-color="background" value="${escapeHtml(safeHex(t.background, "#f8fafc"))}" />
-                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.background)}</span>
+                <span class="ui-caption mono">${escapeHtml(t.background)}</span>
               </div>
             </label>
             <label class="field">
               <span class="field-label">Surface</span>
               <div class="color-input-row">
                 <input class="color-picker" type="color" data-token-color="surface" value="${escapeHtml(safeHex(t.surface, "#ffffff"))}" />
-                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.surface)}</span>
+                <span class="ui-caption mono">${escapeHtml(t.surface)}</span>
               </div>
             </label>
             <label class="field">
               <span class="field-label">Text</span>
               <div class="color-input-row">
                 <input class="color-picker" type="color" data-token-color="text" value="${escapeHtml(safeHex(t.text, "#0f172a"))}" />
-                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.text)}</span>
+                <span class="ui-caption mono">${escapeHtml(t.text)}</span>
               </div>
             </label>
             <label class="field">
               <span class="field-label">Border</span>
               <div class="color-input-row">
                 <input class="color-picker" type="color" data-token-color="border" value="${escapeHtml(safeHex(t.border, "#e2e8f0"))}" />
-                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.border)}</span>
+                <span class="ui-caption mono">${escapeHtml(t.border)}</span>
               </div>
             </label>
           </div>
@@ -3590,7 +3533,7 @@ function renderAppearanceDrawer(): void {
           <div class="range-field">
             <div class="range-head">
               <span class="field-label">Corner Radius</span>
-              <span id="theme-radius-val" class="mono tabular" style="font-size:12px;">${escapeHtml(t.radiusPx)}px</span>
+              <span id="theme-radius-val" class="range-value mono tabular">${escapeHtml(t.radiusPx)}px</span>
             </div>
             <input id="theme-radius-range" aria-label="Corner radius" class="range-input" type="range" min="0" max="20" step="1" value="${escapeHtml(t.radiusPx)}" />
           </div>
@@ -3598,7 +3541,7 @@ function renderAppearanceDrawer(): void {
           <div class="range-field">
             <div class="range-head">
               <span class="field-label">Spacing Density</span>
-              <span id="theme-density-val" class="mono tabular" style="font-size:12px;">${escapeHtml(t.density.toFixed(2))}x</span>
+              <span id="theme-density-val" class="range-value mono tabular">${escapeHtml(t.density.toFixed(2))}x</span>
             </div>
             <input id="theme-density-range" aria-label="Layout density" class="range-input" type="range" min="0.75" max="1.3" step="0.05" value="${escapeHtml(t.density)}" />
           </div>
@@ -3793,440 +3736,27 @@ async function closeAppearanceDrawer() {
 
 // ==================== TAB 2: DATA, USERS & MAIL ====================
 
-const tableBrowser = createTableBrowser({
+const dataTab = createDataTab({
+  getBootstrap: () => state.bootstrap,
+  active: () => state.activeTab === "data",
   isStudioAdmin,
   canEdit,
-  isPrivate: () => state.bootstrap?.config.accessMode === "only_me",
-  active: () => state.activeTab === "data" && state.dataSubTab === "tables",
-  render: renderMainBody,
-  addToast
+  reloadPreviewIframe,
+  renderMainBody,
+  addToast,
+  bindModalClose,
+  setDialog(dialog) {
+    state.modal = dialog ? { kind: "data", dialog } : { kind: "none" };
+    renderModal();
+  },
+  showInsights() {
+    showEditorial(draftText, (text, task) => {
+      if (draftText.trim()) return "Save or clear the current message in Chat first.";
+      switchPrimaryTab("design");
+      return beginEditorial(text, task);
+    }, "insights");
+  }
 });
-
-let usersSource: TableSource = "live";
-async function refreshDataTab(): Promise<void> {
-  if (!isStudioAdmin() || state.dataLoading) return;
-  state.dataLoading = true;
-  const tables = tableBrowser.refresh();
-  renderMainBody();
-  try {
-    const [users, mail] = await Promise.all([
-      studioApi.listUsers(usersSource).catch(err => {
-        addToast(err instanceof Error ? err.message : "Could not load site users.", "danger");
-        return {users:[],hasAuthTables:false};
-      }),
-      state.bootstrap?.standalone ? null : studioApi.getMailFeed().catch(err => {
-        addToast(err instanceof Error ? err.message : "Could not load mail.", "danger");
-        return null;
-      }),
-      tables
-    ]);
-    state.users = users.users;
-    state.hasAuthTables = users.hasAuthTables;
-    if (!mail) return;
-    state.mailLogs = mail.logs;
-    if (state.bootstrap && mail.mailEnabled !== undefined) {
-      state.bootstrap.config.mailEnabled = mail.mailEnabled;
-      if (mail.mailFrom) state.bootstrap.config.mailFrom = mail.mailFrom;
-      if (mail.mailTo) state.bootstrap.config.mailTo = mail.mailTo;
-    }
-  } catch (err) {
-    state.users = [];
-    state.hasAuthTables = false;
-    state.mailLogs = [];
-    addToast(err instanceof Error ? err.message : "Failed to load Users & Mail.", "danger");
-    await tables;
-  } finally {
-    state.dataLoading = false;
-    if (state.activeTab === "data") renderMainBody();
-  }
-}
-
-function renderDataTab(main: HTMLElement): void {
-  const b = state.bootstrap;
-  if (!b) return;
-
-  main.innerHTML = `
-    <div class="scroll-page">
-      <div class="page-container">
-        <div class="page-header">
-          <div>
-            <h1 class="page-title">${state.bootstrap?.standalone ? "Data &amp; Users" : "Data &amp; Mail"}</h1>
-            <p class="page-subtitle">Manage site users, databases and operations.</p>
-          </div>
-          <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
-            <button type="button" class="btn" id="data-insights">Insights</button>
-            <div class="subtabs" role="tablist" aria-label="Data subsections">
-              <button type="button" role="tab" class="subtab ${state.dataSubTab === "users" ? "is-active" : ""}" data-data-sub="users">
-                ${icon("users", 14)}
-                <span><span class="btn-label-desktop">Site </span>Users</span>
-                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.users.length)}</span>
-              </button>
-              <button type="button" role="tab" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
-                ${icon("table", 14)}
-                <span>Tables</span>
-                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(tableBrowser.count())}</span>
-              </button>
-              <button type="button" role="tab" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
-                ${icon("mail", 14)}
-                <span><span class="btn-label-desktop">Cloudron </span>Mail</span>
-                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.mailLogs.length)}</span>
-              </button>
-              <button type="button" role="tab" class="subtab ${state.dataSubTab === "ops" ? "is-active" : ""}" data-data-sub="ops">
-                ${icon("clock", 14)}
-                <span>Ops</span>
-              </button>
-            </div>
-            <button id="btn-refresh-data" type="button" class="btn" aria-label="Refresh data" title="Refresh data" ${state.dataLoading ? "disabled" : ""}>
-              ${icon("refresh", 14)}
-            </button>
-          </div>
-        </div>
-
-        <div id="data-content">
-        ${
-          state.dataSubTab === "users"
-            ? renderUsersSubtabHtml()
-            : state.dataSubTab === "tables"
-              ? tableBrowser.html()
-              : state.dataSubTab === "mail"
-                ? renderMailSubtabHtml(b.config)
-                : `<div id="ops-subtab-host"></div>`
-        }
-        </div>
-      </div>
-    </div>
-  `;
-
-  main.querySelectorAll<HTMLButtonElement>("[data-data-sub]").forEach((btn) => {
-    btn.setAttribute("aria-selected", String(btn.dataset.dataSub === state.dataSubTab));
-    btn.addEventListener("click", () => {
-      state.dataSubTab = btn.dataset.dataSub as DataSubTab;
-      if (state.dataSubTab === "tables") {
-        void tableBrowser.show();
-      } else {
-        renderMainBody();
-      }
-    });
-  });
-
-  bindTabs(main.querySelector(".data-controls .subtabs")!,document.getElementById("data-content")!);
-  document.getElementById("data-insights")!.onclick = () => showEditorial(draftText,(text,task) => {
-    if (draftText.trim()) return "Save or clear the current message in Chat first.";
-    switchPrimaryTab("design");
-    return beginEditorial(text,task);
-  }, "insights");
-
-  document.getElementById("btn-refresh-data")?.addEventListener("click", () => {
-    if (state.dataSubTab === "ops") {
-      renderMainBody();
-      return;
-    }
-    void refreshDataTab();
-  });
-
-  if (state.dataSubTab === "users") bindUsersEvents(main);
-  else if (state.dataSubTab === "tables") tableBrowser.bind(main);
-  else if (state.dataSubTab === "mail") bindMailEvents();
-  else {
-    const opsHost = main.querySelector<HTMLElement>("#ops-subtab-host");
-    if (opsHost) {
-      void mountOpsSubtab(opsHost, b.user.role ?? "viewer", {
-        notify: (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info"),
-        onPreviewReload: () => reloadPreviewIframe()
-      });
-    }
-  }
-}
-
-function userMatches(user: AppUserSummary, query: string) {
-  return !query || [user.email, user.display_name, user.role].some(value => value?.toLowerCase().includes(query));
-}
-function renderUsersSubtabHtml(): string {
-  const q = state.userSearch.trim().toLowerCase();
-  const sourceName = usersSource === "live" ? "Live" : "Preview";
-  const matches = (user: AppUserSummary) => userMatches(user, q);
-  return `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Site users · ${sourceName}</h2>
-          <p class="card-desc">${usersSource === "live" ? "Changes affect accounts on the published site." : "Changes affect only draft accounts."}</p>
-          <div class="segmented" role="group" aria-label="Site user database">
-            ${["live","preview"].map(source=>`<button type="button" data-users-source="${source}"
-              class="seg-btn ${usersSource === source ? "is-active" : ""}" aria-pressed="${usersSource === source}"
-              ${state.dataLoading ? "disabled" : ""}>${source==="live"?"Live":"Preview"}</button>`).join("")}
-          </div>
-        </div>
-        <div class="toolbar-actions">
-          <div class="search-box">
-            ${icon("search", 14)}
-            <input id="users-search-input" aria-label="Search users" class="input" type="search" value="${escapeHtml(state.userSearch)}" placeholder="Search name, email, role…" />
-          </div>
-          <button id="btn-open-create-user" ${canEdit() && state.hasAuthTables ? "" : "disabled"} type="button" class="btn btn-primary">
-            ${icon("plus", 14)}
-            <span>Create User</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="empty-state" id="no-users" role="status" ${state.users.some(matches) ? "hidden" : ""}>${state.dataLoading ? "Loading users…" : state.hasAuthTables ? "No users found." : "Site user accounts are unavailable on " + sourceName + "."}</div>
-      <div class="data-table-wrap" id="users-table" ${state.users.some(matches) ? "" : "hidden"}>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>User</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Last Login</th>
-                <th>Created</th>
-                <th style="text-align:right;">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${state.users
-                .map(
-                  (u) => `
-                <tr ${matches(u) ? "" : "hidden"}>
-                  <td>
-                    <div style="font-weight:600;">${escapeHtml(u.display_name || "Unnamed")}</div>
-                    <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(u.email)}</div>
-                  </td>
-                  <td>
-                    <button type="button" ${canEdit() ? "" : "disabled"} class="btn btn-sm ${u.role === "admin" ? "is-active" : ""}" data-toggle-user-role="${escapeHtml(u.id)}" title="Click to switch between Admin and Member">
-                      ${icon("shield", 12)}
-                      <span>${escapeHtml(u.role)}</span>
-                    </button>
-                  </td>
-                  <td>
-                    <button type="button" ${canEdit() ? "" : "disabled"} class="btn btn-sm ${u.disabled ? "btn-danger" : ""}" data-toggle-user-disabled="${escapeHtml(u.id)}" title="Toggle enabled/disabled">
-                      <span>${u.disabled ? "Disabled" : "Active"}</span>
-                    </button>
-                  </td>
-                  <td class="timestamp">${escapeHtml(formatDateTime(u.last_login_at))}</td>
-                  <td class="timestamp">${escapeHtml(formatDateTime(u.created_at))}</td>
-                  <td style="text-align:right;">
-                    <div style="display:inline-flex;gap:6px;">
-                      <button type="button" class="btn btn-sm" ${canEdit() ? "" : "disabled"} data-reset-user-pw="${escapeHtml(u.id)}">
-                        ${icon("key", 12)}
-                        <span>Reset Password</span>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-danger" ${canEdit() ? "" : "disabled"} data-delete-user="${escapeHtml(u.id)}" aria-label="Delete user ${escapeHtml(u.email)}">
-                        ${icon("trash", 12)}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              `
-                )
-                .join("")}
-            </tbody>
-          </table>
-        </div>
-    </div>
-  `;
-}
-
-function bindUsersEvents(main: HTMLElement): void {
-  const source = usersSource;
-  for (const button of main.querySelectorAll<HTMLButtonElement>("[data-users-source]")) {
-    button.onclick = () => {
-      if (state.dataLoading || button.dataset.usersSource === source) return;
-      usersSource = button.dataset.usersSource as TableSource;
-      state.users = [];
-      state.userSearch = "";
-      state.hasAuthTables = false;
-      void refreshDataTab();
-    };
-  }
-  document.getElementById("users-search-input")?.addEventListener("input", (e) => {
-    state.userSearch = (e.target as HTMLInputElement).value;
-    const query = state.userSearch.trim().toLowerCase();
-    let any = false;
-    main.querySelectorAll<HTMLTableRowElement>("#users-table tbody tr").forEach((row, index) => {
-      row.hidden = !userMatches(state.users[index], query);
-      any ||= !row.hidden;
-    });
-    document.getElementById("users-table")!.hidden = !any;
-    document.getElementById("no-users")!.hidden = any;
-  });
-
-  document.getElementById("btn-open-create-user")?.addEventListener("click", () => {
-    state.modal = { kind: "create_user" };
-    renderModal();
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-toggle-user-role]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.toggleUserRole);
-      const user = state.users.find((u) => u.id === id);
-      if (!user) return;
-      const nextRole = user.role === "admin" ? "member" : "admin";
-      if (!await confirmDialog("Change " + user.email + " to " + nextRole + " on " + (source === "live"?"Live":"Preview") + "?")) return;
-      btn.disabled = true;
-      try {
-        const res = await studioApi.updateUser({ id, role: nextRole }, source);
-        if (source !== usersSource) return;
-        if (res.users) state.users = res.users;
-        else user.role = nextRole;
-        addToast(`Updated ${user.email} to ${nextRole}.`, "success");
-        renderMainBody();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to update role.", "danger");
-        btn.disabled = false;
-      }
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-toggle-user-disabled]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.toggleUserDisabled);
-      const user = state.users.find((u) => u.id === id);
-      if (!user) return;
-      const nextDisabled = user.disabled ? 0 : 1;
-      btn.disabled = true;
-      try {
-        const res = await studioApi.updateUser({ id, disabled: nextDisabled }, source);
-        if (source !== usersSource) return;
-        if (res.users) state.users = res.users;
-        else user.disabled = nextDisabled;
-        addToast(`${user.email} is now ${nextDisabled ? "disabled" : "active"}.`, "success");
-        renderMainBody();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to update user status.", "danger");
-        btn.disabled = false;
-      }
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-reset-user-pw]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.resetUserPw);
-      const user = state.users.find((u) => u.id === id);
-      if (user) {
-        state.modal = { kind: "reset_password", user };
-        renderModal();
-      }
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-delete-user]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.deleteUser);
-      const user = state.users.find((u) => u.id === id);
-      if (user) {
-        state.modal = { kind: "delete_user", user };
-        renderModal();
-      }
-    });
-  });
-}
-
-let mailFilter = "all";
-
-function renderMailSubtabHtml(config: SiteConfig): string {
-  return `
-    <div style="display:flex;flex-direction:column;gap:14px;">
-      <div class="card card-pad" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span class="card-title">Site mail</span>
-            <span class="pill ${config.mailEnabled ? "pill-success" : ""}">${config.mailEnabled ? "Active" : "Local Log Only"}</span>
-          </div>
-          <div style="font-size:12px;color:var(--ink-muted);">
-            From: <code class="mono">${escapeHtml(config.mailFrom || "not configured")}</code>,
-            Inbox (${escapeHtml(config.mailTo || config.mailFrom || "site inbox")})
-          </div>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button id="btn-open-test-mail" type="button" class="btn">
-            ${icon("send", 14)}
-            <span>Send Test Email</span>
-          </button>
-          <button id="btn-open-sim-inbound" type="button" class="btn btn-primary">
-            ${icon("mail", 14)}
-            <span>Simulate Incoming Mail</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Mail Activity Log</h2>
-            <p class="card-desc">Preview messages stay here. Live delivery depends on your mail settings.</p>
-          </div>
-          <select id="mail-filter" aria-label="Filter mail by environment">
-            <option value="all">All mail</option>
-            <option value="preview">Preview</option>
-            <option value="live">Live</option>
-          </select>
-        </div>
-        ${
-          state.mailLogs.length === 0
-            ? `<div class="empty-state">No email activity recorded yet. Send a test email or simulate an incoming email above.</div>`
-            : `
-          <div class="empty-state" id="no-filtered-mail" hidden>No messages in this view.</div>
-          <div class="mail-list">
-            ${state.mailLogs
-              .map((m) => {
-                const statusClass =
-                  m.status === "failed"
-                    ? "pill-danger"
-                    : m.status === "sent" || m.status === "hook_dispatched"
-                      ? "pill-success"
-                      : "pill-accent";
-                return `
-                <div class="mail-row" data-mail-environment="${m.environment === "preview" ? "preview" : "live"}">
-                  <div class="mail-row-main">
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;">
-                      <span class="pill">${m.environment === "preview" ? "Preview" : "Live"}</span>
-                      <span class="pill">${m.direction === "outbound" ? icon("send", 11) : icon("mail", 11)} ${escapeHtml(m.direction)}</span>
-                      <span class="pill ${statusClass}">${escapeHtml(({hook_dispatched:"Delivered to app",logged_local:"Saved locally",received:"Received",sent:"Sent",failed:"Failed"})[m.status])}</span>
-                      <span class="mail-subject">${escapeHtml(m.subject)}</span>
-                    </div>
-                    <div class="mail-addrs">${escapeHtml(m.fromAddress)} &rarr; ${escapeHtml(m.toAddress)}</div>
-                    <div class="mail-preview">${escapeHtml(m.bodyPreview)}</div>
-                    ${m.errorMessage ? `<div class="mail-error">${escapeHtml(m.errorMessage)}</div>` : ""}
-                  </div>
-                  <span class="timestamp" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(formatDateTime(m.createdAt))}</span>
-                </div>
-              `;
-              })
-              .join("")}
-          </div>
-        `
-        }
-      </div>
-    </div>
-  `;
-}
-
-function bindMailEvents(): void {
-  const filter = document.querySelector<HTMLSelectElement>("#mail-filter");
-  if (filter) {
-    filter.value = mailFilter;
-    const apply = () => {
-      mailFilter = filter.value;
-      let visible = 0;
-      for (const row of document.querySelectorAll<HTMLElement>("[data-mail-environment]")) {
-        row.hidden = mailFilter !== "all" && row.dataset.mailEnvironment !== mailFilter;
-        if (!row.hidden) visible++;
-      }
-      const empty = document.getElementById("no-filtered-mail");
-      if (empty) empty.hidden = visible > 0;
-    };
-    filter.onchange = apply;
-    apply();
-  }
-  document.getElementById("btn-open-test-mail")?.addEventListener("click", () => {
-    state.modal = { kind: "test_mail" };
-    renderModal();
-  });
-  document.getElementById("btn-open-sim-inbound")?.addEventListener("click", () => {
-    state.modal = { kind: "simulate_inbound_mail" };
-    renderModal();
-  });
-}
 
 // ==================== TAB 3: TIME MACHINE ====================
 
@@ -4305,7 +3835,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
                         <div class="checkpoint-main">
                           <div class="checkpoint-top">
                             <span class="pill ${origin.pillClass}">${icon(origin.ic, 12)} ${escapeHtml(origin.label)}</span>
-                            <span class="timestamp" style="font-size:12px;color:var(--ink-muted);"><time datetime="${escapeHtml(cp.createdAt)}">${escapeHtml(new Date(cp.createdAt).toLocaleString([], { dateStyle:"medium", timeStyle:"medium" }))}</time></span>
+                            <span class="ui-note timestamp"><time datetime="${escapeHtml(cp.createdAt)}">${escapeHtml(new Date(cp.createdAt).toLocaleString([], { dateStyle:"medium", timeStyle:"medium" }))}</time></span>
                             ${cp.isPublished ? `<span class="pill pill-success">${icon("rocket", 11)} Live for visitors</span>` : ""}
                             ${cp.isLastGood ? `<span class="pill pill-accent">${icon("check", 11)} Last good</span>` : ""}
                           </div>
@@ -4412,7 +3942,7 @@ function accountControls(id: AiAccount, installed: boolean): string {
   return `
     <div class="field" data-account-panel>
       <p class="card-desc">Use ${AI_ACCOUNTS[id].label} and its default model for edits, reviews and repairs. Test screenshots are sent to this account for visual review. The provider’s plan limits apply. The API budget does not cover account usage. Everyone with Studio access can use this connection.</p>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+      <div class="ui-row toolbar-group">
         <button type="button" class="btn" data-account-login>${installed ? "Sign in" : "Install &amp; sign in"}</button>
         <button type="button" class="btn" data-account-logout hidden>Sign out</button>
         <output aria-live="polite" data-account-status>${installed ? "Checking sign-in…" : "CLI installation required"}</output>
@@ -4554,12 +4084,12 @@ function renderShareAiTab(main: HTMLElement): void {
           ${
             config.accessMode === "password"
               ? `
-            <form id="site-password-form" class="toolbar-row" style="padding:12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);">
-              <label class="field" style="flex:1;min-width:220px;">
+            <form id="site-password-form" class="ui-inset toolbar-row">
+              <label class="ui-grow field">
                 <span class="field-label">Visitor Passphrase</span>
                 <input id="site-password-input" class="input" type="password" value="${escapeHtml(state.draftSitePassword)}" placeholder="Enter new site passphrase…" />
               </label>
-              <button type="submit" class="btn btn-primary" style="align-self:flex-end;">Save Passphrase</button>
+              <button type="submit" class="btn btn-primary">Save Passphrase</button>
             </form>
           `
               : ""
@@ -4621,12 +4151,12 @@ function renderShareAiTab(main: HTMLElement): void {
                   <input id="settings-auto-heal" type="checkbox" ${config.agentConfig.autoHealEnabled ? "checked" : ""} />
                   <span>Automatically repair runtime errors with AI. This can use the site’s account and change the live site. Leave off for manual intervention.</span>
                 </label>
-                <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
+                <label class="check-row" ${state.bootstrap?.standalone ? "hidden" : ""}>
                   <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
                   <span>Enable Cloudron Mail</span>
                 </label>
               </div>
-              <div style="display:flex;justify-content:flex-end;align-items:center;">
+              <div class="ui-row settings-save">
                 <button type="submit" class="btn btn-primary">Save Site Settings</button>
               </div>
             </form>
@@ -4636,7 +4166,7 @@ function renderShareAiTab(main: HTMLElement): void {
         </div>
         <div id="settings-ai" class="settings-panel">
           <div class="settings-pair">
-          <section class="card card-pad" style="display:grid;gap:12px;">
+          <section class="settings-section card card-pad">
             <h2 class="card-title">AI account</h2>
             <p class="card-desc">Use your existing subscription without entering a model API key. Currently using ${isAiAccount(current) ? AI_ACCOUNTS[current].label : escapeHtml(config.agentConfig.adapter)}.</p>
             <label class="field">
@@ -4661,13 +4191,13 @@ function renderShareAiTab(main: HTMLElement): void {
             </div>
           </div>
 
-          <div class="card-pad" style="display:flex;flex-direction:column;gap:14px;">
-            <form id="secret-add-form" class="toolbar-row" style="align-items:flex-end;">
-              <label class="field" style="flex:1;min-width:190px;">
+          <div class="section-stack card-pad">
+            <form id="secret-add-form" class="toolbar-row">
+              <label class="ui-grow secret-name field">
                 <span class="field-label">Secret Name</span>
                 <input id="secret-name-input" class="input mono" type="text" value="${escapeHtml(state.draftSecretName)}" placeholder="OPENAI_API_KEY" required />
               </label>
-              <label class="field" style="flex:2;min-width:220px;">
+              <label class="secret-value field">
                 <span class="field-label">Secret Value</span>
                 <input id="secret-value-input" class="input mono" type="password" value="${escapeHtml(state.draftSecretValue)}" placeholder="Paste the API key" required autocomplete="off" />
               </label>
@@ -4680,16 +4210,16 @@ function renderShareAiTab(main: HTMLElement): void {
 
           ${
             secrets.length === 0
-              ? `<div class="empty-state" style="border-top:1px solid var(--border);">No Studio API keys stored.</div>`
+              ? `<div class="section-divider empty-state">No Studio API keys stored.</div>`
               : `
-            <div class="data-table-wrap" style="border-top:1px solid var(--border);">
+            <div class="section-divider data-table-wrap">
               <table class="data-table">
                 <thead>
                   <tr>
                     <th>Secret Name</th>
                     <th>Stored Value</th>
                     <th>Last Updated</th>
-                    <th style="text-align:right;">Remove</th>
+                    <th class="table-actions">Remove</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -4697,10 +4227,10 @@ function renderShareAiTab(main: HTMLElement): void {
                     .map(
                       (s) => `
                     <tr>
-                      <td class="mono" style="font-weight:600;">${escapeHtml(s.name)}</td>
-                      <td class="mono tabular" style="color:var(--ink-muted);">•••••••• (${escapeHtml(s.valueLength)} chars)</td>
+                      <td class="table-emphasis mono">${escapeHtml(s.name)}</td>
+                      <td class="ui-muted mono tabular">•••••••• (${escapeHtml(s.valueLength)} chars)</td>
                       <td class="timestamp">${escapeHtml(formatDateTime(s.updatedAt))}</td>
-                      <td style="text-align:right;">
+                      <td class="table-actions">
                         <button type="button" class="btn btn-sm btn-danger" data-delete-secret="${escapeHtml(s.name)}" aria-label="Delete ${escapeHtml(s.name)}">
                           ${icon("trash", 12)}
                         </button>
@@ -5028,7 +4558,7 @@ function buildExpertDrawer(): void {
     <div id="expert-backdrop" class="drawer-backdrop">
       <aside class="drawer-panel is-wide" aria-label="Expert Mode">
         <div class="drawer-head">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+          <div class="ui-row toolbar-group">
             <span class="expert-title">
               ${icon("code", 15)} Expert Mode
             </span>
@@ -5049,7 +4579,7 @@ function buildExpertDrawer(): void {
           </button>
         </div>
 
-        <div id="expert-body" style="flex:1;min-height:0;display:flex;flex-direction:column;"></div>
+        <div id="expert-body"></div>
       </aside>
     </div>
   `;
@@ -5094,7 +4624,7 @@ function renderExpertBody(): void {
     body.innerHTML = `
       <div class="expert-split">
         <div class="expert-file-list" aria-label="Application Files">
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 6px;font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;">
+          <div class="ui-row ui-between file-list-heading">
             <span class="btn-label-desktop">App Files</span>
             <select id="expert-file-picker" class="select mono" aria-label="Application file" ${state.files.length && !state.fileSaving ? "" : "disabled"}>
               ${state.files.map(({ path }) =>
@@ -5105,7 +4635,7 @@ function renderExpertBody(): void {
           </div>
           ${
             state.files.length === 0
-              ? `<div style="padding:10px;font-size:12px;color:var(--ink-muted);">No files listed.</div>`
+              ? `<div class="ui-note file-list-empty">No files listed.</div>`
               : state.files
                   .map(
                     (f) => `
@@ -5121,8 +4651,8 @@ function renderExpertBody(): void {
 
         <div class="expert-editor-pane">
           <div class="expert-editor-bar">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-              <span class="mono" style="font-size:12.5px;font-weight:600;">${escapeHtml(state.activeFilePath || "No file selected")}</span>
+            <div class="ui-row ui-shrink">
+              <span class="ui-subheading mono">${escapeHtml(state.activeFilePath || "No file selected")}</span>
               <span id="expert-unsaved" class="pill pill-warning" ${state.activeFileDirty ? "" : "hidden"}>Unsaved</span>
             </div>
             <button id="btn-save-file" type="button" class="btn btn-sm btn-primary" ${!canEdit() || !state.activeFilePath || state.fileSaving ? "disabled" : ""}>
@@ -5196,9 +4726,9 @@ function renderExpertBody(): void {
     const checkpoints = b.checkpoints ?? [];
     body.innerHTML = `
       <div class="expert-editor-bar">
-        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;">
+        <div class="ui-row ui-shrink ui-grow">
           <span class="field-label">Checkpoint:</span>
-          <select id="diff-sha-select" class="select mono" style="max-width:440px;">
+          <select id="diff-sha-select" class="select mono">
             ${
               checkpoints.length === 0
                 ? `<option value="">No checkpoints available</option>`
@@ -5224,10 +4754,10 @@ function renderExpertBody(): void {
 
   body.innerHTML = `
     <div class="expert-editor-bar">
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="card-title" style="font-size:12.5px;">Live CLI Output &amp; Self-Heal Diagnostics</span>
+      <div class="ui-row">
+        <span class="log-heading card-title">Live CLI Output &amp; Self-Heal Diagnostics</span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
+      <div class="ui-row">
         <button id="btn-clear-cli-logs" type="button" class="btn btn-sm">Clear Logs</button>
         <button id="btn-trigger-drill" type="button" class="btn btn-sm btn-primary" ${!isStudioAdmin() || state.drillRunning ? "disabled" : ""}>
           ${icon("heart-pulse", 13)}
@@ -5239,12 +4769,12 @@ function renderExpertBody(): void {
     ${
       state.errorEvents.length > 0
         ? `
-      <div style="padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;gap:6px;max-height:170px;overflow-y:auto;">
+      <div class="log-errors">
         <div class="field-label">Recent Error Events &amp; Circuit Breaker State</div>
         ${state.errorEvents
           .map(
             (ev) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+          <div class="ui-row ui-between log-error">
             <span class="mono">${escapeHtml(ev.source)}, ${escapeHtml(ev.route)}, ${escapeHtml(ev.errorClass)}: ${escapeHtml(ev.message)}</span>
             <span class="pill ${ev.circuitState === "tripped" ? "pill-danger" : ev.circuitState === "healed" ? "pill-success" : "pill-warning"} tabular">
               ${escapeHtml(ev.circuitState)} (${escapeHtml(ev.attemptCount)}/3)
@@ -5295,20 +4825,20 @@ function renderExpertBody(): void {
 function renderLuaGateHtml(gate: LuaGateResult): string {
   return `
     <div class="gate-banner ${gate.passed ? "is-pass" : "is-block"}">
-      <div style="display:flex;align-items:center;justify-content:space-between;">
+      <div class="ui-row ui-between ui-flush">
         <strong>${gate.passed ? "Pre-Serve Lua Gate Passed" : "Pre-Serve Lua Gate Blocked Save"}</strong>
         <span class="mono tabular">${escapeHtml(gate.durationMs)} ms</span>
       </div>
       ${gate.blocks
         .map(
           (issue) =>
-            `<div style="color:var(--danger);">[BLOCK ${escapeHtml(issue.code)}] ${escapeHtml(issue.file)}${issue.line ? `:${escapeHtml(issue.line)}` : ""} — ${escapeHtml(issue.message)}</div>`
+            `<div class="gate-block">[BLOCK ${escapeHtml(issue.code)}] ${escapeHtml(issue.file)}${issue.line ? `:${escapeHtml(issue.line)}` : ""} — ${escapeHtml(issue.message)}</div>`
         )
         .join("")}
       ${gate.warnings
         .map(
           (issue) =>
-            `<div style="color:var(--warning);">[WARN ${escapeHtml(issue.code)}] ${escapeHtml(issue.file)}${issue.line ? `:${escapeHtml(issue.line)}` : ""} — ${escapeHtml(issue.message)}</div>`
+            `<div class="gate-warning">[WARN ${escapeHtml(issue.code)}] ${escapeHtml(issue.file)}${issue.line ? `:${escapeHtml(issue.line)}` : ""} — ${escapeHtml(issue.message)}</div>`
         )
         .join("")}
     </div>
@@ -5316,7 +4846,7 @@ function renderLuaGateHtml(gate: LuaGateResult): string {
 }
 
 function formatDiffHtml(diff: string): string {
-  if (!diff.trim()) return `<span style="color:var(--ink-muted);">No changes in this commit diff.</span>`;
+  if (!diff.trim()) return `<span class="ui-muted">No changes in this commit diff.</span>`;
   return diff
     .split("\n")
     .map((line) => {
@@ -5377,7 +4907,7 @@ function buildModal(): void {
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
-            <div style="font-size:13px;"><strong>${escapeHtml(cp.subject)}</strong></div>
+            <div class="ui-title"><strong>${escapeHtml(cp.subject)}</strong></div>
 
             <button id="btn-restore-code-only" type="button" class="restore-choice is-recommended">
               <div class="restore-choice-title">${icon("edit", 14)} Design &amp; Features Only (Recommended)</div>
@@ -5448,221 +4978,8 @@ function buildModal(): void {
     return;
   }
 
-  if (m.kind === "create_user") {
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <form id="create-user-form" class="modal-dialog" aria-label="Create Site User">
-          <div class="modal-head">
-            <h2 class="modal-title">Create Site User</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            <label class="field">
-              <span class="field-label">Display Name</span>
-              <input id="cu-name" class="input" type="text" required placeholder="Anna Schmidt" />
-            </label>
-            <label class="field">
-              <span class="field-label">Email</span>
-              <input id="cu-email" class="input" type="email" required placeholder="anna@example.com" />
-            </label>
-            <label class="field">
-              <span class="field-label">Role</span>
-              <select id="cu-role" class="select">
-                <option value="member">Member</option>
-                <option value="admin">Admin</option>
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-label">Initial Password</span>
-              <input id="cu-password" class="input" type="password" required minlength="8" placeholder="Minimum 8 characters" />
-            </label>
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Create User</button>
-          </div>
-        </form>
-      </div>
-    `;
-    bindModalClose();
-    bindAction(document.getElementById("create-user-form"), async () => {
-      const display_name = (document.getElementById("cu-name") as HTMLInputElement).value.trim();
-      const email = (document.getElementById("cu-email") as HTMLInputElement).value.trim();
-      const role = (document.getElementById("cu-role") as HTMLSelectElement).value as "admin" | "member";
-      const password = (document.getElementById("cu-password") as HTMLInputElement).value;
-      const res = await studioApi.createUser({ email, display_name, role, password },usersSource);
-      if (res.users) state.users = res.users;
-      else state.users = (await studioApi.listUsers(usersSource)).users;
-      state.modal = { kind: "none" };
-      renderModal();
-      renderMainBody();
-      addToast(`Created user ${email}.`, "success");
-    });
-    return;
-  }
-
-  if (m.kind === "reset_password") {
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <form id="reset-pw-form" class="modal-dialog" aria-label="Reset Password">
-          <div class="modal-head">
-            <h2 class="modal-title">Reset Password</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            <div style="font-size:12.5px;color:var(--ink-secondary);">Set a new password for <strong>${escapeHtml(m.user.email)}</strong>.</div>
-            <label class="field">
-              <span class="field-label">New Password</span>
-              <input id="rp-password" class="input" type="password" required minlength="8" placeholder="Minimum 8 characters" />
-            </label>
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Save Password</button>
-          </div>
-        </form>
-      </div>
-    `;
-    bindModalClose();
-    bindAction(document.getElementById("reset-pw-form"), async () => {
-      const password = (document.getElementById("rp-password") as HTMLInputElement).value;
-      await studioApi.updateUser({ id: m.user.id, password },usersSource);
-      state.modal = { kind: "none" };
-      renderModal();
-      addToast(`Password reset for ${m.user.email}.`, "success");
-    });
-    return;
-  }
-
-  if (m.kind === "delete_user") {
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <div class="modal-dialog" aria-label="Delete User">
-          <div class="modal-head">
-            <h2 class="modal-title">Delete Site User?</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            <div>Remove <strong>${escapeHtml(m.user.display_name)}</strong> (<span class="mono">${escapeHtml(m.user.email)}</span>) from ${usersSource === "live" ? "Live" : "Preview"}?</div>
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button id="btn-confirm-del-user" type="button" class="btn btn-danger">Delete User</button>
-          </div>
-        </div>
-      </div>
-    `;
-    bindModalClose();
-    bindAction(document.getElementById("btn-confirm-del-user"), async () => {
-      const res = await studioApi.deleteUser(m.user.id,usersSource);
-      if (res.users) state.users = res.users;
-      else state.users = state.users.filter((u) => u.id !== m.user.id);
-      state.modal = { kind: "none" };
-      renderModal();
-      renderMainBody();
-      addToast(`Deleted user ${m.user.email}.`, "info");
-    });
-    return;
-  }
-
-  if (m.kind === "test_mail") {
-    const b = state.bootstrap;
-    const defaultTo = b?.user.email || b?.config.mailTo || b?.config.mailFrom || "";
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <form id="test-mail-form" class="modal-dialog" aria-label="Send Test Email">
-          <div class="modal-head">
-            <h2 class="modal-title">Send Test Email</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            <label class="field">
-              <span class="field-label">Recipient</span>
-              <input id="tm-to" class="input" type="email" value="${escapeHtml(defaultTo)}" placeholder="you@example.com" required />
-            </label>
-            <label class="field">
-              <span class="field-label">Subject</span>
-              <input id="tm-subject" class="input" type="text" value="ALOHA Studio Mail Test" required />
-            </label>
-            <label class="field">
-              <span class="field-label">Message</span>
-              <textarea id="tm-text" class="textarea" rows="3">Hello from ALOHA Studio! Cloudron outbound mail is connected.</textarea>
-            </label>
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">${icon("send", 13)} Send Email</button>
-          </div>
-        </form>
-      </div>
-    `;
-    bindModalClose();
-    bindAction(document.getElementById("test-mail-form"), async () => {
-      const to = (document.getElementById("tm-to") as HTMLInputElement).value.trim();
-      const subject = (document.getElementById("tm-subject") as HTMLInputElement).value.trim();
-      const text = (document.getElementById("tm-text") as HTMLTextAreaElement).value;
-      const res = await studioApi.sendTestMail({ to, subject, text });
-      mailFilter = "live";
-      if (res.logs) state.mailLogs = res.logs;
-      else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
-      state.modal = { kind: "none" };
-      renderModal();
-      renderMainBody();
-      addToast("Test email dispatched.", "success");
-    });
-    return;
-  }
-
-  if (m.kind === "simulate_inbound_mail") {
-    const b = state.bootstrap;
-    const defaultTo = b?.config.mailTo || b?.config.mailFrom || "inbox@example.com";
-    root.innerHTML = `
-      <div id="modal-backdrop" class="modal-backdrop">
-        <form id="sim-inbound-form" class="modal-dialog" aria-label="Simulate Incoming Email">
-          <div class="modal-head">
-            <h2 class="modal-title">Simulate Incoming Mail (<span class="mono">/_hooks/mail</span>)</h2>
-            <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
-          </div>
-          <div class="modal-body">
-            <label class="field">
-              <span class="field-label">From Address</span>
-              <input id="sim-from" class="input" type="email" value="member@example.com" required />
-            </label>
-            <label class="field">
-              <span class="field-label">To Address</span>
-              <input id="sim-to" class="input" type="email" value="${escapeHtml(defaultTo)}" required />
-            </label>
-            <label class="field">
-              <span class="field-label">Subject</span>
-              <input id="sim-subject" class="input" type="text" value="Question about Saturday setup" required />
-            </label>
-            <label class="field">
-              <span class="field-label">Body</span>
-              <textarea id="sim-text" class="textarea" rows="3" required>Hi team, can I join the early setup shift at 09:00?</textarea>
-            </label>
-          </div>
-          <div class="modal-foot">
-            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">${icon("mail", 13)} Dispatch Webhook</button>
-          </div>
-        </form>
-      </div>
-    `;
-    bindModalClose();
-    bindAction(document.getElementById("sim-inbound-form"), async () => {
-      const from = (document.getElementById("sim-from") as HTMLInputElement).value.trim();
-      const to = (document.getElementById("sim-to") as HTMLInputElement).value.trim();
-      const subject = (document.getElementById("sim-subject") as HTMLInputElement).value.trim();
-      const text = (document.getElementById("sim-text") as HTMLTextAreaElement).value;
-      const res = await studioApi.simulateInboundMail({ from, to, subject, text });
-      mailFilter = "preview";
-      if (res.logs) state.mailLogs = res.logs;
-      else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
-      state.modal = { kind: "none" };
-      renderModal();
-      renderMainBody();
-      addToast("Simulated incoming email dispatched to /_hooks/mail.", "success");
-    });
+  if (m.kind === "data") {
+    dataTab.renderDialog(root, m.dialog);
     return;
   }
 
@@ -5675,7 +4992,7 @@ function buildModal(): void {
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
-            <div class="subtabs" style="width:fit-content;">
+            <div class="ui-fit subtabs">
               <button type="button" class="subtab ${m.mode === "export" ? "is-active" : ""}" data-profile-mode="export">Export</button>
               <button type="button" class="subtab ${m.mode === "import" ? "is-active" : ""}" data-profile-mode="import">Import</button>
             </div>
@@ -5683,7 +5000,7 @@ function buildModal(): void {
             ${
               m.mode === "export"
                 ? `
-              <form id="profile-export-form" style="display:flex;flex-direction:column;gap:12px;">
+              <form id="profile-export-form" class="form-stack">
                 <p class="card-desc">Encrypts your CLI adapter, model tiers, budget defaults, and vault API keys with a transfer passphrase so you can reuse them on another Cloudron ALOHA installation.</p>
                 <label class="field">
                   <span class="field-label">Transfer Passphrase</span>
@@ -5693,13 +5010,13 @@ function buildModal(): void {
                   <input id="pe-include-secrets" type="checkbox" />
                   <span>Include encrypted API keys from vault</span>
                 </label>
-                <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Generate Encrypted Profile</button>
+                <button type="submit" class="form-action btn btn-primary">Generate Encrypted Profile</button>
               </form>
               ${
                 m.exportedText
                   ? `
                 <div class="field">
-                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <div class="ui-row ui-between ui-flush">
                     <span class="field-label">Encrypted Profile Bundle</span>
                     <button id="btn-copy-profile" type="button" class="btn btn-sm">${icon("copy", 12)} Copy</button>
                   </div>
@@ -5710,7 +5027,7 @@ function buildModal(): void {
               }
             `
                 : `
-              <form id="profile-import-form" style="display:flex;flex-direction:column;gap:12px;">
+              <form id="profile-import-form" class="form-stack">
                 <label class="field">
                   <span class="field-label">Paste Encrypted Profile Bundle</span>
                   <textarea id="pi-bundle" class="textarea mono" rows="5" required placeholder="Paste exported ALOHA AI profile…"></textarea>
@@ -5719,7 +5036,7 @@ function buildModal(): void {
                   <span class="field-label">Transfer Passphrase</span>
                   <input id="pi-passphrase" class="input" type="password" required placeholder="Enter export passphrase" />
                 </label>
-                <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Import Profile</button>
+                <button type="submit" class="form-action btn btn-primary">Import Profile</button>
               </form>
             `
             }
@@ -5801,24 +5118,24 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     <div id="modal-backdrop" class="modal-backdrop">
       <div class="modal-dialog is-terminal" aria-label="AI CLI Terminal">
         <div class="modal-head">
-          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div class="ui-row brand-row ui-shrink">
             ${icon("terminal", 16)}
-            <div style="min-width:0;">
-              <h2 class="modal-title" style="display:flex;align-items:center;gap:8px;">
+            <div class="ui-shrink">
+              <h2 class="ui-row modal-title">
                 <span>${login ? login.label : "CLI Terminal"}</span>
                 <span id="cli-terminal-status" class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
               </h2>
               <div class="card-desc">Connected terminal. Admins can edit the draft directly and use the site’s AI accounts.</div>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;">
+          <div class="ui-row terminal-controls">
             <button id="btn-term-restart" type="button" class="btn btn-sm">${icon("refresh", 12)} Restart</button>
             <button id="btn-term-close" type="button" class="btn" aria-label="Close terminal">${login ? "Done" : icon("x", 16)}</button>
           </div>
         </div>
 
         ${login ? `<p class="card-desc">Follow the sign-in link below. ${preset === "codex-login" ? "Enter the device code on the OpenAI page. " : ""}After the CLI confirms sign-in, select Done.</p>` : ""}
-        <div class="terminal-preset-bar" ${login ? 'style="display:none"' : ""}>
+        <div class="terminal-preset-bar" ${login ? "hidden" : ""}>
           ${presets
             .map(
               (p) => `
@@ -5848,7 +5165,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
         </div>
 
         <form id="cli-terminal-form" class="terminal-input-bar">
-          <input id="cli-terminal-input" aria-label="Terminal input" class="input mono" type="text" placeholder="Paste OAuth code or send a line…" autocomplete="off" style="flex:1;" />
+          <input id="cli-terminal-input" aria-label="Terminal input" class="ui-grow input mono" type="text" placeholder="Paste OAuth code or send a line…" autocomplete="off" />
           <button type="submit" class="btn btn-primary btn-sm">Send Line</button>
         </form>
       </div>
@@ -5961,7 +5278,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
     <div class="modal-backdrop">
       <div class="modal-dialog is-lg" aria-label="ALOHA Studio Setup Wizard">
         <div class="modal-head">
-          <div style="display:flex;align-items:center;gap:10px;">
+          <div class="ui-row brand-row">
             <div class="brand-mark" aria-hidden="true"></div>
             <div>
               <h2 class="modal-title">Set up your project</h2>
@@ -5974,9 +5291,9 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         <div class="modal-body">
           <div class="ob-steps">
             <span class="ob-step-pill ${step === 1 ? "is-active" : step > 1 ? "is-done" : ""}">Account</span>
-            <span style="color:var(--ink-faint);">&rarr;</span>
+            <span class="step-arrow">&rarr;</span>
             <span class="ob-step-pill ${step === 2 ? "is-active" : step > 2 ? "is-done" : ""}">Project</span>
-            <span style="color:var(--ink-faint);">&rarr;</span>
+            <span class="step-arrow">&rarr;</span>
             <span class="ob-step-pill ${step === 3 ? "is-active" : ""}">Access</span>
           </div>
 
@@ -5988,8 +5305,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                 .map(
                   (c) => `
                 <button type="button" class="ob-option ${state.obAdapter === c.id ? "is-active" : ""}" data-ob-adapter="${escapeHtml(c.id)}">
-                  <div style="font-weight:600;font-size:13px;">${escapeHtml(c.title)}</div>
-                  <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(c.desc)}</div>
+                  <div class="ui-heading">${escapeHtml(c.title)}</div>
+                  <div class="ui-caption">${escapeHtml(c.desc)}</div>
                 </button>
               `
                 )
@@ -6021,8 +5338,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
             </div>
 
             `}
-            <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;">
-              <span style="font-size:12px;color:var(--ink-muted);">Have an encrypted AI profile from another Studio site?</span>
+            <div class="ui-inset ui-row ui-between profile-prompt">
+              <span class="ui-note">Have an encrypted AI profile from another Studio site?</span>
               <button id="ob-open-import" type="button" class="btn btn-sm">${icon("upload", 12)} Import Profile</button>
             </div>
           `
@@ -6040,8 +5357,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                   .map(
                     (tpl) => `
                   <button type="button" class="ob-option ${state.obStarterId === tpl.id ? "is-active" : ""}" data-ob-tpl="${escapeHtml(tpl.id)}">
-                    <div style="font-weight:600;font-size:12.5px;">${escapeHtml(tpl.title)}</div>
-                    <div style="font-size:11px;color:var(--ink-muted);">${escapeHtml(tpl.description || tpl.idea || "Start from your own description")}</div>
+                    <div class="ui-subheading">${escapeHtml(tpl.title)}</div>
+                    <div class="ui-fine-print">${escapeHtml(tpl.description || tpl.idea || "Start from your own description")}</div>
                   </button>
                 `
                   )
@@ -6057,7 +5374,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
             <div class="field">
               <span class="field-label">Who can open this site?</span>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <div class="action-group">
                 ${(["only_me", "cloudron_team", "public"] as const)
                   .filter(mode => !state.bootstrap?.standalone || mode !== "cloudron_team")
                   .map(
@@ -6072,22 +5389,22 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
             </div>
             </div>
 
-            <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
+            <label class="check-row" ${state.bootstrap?.standalone ? "hidden" : ""}>
               <input id="ob-mail-check" type="checkbox" ${state.obMailEnabled ? "checked" : ""} />
               <span>Enable Cloudron email sending &amp; receiving (<code class="mono">/_hooks/mail</code>)</span>
             </label>
           `
                 : `
-            <div style="padding:14px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
-              <div style="font-weight:600;color:var(--success);display:flex;align-items:center;gap:6px;">
+            <div class="ui-inset setup-summary">
+              <div class="ui-row setup-status">
                 ${icon("check", 15)} Ready to launch ${escapeHtml(state.obSiteName)}
               </div>
-              <div style="font-size:12.5px;color:var(--ink-secondary);">
+              <div class="dialog-detail">
                 <div><strong>AI connection</strong> ${skipAiSetup ? "Set up later" : escapeHtml(state.obAdapter)}</div>
                 <div><strong>Template:</strong> ${escapeHtml(state.obStarterId)}</div>
                 <div><strong>Access:</strong> ${state.obStarterId === "migration" ? "only me" : escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : ", Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
               </div>
-              <div style="font-size:12px;color:var(--ink-muted);">
+              <div class="ui-note">
                 The starter becomes your initial site. Later changes follow your publishing setting.
               </div>
             </div>
@@ -6095,7 +5412,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
           }
         </div>
 
-        <div class="modal-foot" style="justify-content:space-between;">
+        <div class="ui-between modal-foot">
           ${step === 1 ? '<button id="ob-no-ai" type="button" class="btn">Continue without AI</button>' : ""}
           <button id="ob-back-btn" type="button" class="btn" ${step === 1 ? "hidden" : ""}>
             ${icon("chevron-left", 14)} Back

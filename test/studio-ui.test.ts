@@ -81,6 +81,8 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     let socket: WebSocketRoute | undefined;
     const frames:string[] = [];
     const changes: unknown[] = [], writes: string[] = [];
+    const liveMail = { id:"mail-1", environment:"live", direction:"outbound", status:"sent", subject:"Published mail",
+      fromAddress:"from@example.org", toAddress:"to@example.org", bodyPreview:"Example", createdAt:"2026-12-01T12:00:00Z" };
     let submissions = 0;
     let runningChecks = 0;
     const config = {
@@ -133,7 +135,7 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
           return route.fulfill({json:{users:[user],hasAuthTables:true}});
         }
         if (path.endsWith("/tables")) return route.fulfill({json:{tables:[],engine:"sqlite"}});
-        if (path === "/api/mail") return route.fulfill({json:{logs:[]}});
+        if (path === "/api/mail") return route.fulfill({json:{logs:[liveMail]}});
         if (path === "/api/preview/persona") return route.fulfill({json:{
           persona:"member",sessionActive:false,previewUrl:origin+"/",previewToken:"new-token"
         }});
@@ -161,6 +163,15 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     await page.click("#chat-template");
     assert.equal(await page.locator("dialog.studio-layer[open]").count(),1);
     await page.click("#ob-skip-btn");
+    await page.setViewportSize({width:844,height:390});
+    for (const pane of ["preview","tests","chat"]) {
+      await page.click("#mob-btn-"+pane);
+      assert.equal(await page.isVisible(".preview-pane"),pane==="preview");
+      assert.equal(await page.isVisible("#quality-report"),pane==="tests");
+      assert.equal(await page.isVisible(".chat-pane"),pane==="chat");
+    }
+    await page.setViewportSize({width:1280,height:800});
+    assert.ok(await page.isVisible(".preview-pane") && await page.isVisible(".chat-pane"));
     await page.click("#toggle-terminal");
     await page.click("#btn-wb-isolate");
     await page.getByRole("dialog",{name:"Isolated agent"}).waitFor();
@@ -261,6 +272,21 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     assert.equal(await page.inputValue("#cu-name"),"Fixture");
     assert.deepEqual(writes,["/api/data/preview/users"]);
     await page.keyboard.press("Escape");
+    await page.fill("#users-search-input","draft@");
+    await page.click('[data-data-sub="mail"]');
+    await page.getByText("Published mail").waitFor();
+    await page.selectOption("#mail-filter","preview");
+    await page.locator("#no-filtered-mail").waitFor();
+    const draftMail = {...liveMail, id:"mail-2", environment:"preview", status:"logged_local", subject:"<Draft>"};
+    socket.send(JSON.stringify({type:"mail",mail:draftMail}));
+    await page.getByText("<Draft>").waitFor();
+    assert.equal(await page.isVisible("#no-filtered-mail"),false);
+    assert.equal(await page.getByText("Published mail").isVisible(),false);
+    await page.click('[data-data-sub="users"]');
+    assert.equal(await page.inputValue("#users-search-input"),"draft@");
+    assert.equal(await page.getAttribute('[data-users-source="preview"]',"aria-pressed"),"true");
+    await page.click('[data-data-sub="mail"]');
+    assert.equal(await page.inputValue("#mail-filter"),"preview");
     await page.click('[data-nav-tab="design"]');
     await page.selectOption("#preview-persona-select","member");
     await page.getByText(/no active account/).waitFor();
