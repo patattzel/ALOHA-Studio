@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAlohaPlatform } from "../src/server/index.js";
-import { runAcpSession } from "../src/server/agents/acp-adapter.js";
+import { isAcpPermissionAllowed, runAcpSession } from "../src/server/agents/acp-adapter.js";
 
 // A real ACP subprocess can announce commands before sending any response text.
 const agent = `
@@ -358,8 +358,7 @@ test("agy can continue a denied shell request with native edits in the same turn
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
-test("agy file metadata never overrides protected paths, scripts or unsandboxed execution", async () => {
-  const {isAcpPermissionAllowed} = await import("../src/server/agents/acp-adapter.js");
+test("agy file metadata never overrides protected paths, scripts or unsandboxed execution", () => {
   const allowed = (rawInput:object, content?:object[]) =>
     isAcpPermissionAllowed({toolCall:{kind:"edit",title:"write_to_file",locations:[{path:"app.lua"}],rawInput,content}},process.cwd());
   assert.ok(allowed({TargetFile:"app.lua",Description:"A local edit",EmptyFile:true}));
@@ -372,4 +371,38 @@ test("agy file metadata never overrides protected paths, scripts or unsandboxed 
     {TargetFile:"app.lua",Unsandboxed:true}
   ]) assert.equal(allowed(value),false);
   assert.equal(allowed({TargetFile:"app.lua"},[{type:"diff",path:"../other"}]),false);
+});
+
+test("agy edit_file treats Target as CSS text only for matching native arguments and diff", t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-edit-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync(tmpdir(), join(root, "linked"));
+  const oldText = String.raw`.button::after { content: "\2192"; }`;
+  const newText = String.raw`.button::after { content: "\2191"; }`;
+  const request = (file = "static/css/app.css") => {
+    const path = join(root, file);
+    const args = { Path: path, Target: oldText, Replacement: newText };
+    return {
+      name: "edit_file", kind: "edit", title: "File " + file, locations: [{path}],
+      args, rawInput: {...args}, content: [{type: "diff", path, oldText, newText}]
+    };
+  };
+  const call = request();
+  const allowed = (override: object) => isAcpPermissionAllowed({toolCall: {...call, ...override}}, root);
+  assert.ok(allowed({}));
+  for (const file of ["../outside", "linked/app.css", ".git/config", "data/site.db", "uploads/app.css"]) {
+    assert.equal(allowed(request(file)), false, file);
+  }
+  const other = request("views/index.etlua");
+  for (const mismatch of [
+    {name: "other"}, {kind: "read"}, {title: "Run command"}, {title: other.title},
+    {command: "no"}, {file_path: "../outside"}, {unsandboxed: true},
+    {args: undefined}, {rawInput: undefined}, {args: other.args}, {rawInput: other.rawInput},
+    {locations: []}, {locations: other.locations}, {locations: [...call.locations, ...other.locations]},
+    {content: []}, {content: other.content}, {content: [...call.content, ...other.content]},
+    {content: [{...call.content[0], oldText: "different"}]}, {content: [{...call.content[0], newText: "different"}]},
+    {args: {...call.args, command: "no"}}, {rawInput: {...call.rawInput, Path: "../outside"}},
+    {rawInput: {...call.rawInput, Target: {path: "../outside"}}}
+  ]) assert.equal(allowed(mismatch), false, JSON.stringify(mismatch));
+  assert.equal(isAcpPermissionAllowed({toolCall: call, path: other.args.Path}, root), false);
 });

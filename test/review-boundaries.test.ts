@@ -185,3 +185,70 @@ test("A preview reader tolerates a short database lock during worker handover",a
  await once(worker,"message");
  assert.equal(new DataInspector(file,true).listTables()[0]?.rowCount,1);
 });
+
+test("HTTPS draft GET, POST and upgrade isolate partitioned cookies from legacy preview and live",async t=>{
+ const dir=mkdtempSync(join(tmpdir(),"draft-cookies-")),socket=join(dir,"sock");
+ const db=new EventsDb(":memory:");
+ const origin="https://private.example";
+ const auth=new StudioAuth({studioOrigin:origin,sessionSecret:"test-secret-0123456789abcdef"});
+ const token=await auth.signPreviewToken({mode:"preview"});
+ const cfg={siteName:"Fixture",accessMode:"public",studioOriginUrl:origin,liveOriginUrl:origin} as SiteConfig;
+ const upstream=http.createServer((req,res)=>{
+   const received=req.headers.cookie||"";
+   const csrf=received.match(/(?:^|; )aloha_csrf=([^;]+)/)?.[1];
+   if(req.method==="POST" && (!csrf || csrf!==req.headers["x-csrf"])) res.statusCode=403;
+   res.setHeader("Set-Cookie",["aloha_csrf=fresh; Path=/; HttpOnly; SameSite=Lax; Secure",
+     "aloha_frame_aloha_session=injected","aloha_draft_aloha_session=injected","aloha_preview_token=injected"]);
+   res.end(received);
+ });
+ upstream.on("upgrade",(req,sock)=>{
+   const body=req.headers.cookie||"";
+   sock.end("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "+body.length+"\r\n\r\n"+body);
+ });
+ await new Promise<void>(resolve=>upstream.listen(socket,resolve));
+ const router=new AppRouterServer({host:"127.0.0.1",port:0,getSiteConfig:()=>cfg,eventsDb:db,previewSocketPath:socket,getLiveSocketPath:()=>socket,studioAuth:auth} as never);
+ const {port}=await router.start();
+ t.after(async()=>{await router.stop();db.close();upstream.close();rmSync(dir,{recursive:true,force:true})});
+ const request=(path:string,cookie="",method="GET")=>new Promise<{body:string,status:number|undefined,headers:http.IncomingHttpHeaders}>((resolve,reject)=>{
+   const upgrade=method==="WS";
+   http.request({host:"127.0.0.1",port,path,method:upgrade?"GET":method,headers:{
+     host:"private.example","sec-fetch-dest":"iframe",cookie,"x-csrf":"frame",
+     ...(upgrade?{connection:"Upgrade",upgrade:"websocket"}:{})
+   }},res=>{
+     let body="";
+     res.on("data",chunk=>body+=chunk);
+     res.on("end",()=>resolve({body,status:res.statusCode,headers:res.headers}));
+   }).on("error",reject).end();
+ });
+ const init=await request("/?__aloha_preview_token="+token);
+ const grant=new URL(init.headers.location!,origin).search;
+ assert.match(grant,/__aloha_draft=/);
+ const frame="aloha_frame_aloha_csrf=frame; aloha_frame_aloha_session=frame";
+ const legacy="aloha_draft_aloha_csrf=old; aloha_draft_aloha_session=legacy";
+ const mixed="aloha_session=live; aloha_visitor_sid=private; "+legacy+"; "+frame;
+ const legacyPreview=mixed+"; aloha_preview_token="+token;
+ const get=await request("/"+grant,mixed);
+ assert.equal(get.body,"aloha_csrf=frame; aloha_session=frame");
+ assert.deepEqual(get.headers["set-cookie"],["aloha_frame_aloha_csrf=fresh; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"]);
+ for(const cookie of [frame,mixed]){
+   const post=await request("/gate"+grant,cookie,"POST");
+   assert.equal(post.status,200);
+   assert.equal(post.body,get.body);
+ }
+ const missing=await request("/gate"+grant,legacy,"POST");
+ assert.equal(missing.status,403);
+ assert.equal(missing.body,"");
+ const live=await request("/",mixed);
+ assert.equal(live.body,"aloha_session=live");
+ assert.deepEqual(live.headers["set-cookie"],["aloha_csrf=fresh; Path=/; HttpOnly; SameSite=Lax; Secure"]);
+ const old=await request("/",legacyPreview);
+ assert.equal(old.body,"aloha_csrf=old; aloha_session=legacy");
+ assert.deepEqual(old.headers["set-cookie"],["aloha_draft_aloha_csrf=fresh; Path=/; HttpOnly; SameSite=Lax; Secure"]);
+ assert.equal((await request("/"+grant,mixed,"WS")).body,get.body);
+ assert.equal((await request("/",mixed,"WS")).body,live.body);
+ assert.equal((await request("/",legacyPreview,"WS")).body,old.body);
+ cfg.liveOriginUrl="http://private.example";
+ const local=await request("/"+grant,mixed);
+ assert.equal(local.body,old.body);
+ assert.deepEqual(local.headers["set-cookie"],old.headers["set-cookie"]);
+});
