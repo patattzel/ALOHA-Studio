@@ -41,7 +41,7 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   const studio = "https://studio.localhost:" + port;
   const live = "https://site.localhost:" + port;
   const auth = new StudioAuth({env:{CLOUDRON_APP_ORIGIN:studio},studioOrigin:studio});
-  const cfg = { siteName:"Internal title",accessMode:"public",studioOriginUrl:studio,
+  const cfg = { siteName:"Internal title",onboarded:false,accessMode:"public",studioOriginUrl:studio,
     liveOriginUrl:live,publishedCommitSha:"initial" } as SiteConfig;
   db.setSetting(initialBlankKey,"initial");
   const token = await auth.signPreviewToken({mode:"preview",sub:"owner"});
@@ -111,6 +111,11 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   const visitor = await context.newPage();
   await visitor.goto(live);
   assert.equal(await visitor.title(),"Coming soon · ALOHA");
+  // Completing setup can retain the original SHA if the same starter was chosen.
+  cfg.onboarded = true;
+  await visitor.reload();
+  assert.equal(await visitor.locator("h1").innerText(),"live");
+  cfg.onboarded = false;
   cfg.publishedCommitSha = "published";
   await visitor.reload();
   assert.equal(await visitor.locator("h1").innerText(),"live");

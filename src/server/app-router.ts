@@ -751,7 +751,7 @@ export class AppRouterServer {
       if (!trustedUserHeaders) return;
       // A draft can change without the published revision changing. Existing sites
       // have no initial marker and must always keep serving their own home page.
-      if (!previewAuthorized && config.accessMode === "public" && req.path === "/" &&
+      if (!previewAuthorized && !config.onboarded && config.accessMode === "public" && req.path === "/" &&
           (req.method === "GET" || req.method === "HEAD") && config.publishedCommitSha &&
           config.publishedCommitSha === this.initialBlankSha) {
         res.set("Cache-Control", "no-store").set("X-Robots-Tag", "noindex, nofollow")
