@@ -42,6 +42,7 @@ export interface MigrationCheck {
   gate?: boolean;
   rehearsal?: { code: string; path: string };
   trapLabel?: string;
+  form?: boolean;
   trapTiming?: boolean;
   scrollTable?: boolean;
   player?: boolean;
@@ -127,7 +128,7 @@ export function migrationPrompt(
         ]
       : []),
     "For SQLite inserts use literal SQL NULL for absent fields or db.NULL for a bound SQL null. Never pass Lua nil for a placeholder. For non-secret IDs use db.is_postgres() and gen_random_uuid()::text on PostgreSQL, lower(hex(randomblob(16))) on SQLite. Support both dialects, including SERIAL versus INTEGER PRIMARY KEY for generated integers. Avoid filesystem reads for IDs.",
-    "Use at most 10 independent journeys in ui-checks.json and at most 30 steps per journey. Start each in a fresh browser context. Split long flows before saving and repeat any required login in each. For fixed full-screen gates give the body a visible minimum height and keep all controls reachable at 320px.",
+    "Use at most 10 independent journeys in ui-checks.json and at most 30 steps per journey. Use a JSON array of {path,steps}. Supported steps ONLY: {fill,value}, {select,value}, {click}, {visible} and {text}. Use plain CSS selectors for all but text. For checkboxes click the visible label. Use real option values, synthetic {{email}}, {{name}}, {{width}} and valid ISO dates. Do not add wait or sleep actions. For navigation choose one always-visible footer link and check destination text. Start each in a fresh browser context. Split long flows before saving and repeat any required login in each. For fixed full-screen gates give the body a visible minimum height and keep all controls reachable at 320px.",
     "Browser checks already insert submissions at multiple widths BEFORE tests/kernbox.sql. For any SQL test create a temporary assertion table first, insert your unique fixture next, then assert just that row immediately. Example for an integer primary key, adapt table and column names: " + sqlFixtureExample + " Never assume an empty table or COUNT(*) = 1 over all rows. Do not remove prior data. Preserve every existing test.",
     "Keep original form labels, required fields and the initial empty placeholder on each select (e.g. Bitte wählen). Update existing UI checks to select a nonempty option before submitting. The supported step is " +
       JSON.stringify({ select: "#topic", value: "actual option value" }) +

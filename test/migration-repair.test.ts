@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import { hasJourney, onlyNarrowedLinks, repairBrief } from "../src/server/agents/migration-repair.js";
+import { hasJourney, missingImportChecks, onlyNarrowedLinks, repairBrief } from "../src/server/agents/migration-repair.js";
 import { migrationPrompt } from "../src/shared/migration.js";
 import {Quality} from "../src/server/quality.js";
 import {EventsDb} from "../src/server/db/events-db.js";
@@ -56,4 +56,20 @@ test("Extra repair attempts require a deliberate project limit change",()=>{
     q.save({...q.preferences(),repairLimit:0});
     assert.equal(q.preferences().repairLimit,0);
   } finally {db.close();}
+});
+
+test("Timed imports must finish missing checks before freezing test definitions",()=>{
+  const scope=[{path:"/"},{path:"/form",trapTiming:true}];
+  const load=(file:string)=>{throw Object.assign(Error(file),{code:"ENOENT"});};
+  assert.deepEqual(missingImportChecks([{path:"/"}],load),[]);
+  assert.equal(missingImportChecks(scope,load).length,3);
+  assert.throws(()=>missingImportChecks(scope,()=>{throw Error("Unsafe workspace file.");}),/Unsafe/);
+  const read=(plans:unknown)=>(file:string)=>file==="ui-checks.json"?JSON.stringify(plans):"check";
+  const fill={fill:"#name",value:"Test"},click={click:"#send"},success={visible:"#thanks"};
+  for (const steps of [[],[fill,click],[click,fill,success]]) {
+    assert.match(missingImportChecks(scope,read([{path:"/"},{path:"/form",steps}])).join(" "),/click submit/);
+  }
+  const submit={path:"/form/",steps:[fill,click,success]};
+  assert.match(missingImportChecks(scope,read([submit])).join(" "),/missing paths/);
+  assert.deepEqual(missingImportChecks(scope,read([{path:"/"},submit])),[]);
 });

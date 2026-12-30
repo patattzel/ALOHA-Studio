@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.4] - 2026-12-30
+
+- Support Antigravity edits that contain multiple replacements in one file. Match every change in both argument copies and the ordered diffs before granting a single use.
+- Split migration of forms into server handling, browser interaction, Lua tests, SQL tests and browser journeys. Ask for missing tests before locking the draft for repair.
+- Prevent an absent test plan from being treated as a successful check of a timed contact form in a fresh multi-page import.
+
 ## [0.21.3] - 2026-12-30
 
 - Give Antigravity a focused repair brief with the failed route, browser step, previous edits and obstructing controls. Keep earlier layout findings when a later click fails.

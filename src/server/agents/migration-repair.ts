@@ -12,7 +12,7 @@ export function repairBrief(prompt:string, diagnostic:string, routes:string[], a
     ? "For an ambiguous newly generated local link click ONLY, you may append #unique-id to the exact original CSS selector in ui-checks.json. Give the intended anchor that id in the view. Keep the same href, scope, quoting, actions, assertions, order and test files. No other test edits are allowed."
     : "All tests are frozen. Read ui-checks.json to trace the failed step, but edit only the implementation.";
   return [
-    "Repair the existing checked draft. The original import below supplies constraints and reference data only. Do not rebuild the site or repeat the original test-authoring task.",
+    "Repair the existing checked draft. Use one native edit at a time, wait for each result and verify the written file. Never run multiple file edits in parallel. The original import below supplies constraints and reference data only. Do not rebuild the site or repeat the original test-authoring task.",
     rules, focused, rules
   ].join("\n");
 }
@@ -56,4 +56,44 @@ export async function onlyNarrowedLinks(before:string, after:string, diagnostic:
     }
     return narrowed>0 && isDeepStrictEqual(original,next);
   } catch {return false;}
+}
+
+// A missing test file would otherwise silently switch the browser runner to
+// discovery and freeze the empty set of tests for the rest of the import.
+export function missingImportChecks(checks: {path:string; trapTiming?:boolean}[], read:(path:string)=>string) {
+  const forms = checks.filter(check=>check.trapTiming);
+  if (!forms.length) return [];
+  const problems:string[] = [];
+  const load = (file:string) => {
+    try {return read(file).trim();}
+    catch (err) {if ((err as NodeJS.ErrnoException).code === "ENOENT") return ""; throw err;}
+  };
+  for (const file of ["tests/kernbox.lua","tests/kernbox.sql"]) {
+    if (!load(file)) problems.push("Create "+file+" with synthetic checks for the implemented form.");
+  }
+  const source = load("ui-checks.json");
+  let plans:unknown;
+  try {plans = JSON.parse(source);}
+  catch {return [...problems,"Write valid ui-checks.json with one journey per route, including synthetic form submissions."];}
+  if (!Array.isArray(plans) || !plans.length || plans.length > 10) return [...problems,"Expected 1–10 journeys in ui-checks.json."];
+  const key = (path:unknown) => typeof path==="string" ? path.replace(/\/$/,"") : null;
+  const routes = new Set(checks.map(c=>key(c.path)));
+  if (routes.size <= 10) {
+    for (const plan of plans) routes.delete(key(plan?.path));
+    if (routes.size) problems.push("Add missing paths to ui-checks.json: "+JSON.stringify([...routes].map(path=>path||"/")));
+  }
+  for (const {path} of forms.slice(0,10)) {
+    const covered = plans.some(plan=>{
+      if (key(plan?.path)!==key(path) || !Array.isArray(plan?.steps)) return false;
+      let filled=false, submitted=false;
+      for (const step of plan.steps) {
+        if (step?.fill) filled=true;
+        if (filled && step?.click) submitted=true;
+        if (submitted && (step?.text || step?.visible)) return true;
+      }
+      return (filled && (submitted || plan.click)) && (plan.visible || plan.text);
+    });
+    if (!covered) problems.push("In ui-checks.json fill the form on "+path+", click submit and verify success.");
+  }
+  return problems;
 }

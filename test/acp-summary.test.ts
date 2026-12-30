@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAlohaPlatform } from "../src/server/index.js";
@@ -405,4 +405,87 @@ test("agy edit_file treats Target as CSS text only for matching native arguments
     {rawInput: {...call.rawInput, Target: {path: "../outside"}}}
   ]) assert.equal(allowed(mismatch), false, JSON.stringify(mismatch));
   assert.equal(isAcpPermissionAllowed({toolCall: call, path: other.args.Path}, root), false);
+});
+
+test("agy edit_file batch requires matching per-edit diffs in order for a single local file", t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-batch-")));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const edits = [
+    {Target: ".old {}", Replacement: ""},
+    {Target: 'content: "\\2192"', Replacement: 'content: "$&\\2191"'}
+  ];
+  const request = (file = "static/app.css") => {
+    const path = join(root, file);
+    return {
+      sessionUpdate:"tool_call", toolCallId:"native", status:"pending",
+      name:"edit_file", kind:"edit", title:"File " + file, locations:[{path}],
+      args:{Path:path, Edits:edits},
+      rawInput:{Edits:edits.map(({Target, Replacement}) => ({Replacement, Target})), Path:path},
+      content:edits.map(({Target, Replacement}) => ({type:"diff", path, oldText:Target, newText:Replacement}))
+    };
+  };
+  const call = request(), path = call.args.Path, [first, last] = call.content;
+  const allowed = (override:object) => isAcpPermissionAllowed({toolCall:{...call, ...override}}, root);
+  mkdirSync(join(root, "static"));
+  writeFileSync(path, edits.map(e => e.Target).join("\n"));
+  assert.ok(allowed({}));
+  const other = request("other.css");
+  writeFileSync(other.args.Path, "other");
+  symlinkSync(join(root, "static"), join(root, "linked"));
+  symlinkSync(path, join(root, "symlink.css"));
+  for (const file of ["../outside", "linked/app.css", "symlink.css", "static",
+                      ".git/config", "data/site.db", "uploads/app.css"]) {
+    assert.equal(allowed(request(file)), false, file);
+  }
+  assert.equal(isAcpPermissionAllowed({toolCall:call, path:other.args.Path}, root), false);
+  for (const mismatch of [
+    {name:"other"}, {kind:"read"}, {title:other.title}, {command:"no"}, {unsandboxed:true},
+    {args:undefined}, {rawInput:undefined}, {args:other.args}, {rawInput:other.rawInput},
+    {rawInput:{...call.rawInput, Edits:[...edits].reverse()}}, {args:{...call.args, Target:"extra"}},
+    {locations:[]}, {locations:other.locations}, {locations:[...call.locations, ...other.locations]},
+    {content:[]}, {content:[first]}, {content:[last, first]}, {content:[first, last, last]},
+    {content:[first, other.content[1]]}, {content:[first, {...last, type:"text"}]},
+    {content:[first, {...last, path:"../outside"}]}, {content:[first, {...last, command:"no"}]},
+    {content:[first, {...last, oldText:"different"}]}, {content:[first, {...last, newText:"different"}]},
+  ]) assert.equal(allowed(mismatch), false, JSON.stringify(mismatch));
+  for (const Edits of [
+    null, [edits[0], null], [edits[0], {...edits[1], command:"no"}], [edits[0], {...edits[1], Path:path}],
+    [edits[0], {...edits[1], Target:{path}}], [edits[0], {...edits[1], Replacement:false}]
+  ]) assert.equal(allowed({args:{Path:path, Edits}, rawInput:{Path:path, Edits}}), false, JSON.stringify(Edits));
+  for (const count of [0, 65]) {
+    const args = {Path:path, Edits:Array(count).fill(edits[0])};
+    assert.equal(allowed({args, rawInput:args, content:Array(count).fill(first)}), false);
+  }
+  linkSync(path, join(root, "alias.css"));
+  assert.equal(allowed({}), false);
+});
+
+test("agy batch gets allow_once in an editing turn and reject_once during a review", async t => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "agy-permission-")));
+  t.after(() => rmSync(cwd, {recursive:true, force:true}));
+  writeFileSync(join(cwd, "app.lua"), "return {a=1,b=2}");
+  const script = agent.replace('if (method === "session/prompt") {', `
+    if (method === "session/prompt") {
+      global.promptId = id;
+      const path = process.cwd() + "/app.lua";
+      const args = {Path:path,Edits:[{Target:"a=1",Replacement:"a=3"},{Target:"b=2",Replacement:"b=4"}]};
+      const content = args.Edits.map(e=>({type:"diff",path,oldText:e.Target,newText:e.Replacement}));
+      return send({id:"batch",method:"session/request_permission",params:{
+        toolCall:{name:"edit_file",kind:"edit",title:"File app.lua",locations:[{path}],args,rawInput:args,content},
+        options:[{kind:"allow_once",optionId:"once"},{kind:"reject_once",optionId:"deny"}]
+      }});
+    }
+    if (id === "batch") {
+      const answer = JSON.parse(line).result.outcome;
+      if (answer.outcome !== "selected") process.exit(2);
+      update("agent_message_chunk", {content:{type:"text", text:answer.optionId}});
+      return send({id:global.promptId,result:{stopReason:"end_turn"}});
+  `);
+  for (const images of [undefined, []]) {
+    const result = await runAcpSession({command:process.execPath, args:["-e", script],
+      cwd, env:{}, prompt:"Check the draft", images, timeoutMs:4000});
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.assistantText, images ? "deny" : "once");
+    assert.equal(result.failedWrites, undefined);
+  }
 });

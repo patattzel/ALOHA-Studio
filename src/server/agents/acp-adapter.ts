@@ -58,6 +58,11 @@ function sessionPrompt(opts: AcpRunOptions): string {
   ].join("\n");
 }
 
+function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
 export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boolean {
   if (!params || typeof params !== "object") return false;
   const p = params as { path?:unknown; toolCall?:{name?:unknown; kind?:unknown; title?:unknown; locations?:unknown; args?:unknown; rawInput?:unknown; content?:unknown} };
@@ -80,37 +85,49 @@ export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boole
       if (normalized === "emptyfile" && typeof value === "boolean") continue;
       if (/command|^cmd$|^argv$|^args$|^interpreter$|script|shell|terminal|executable|unsandboxed|bypass/.test(normalized)) return false;
       if (/path$|file$|^target$|^uri$|^cwd$|^directory$|^destination$|^source$/.test(normalized)) candidates.push(value);
-      if (/paths$|files$/.test(normalized) || !collect(value, depth+1)) return false;
+      // Native batches must go through the ordered diff check, never this fallback.
+      if (key === "Edits" || /paths$|files$/.test(normalized) || !collect(value, depth+1)) return false;
     }
     return true;
   };
   if (p.path !== undefined) candidates.push(p.path);
+  // agy uses Target for the old text. Require an exact, ordered match
+  // between both argument copies and the per-edit diffs for one file.
+  let batch = false;
   if (call.name === "edit_file") {
-    // agy 1.6.6 uses Target for the old text. Only treat it as text when
-    // both argument copies and the single-file diff agree exactly.
-    const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
-      !!value && typeof value === "object" && !Array.isArray(value) &&
-      Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-    const keys = ["Path", "Target", "Replacement"];
     const { args, rawInput, locations, content, ...metadata } = call;
-    if (call.kind !== "edit" || !collect(metadata) || !exact(args, keys) || !exact(rawInput, keys) ||
-        keys.some(key => typeof args[key] !== "string" || args[key] !== rawInput[key]) ||
-        !Array.isArray(locations) || locations.length !== 1 || !exact(locations[0], ["path"]) ||
-        !Array.isArray(content) || content.length !== 1 ||
-        !exact(content[0], ["type", "path", "oldText", "newText"])) return false;
-    const path = args.Path, diff = content[0];
+    const batchKeys = ["Path", "Edits"];
+    batch = exact(args, batchKeys);
+    const keys = batch ? batchKeys : ["Path", "Target", "Replacement"];
+    if (call.kind !== "edit" || !collect(metadata) ||
+        !exact(args, keys) || !exact(rawInput, keys) || args.Path !== rawInput.Path ||
+        !Array.isArray(locations) || locations.length !== 1 || !exact(locations[0], ["path"])) return false;
+    const path = args.Path;
     if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path ||
         call.title !== "File " + relative(repoRoot, path) || locations[0].path !== path ||
-        diff.type !== "diff" || diff.path !== path ||
-        diff.oldText !== args.Target || diff.newText !== args.Replacement) return false;
-    if (candidates.some(other => other !== path)) return false;
+        candidates.some(other => other !== path)) return false;
+    const edits = batch ? args.Edits : [args];
+    const copies = batch ? rawInput.Edits : [rawInput];
+    if (!Array.isArray(edits) || !edits.length || edits.length > 64 ||
+        !Array.isArray(copies) || copies.length !== edits.length ||
+        !Array.isArray(content) || content.length !== edits.length) return false;
+    const editKeys = batch ? ["Target", "Replacement"] : keys;
+    for (const [i, edit] of edits.entries()) {
+      const copy = copies[i], diff = content[i];
+      if (!exact(edit, editKeys) || !exact(copy, editKeys) ||
+          !exact(diff, ["type", "path", "oldText", "newText"]) ||
+          typeof edit.Target !== "string" || typeof edit.Replacement !== "string" ||
+          edit.Target !== copy.Target || edit.Replacement !== copy.Replacement ||
+          diff.type !== "diff" || diff.path !== path ||
+          diff.oldText !== edit.Target || diff.newText !== edit.Replacement) return false;
+    }
     candidates.push(path);
-  } else if (!collect(call.locations) || !collect(call.args) || !collect(call.rawInput) || !candidates.length) {
-    return false;
-  }
-  // A diff may name another target. It cannot by itself authorize a call.
-  if (Array.isArray(call.content)) {
-    for (const item of call.content) if (item?.type === "diff") candidates.push(item.path);
+  } else {
+    if (!collect(call.locations) || !collect(call.args) || !collect(call.rawInput) || !candidates.length) return false;
+    // A diff may name another target. It cannot by itself authorize a call.
+    if (Array.isArray(call.content)) {
+      for (const item of call.content) if (item?.type === "diff") candidates.push(item.path);
+    }
   }
   if (candidates.length > 64) return false;
   const root = resolve(repoRoot);
@@ -124,7 +141,9 @@ export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boole
       if ([".git","data","uploads"].includes(component.toLowerCase())) return false;
       part = resolve(part, component);
       try {
-        if (lstatSync(part, {throwIfNoEntry:false})?.isSymbolicLink()) return false;
+        const stat = lstatSync(part, {throwIfNoEntry:false});
+        if (stat?.isSymbolicLink()) return false;
+        if (batch && stat && part === abs && (!stat.isFile() || stat.nlink !== 1)) return false;
       } catch { return false; }
     }
   }

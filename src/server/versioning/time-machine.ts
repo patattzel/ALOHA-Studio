@@ -939,9 +939,9 @@ export class TimeMachine {
     return abs;
   }
 
-  readRepoFile(relPath: string): string {
+  readRepoFile(relPath: string, maxBytes?: number): string {
     const abs = this.resolveSafeRepoPath(relPath);
-    return readRepoEntry(this.options.appRepoDir, abs).toString("utf8");
+    return readRepoEntry(this.options.appRepoDir, abs, maxBytes).toString("utf8");
   }
 
   async writeRepoFileChecked(opts: {

@@ -562,7 +562,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       const title=p.body.match(/^Title: ([^\n]{1,160})$/m)?.[1];
       if (!checks.some(c=>c.path===route))
         checks.push({path: route, schemas, ...(title ? {title}:{}), robots, trap, menu: menu && route === "/",
-          ...(trapLabel ? {trapLabel}:{}), ...(trapSource?.trapTiming ? {trapTiming:true}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
+          ...(rendersForm(p) ? {form:true}:{}), ...(trapLabel ? {trapLabel}:{}), ...(trapSource?.trapTiming ? {trapTiming:true}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
           ...(player ? {player,playerUrls:p.externalLinks.filter(l=>l.kind==="player").map(l=>l.url)}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
           ...(p.inheritHeading.length ? {inheritHeading:p.inheritHeading.slice(0,8)}:{}), ...(shape.length ? {schemaShape:shape}:{})});
     }

@@ -15,30 +15,49 @@ export async function unavailableRoutes(socket: string, checks: MigrationCheck[]
 export function migrationStages(checks: MigrationCheck[]) {
   const paths = Array.from(new Set(checks.map(c=>c.path)));
   if (paths.length < 4 || checks.some(c=>c.gate)) return [];
+  const forms = new Set(checks.filter(c => c.form || c.trap || c.trapLabel || c.trapTiming).map(c => c.path));
   const timed = new Set(checks.filter(c => c.trapTiming).map(c => c.path));
+  const backend = [
+    "Wire approved forms to local POST handlers. Validate _csrf, fields, required consent and spam traps before any write or notification. Preserve input on errors. Confirm only a successful save.",
+    ...(timed.size ? ["For form_start on "+JSON.stringify([...timed])+", reject premature posts server-side. Respect the specified minimum (default 4 seconds)."] : []),
+    "For storage create matching SQLite and PostgreSQL columns and keys idempotently. Preserve data. Use SQL NULL for absent nullable fields. Bind creation timestamps explicitly as UTC with os.date('!%Y-%m-%dT%H:%M:%SZ') for transfer to TIMESTAMPTZ."
+  ].join(" ");
+  const browser = [
+    "Match each approved form's action, _csrf, field names and error and success states to the actual POST handler. Keep unconfigured forms inactive.",
+    ...(timed.size ? ["On "+JSON.stringify([...timed])+" capture valid FormData first, prevent duplicates and wait only the remaining time since opening before sending once. Match the server minimum (default 4 seconds). Show progress after 650 ms. Clear timers and unlock on completion."] : [])
+  ].join(" ");
+  const luaTests = "Test validation and synthetic inserts with and without optional values and the UTC suffix in standalone LuaJIT. Mock both database dialects." +
+    (timed.size ? " Test immediate rejection for form_start and acceptance after the minimum without sleeping." : "");
+  const sqlTests = "Test SQLite storage with and without optional values. Browser rows already exist. Immediately assert only your own synthetic row after each insert.";
   const coverage = paths.length <= 10
     ? "Give each listed path its own ui-checks.json entry where space permits, even if linked elsewhere."
     : "Prioritize home and interactive routes in ui-checks.json. Reach remaining paths via local links and assert their headings.";
+  const journeys = [
+    coverage,
+    "Keep at most 10 journeys. For static pages use top-level path, visible and page-specific text. Exercise navigation and enabled forms at all six widths. Scope each click to one visible target. Show a field error, then submit valid synthetic data including required selects and consent.",
+    ...(timed.size ? ['For delayed forms check progress or success, then success alone. Adapt these selectors to the view: {"visible":"#form-progress, #form-success"} then {"visible":"#form-success"}.'] : []),
+    "Verify success and reset where offered. Summarize the migration and limitations."
+  ].join(" ");
+  // Keep each test file independent of rejected view edits and of each other.
+  const finish = forms.size ? [
+    ["Connecting form backend", "Edit only app.lua and required Lua modules. Read the form views for "+JSON.stringify([...forms])+" first. "+backend],
+    ["Connecting browser forms", "Edit only the form views and local JavaScript for "+JSON.stringify([...forms])+". Read the handlers first. "+browser],
+    ["Testing form logic", "Edit only tests/kernbox.lua. Read the implemented handlers and storage code first. "+luaTests],
+    ["Testing form storage", "Edit only tests/kernbox.sql. Read the actual schema first. "+sqlTests],
+    ["Writing browser journeys", "Edit only ui-checks.json. Read app.lua and all views to verify routes and selectors. Report missing implementation separately. "+journeys]
+  ] : [
+    ["Connecting forms and data", backend+" "+browser+" For approved storage add tests in tests/kernbox.lua and tests/kernbox.sql. "+luaTests+" "+sqlTests],
+    ["Checking site coverage", "Read app.lua and all views. Complete missing routes, assets, metadata, navigation and 404 handling. "+journeys]
+  ];
   const steps = [
-    ["Building shared layout", "Implement shared files ONLY: app.lua GET routes (list below), reusable metadata, layout, responsive navigation and CSS. At 320–768px give standalone actions, header and footer links, menu toggles and checkbox labels at least 44px of clickable height and width. Use inline-flex with wrapping where appropriate. Keep form controls clear of sticky headers. Use render names matching the per-page filenames. Leave page templates, storage and tests to the following turns."],
+    ["Building shared layout", "Implement shared files ONLY: app.lua GET routes (list below), 404 handling, reusable metadata, layout, responsive navigation and CSS. Remove starter content and fix overlapping mobile links. At 320–768px give standalone actions, header and footer links, menu toggles and checkbox labels at least 44px of clickable height and width. Use inline-flex with wrapping where appropriate. Keep the header in normal flow (no sticky or fixed positioning) so it never covers breadcrumbs, anchors or form controls on long pages. Hide collapsed mobile navigation with display:none across mobile breakpoints, including its links. Verify that opening the menu restores the links and closing removes them from keyboard navigation. Use render names matching the per-page filenames. Leave page templates, storage and tests to the following turns."],
     ...paths.map((path,i)=>["Building page "+(i+1)+"/"+paths.length+" "+path,
-      "Implement ONLY the complete page for "+path+". Read app.lua and layout first. Write its full view and necessary page metadata. Preserve shared interfaces and all other pages. Keep form controls, _csrf, field errors and stable selectors. The next phase implements storage." +
+      "Implement ONLY the complete page for "+path+". Read app.lua and layout first. Write its full view and necessary page metadata. Verify routes and assets. Preserve shared interfaces and all other pages. Keep form controls, _csrf, field errors and stable selectors. Leave storage and tests to later turns." +
       (timed.has(path) ? " After the empty offscreen trap render an enabled hidden form_start with fresh server epoch milliseconds." : "")]),
-    ["Connecting forms and data", [
-      "Wire approved forms to local POST handlers. Validate _csrf, fields, required consent and spam traps before any write or notification. Preserve input on errors. Confirm only a successful save.",
-      ...(timed.size ? ["For form_start on "+JSON.stringify([...timed])+", reject premature posts server-side. Respect the specified minimum (default 4 seconds). Capture valid FormData first, prevent duplicates and wait only the remaining time since opening before sending once. Show progress after 650 ms. Clear timers and unlock on completion. Test immediate rejection."] : []),
-      "For storage create matching SQLite and PostgreSQL columns and keys idempotently. Preserve data. Use SQL NULL for absent nullable fields. Bind creation timestamps explicitly as UTC with os.date('!%Y-%m-%dT%H:%M:%SZ') for transfer to TIMESTAMPTZ. Test synthetic inserts with and without optional values and the UTC suffix in tests/kernbox.lua and tests/kernbox.sql."
-    ].join(" ")],
-    ["Checking site coverage", [
-      "Read app.lua and all views. Complete missing routes, assets, metadata, navigation and 404 handling. Remove starter content and fix overlapping mobile links. Preserve all existing tests.",
-      coverage,
-      "Keep at most 10 journeys. For static pages use top-level path, visible and page-specific text. Exercise navigation and enabled forms at all six widths. Scope each click to one visible target. Show a field error, then submit valid synthetic data including required selects and consent.",
-      ...(timed.size ? ['For delayed forms check progress or success, then success alone. Adapt these selectors to the view: {"visible":"#form-progress, #form-success"} then {"visible":"#form-success"}.'] : []),
-      "Verify success and reset where offered. Summarize the migration and limitations."
-    ].join(" ")]
+    ...finish
   ];
   return steps.map(([label,task],i)=>({label, page:paths[i-1] as string|undefined, instruction:
-    "\nStudio is coordinating this migration in separate editing turns. This is step "+(i+1)+" of "+steps.length+". Only perform this step. Inspect the existing work first and verify written files with native tools. For long files write smaller sections and check the result. Do not run commands or publish. Required public routes: "+JSON.stringify(paths)+".\n"+task}));
+    "\nStudio is coordinating this migration in separate editing turns. This is step "+(i+1)+" of "+steps.length+". Only perform this step. Preserve all existing tests. Inspect existing work first. Make one native edit at a time, one file per call. Never batch or parallelize tool calls. Wait for each result and read back the file before the next edit. Use small edits for long files. If denied, report the blocked edit and continue independent work separately. Do not run commands or publish. Required public routes: "+JSON.stringify(paths)+".\n"+task}));
 }
 
 // Restrict a page turn to the selected route plus all shared components.

@@ -1,4 +1,4 @@
-import { hasJourney, onlyNarrowedLinks, repairBrief } from "./migration-repair.js";
+import { hasJourney, missingImportChecks, onlyNarrowedLinks, repairBrief } from "./migration-repair.js";
 import { migrationStages, ndjsonStream, pageBrief, repairInstruction } from "./migration-plan.js";
 import { editorial } from "./editorial.js";
 import { insightBrief, insightNotice } from "../insights.js";
@@ -865,6 +865,22 @@ export class AgentOrchestrator {
               JSON.stringify(filesToCheck)+". Read the files first. Finish missing changes using smaller native edits. Respect denied permissions, do not attempt to circumvent them. Confirm file contents and preserve unrelated work.",false,phase.page);
             if (partial) break;
           }
+        }
+        if (mayNarrow && steps.length && !attempt && !partial) {
+          const pending = () => missingImportChecks(input.migrationChecks!,file=>tm.readRepoFile(file,1024*1024));
+          let missing = pending();
+          while (missing.length && writeRetries > 0) {
+            writeRetries--;
+            stage("Completing missing migration tests");
+            this.emitCard(run.id,"gate","Completing missing migration tests",missing.join(" "));
+            this.deps.quality.reserveCall();
+            await generate("\nComplete the missing tests only. Use one native file tool at a time. Preserve all existing checks. Read matching implementation files first. "+
+              "Use standalone LuaJIT and SQLite for the two storage tests. Use step keys fill/value, select/value, click, visible and text in browser tests. "+
+              missing.join(" "),false);
+            missing = pending();
+            if (partial) break;
+          }
+          if (missing.length) throw Error("Import coverage incomplete. "+missing.join(" "));
         }
         // Copying the selected originals is Studio's work. A clean import needs
         // at least one agent edit before testing, repairing or saving the tree.

@@ -752,6 +752,7 @@ test("Faithful plans retain scroll, footer, player, labels and structured arrays
   const report=await inspectArchive(zip);
   const c=report.checks?.find(c=>c.path==="/about")!;
   assert.equal(c.trapLabel,"Your site");
+  assert.equal(c.form,true);
   assert.equal(c.trapTiming,undefined);
   const timed = await inspectArchive(fixture(logo,extra.replace("</form>",'<input type="hidden" name="form_start"></form>')));
   assert.equal(timed.checks?.find(c=>c.path==="/about")?.trapTiming,true);

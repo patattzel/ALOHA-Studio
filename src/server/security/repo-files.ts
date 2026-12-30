@@ -32,12 +32,13 @@ export function withRepoEntry<T>(root: string, absolute: string, create: boolean
   }
 }
 
-export function readRepoEntry(root: string, absolute: string) {
+export function readRepoEntry(root: string, absolute: string, maxBytes = Infinity) {
   return withRepoEntry(root, absolute, false, path => {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.nlink !== 1) throw Error("Unsafe workspace file.");
+      if (stat.size > maxBytes) throw Error("Workspace file exceeds the permitted size.");
       return readFileSync(fd);
     } finally { closeSync(fd); }
   });
