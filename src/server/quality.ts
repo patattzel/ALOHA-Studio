@@ -2,7 +2,7 @@ import { brief } from "./agents/history.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentNote, topics, type Evidence, type Notes, type Preferences, type Report } from "../shared/quality.js";
+import { type AgentNote, topics, maxRepairAttempts, type Evidence, type Notes, type Preferences, type Report } from "../shared/quality.js";
 import type { EventsDb } from "./db/events-db.js";
 import { CheckFailure } from "./runtime/kernbox.js";
 
@@ -79,7 +79,7 @@ export class Quality {
     if (
       !Number.isInteger(input.repairLimit) ||
       input.repairLimit < 0 ||
-      input.repairLimit > 2 ||
+      input.repairLimit > maxRepairAttempts ||
       !Number.isInteger(input.dailyCalls) ||
       input.dailyCalls < 0 ||
       input.dailyCalls > 1000 ||

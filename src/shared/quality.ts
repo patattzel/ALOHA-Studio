@@ -1,3 +1,4 @@
+export const maxRepairAttempts = 5;
 export const topics = ["PROJECT", "DESIGN", "ARCHITECTURE", "DECISIONS", "TESTS", "ROADMAP"] as const;
 export type Notes = Record<(typeof topics)[number], string>;
 export interface Preferences {

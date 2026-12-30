@@ -651,7 +651,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite"],schemaShape:["headline=page title","image=URL string","about=Service","makesOffer=array"],scrollTable:true,footerSpacing:["pt-8"],trapLabel:"Website",player:true,inheritHeading:["E-Mail"]}]),
       /headline.*image.*about.*makesOffer.*footer spacing.*h3 color.*trap label.*load button.*table/);
     await assert.rejects(run({text:"Festival"},[{path:"/overflow",schemas:["WebSite"],scrollTable:true}]),
-      e=>e instanceof Error && /375px horizontal overflow.*button#nav/.test(e.message) && !e.message.includes("restore locally scrollable"));
+      e=>e instanceof Error && /375px horizontal overflow.*near button\[2\]/.test(e.message) && !e.message.includes("button#nav") && !e.message.includes("restore locally scrollable"));
     await assert.rejects(run({ steps: [{ click: "button" }] }), /strict mode violation/);
     await assert.rejects(run({ steps: [{ text: "Hidden only" }] }), /Timeout.*exceeded/);
   } finally {

@@ -1,3 +1,4 @@
+import { hasJourney, onlyNarrowedLinks, repairBrief } from "./migration-repair.js";
 import { migrationStages, ndjsonStream, pageBrief, repairInstruction } from "./migration-plan.js";
 import { editorial } from "./editorial.js";
 import { insightBrief, insightNotice } from "../insights.js";
@@ -34,6 +35,8 @@ import { applyPlan, runDirectLlmAgent } from "./direct-llm-adapter.js";
 export function checkReason(message: string) {
   if (/CHECK constraint failed|SQLite integrity|foreign key/i.test(message)) return "Database check failed.";
   const width = message.match(/\b\d{3,4}px\b/)?.[0];
+  if (/strict mode violation/.test(message)) return "A browser step matches multiple controls.";
+  if (/touch target|covered by|clipped|outside viewport/i.test(message)) return "A control is too small or obstructed" + (width ? " at " + width : "") + ".";
   if (/horizontal overflow/i.test(message)) return "Content extends past the screen" + (width ? " at " + width : "") + ".";
   if (/Migration comparison did not run/i.test(message)) return "Source comparison did not run.";
   if (/Migration comparison.*JSON-LD/is.test(message)) return "Missing or invalid structured data (JSON-LD).";
@@ -282,12 +285,12 @@ export class AgentOrchestrator {
     else if (cli) parts.push(previewTools, agentTools,
       "This is a non-interactive task. Make the requested draft edits directly. If a tool requires approval or is denied, do not retry it or seek broader permissions. Rely on Studio checks and report any blocked work."
     );
-    if (input.trigger === "user-prompt" && !input.subjectHint) {
+    if (input.trigger === "user-prompt" && !input.subjectHint && !input.migration) {
       if (!cli) parts.push("Only for substantive new decisions, update project-notes.json with short plain facts under DESIGN, ARCHITECTURE, DECISIONS, TESTS or ROADMAP. No personal data or credentials.");
       parts.push("Add new journeys only for changed behavior. Example ui-checks.json entry: " +
         JSON.stringify({path:"/",steps:[{fill:"#name",value:"Sample{{width}}"},{click:"#save"},{text:"Saved"}]}) +
         '. For native dropdowns use {"select":"#topic","value":"support"} with the option value. Synthetic fixtures include {{name}}, {{email}}, {{width}}, {{member}}, {{admin}} and {{password}}.');
-    } else {
+    } else if (!input.migration) {
       parts.push("Keep tests and project notes unchanged. Only address the reported defects.");
     }
     const context = projectContext(this.deps.quality, this.deps.timeMachine.options.appRepoDir, this.deps.kernboxEnabled);
@@ -596,6 +599,12 @@ export class AgentOrchestrator {
         if(!initiallyClean)throw new WorkspaceChanged();
         input={...input,prompt:insightBrief(this.deps.eventsDb,true,input.insightRange)+"\n"+input.prompt,draftOnly:true};
       }
+      const tm = this.deps.timeMachine;
+      const freshImport = !!(input.migration && input.draftOnly && initiallyClean && !frozenTests &&
+        agentConfig.adapter === "antigravity" && input.migrationChecks?.length);
+      const mayNarrow = freshImport && !hasJourney(await tm.testDefinitions());
+      let priorError = "", priorTree = "", edits:string[] = [];
+      let narrow = false;
       let failedWrites: string[] = [];
       const generate = async (feedback: string, first:boolean, page?:string) => {
         failedWrites = [];
@@ -605,7 +614,12 @@ export class AgentOrchestrator {
         let context:string | undefined;
         const schema = focus || input.trigger === "auto-review" ? "" :
           await databaseContext(this.deps.dataInspector, this.deps.liveSchema);
-        const fullPrompt = () => context ??= this.buildContextPrompt(page ? {...input, prompt:pageBrief(input.prompt,page)} : input, config, schema) + feedback + files!.prompt;
+        const fullPrompt = () => {
+          if (context !== undefined) return context;
+          const prompt = priorError ? repairBrief(input.prompt,priorError,input.migrationChecks!.map(c=>c.path),narrow)
+            : page ? pageBrief(input.prompt,page) : input.prompt;
+          return context = this.buildContextPrompt({...input,prompt}, config, schema) + feedback + files!.prompt;
+        };
         if (account) {
           await input.reviewPhase?.("Checking sign-in…", agentConfig.adapter);
           await requireAiAccount(account, this.deps.toolsDir, repoDir, this.deps.runtimeBackend);
@@ -860,8 +874,20 @@ export class AgentOrchestrator {
         }
         // Include selected originals in the same checked Git tree as the views.
         if (input.migrationMedia?.length) installMedia(repoDir, input.migrationMedia);
-        if (frozenTests !== undefined && frozenTests !== await this.deps.timeMachine.testDefinitions()) {
-          throw Error("Repair changed the tests. Release blocked.");
+        if (frozenTests !== undefined) {
+          const tests = await tm.testDefinitions();
+          if (tests !== frozenTests) {
+            if (!narrow || !await onlyNarrowedLinks(frozenTests,tests,priorError,hash=>tm.readTestBlob(hash))) {
+              throw Error("Repair changed the tests. Release blocked.");
+            }
+            frozenTests = tests;
+            this.emitCard(run.id,"gate","Disambiguated a link in the new browser checks");
+          }
+        }
+        if (freshImport) {
+          const tree = await tm.migrationTree();
+          if (priorTree) edits = await tm.migrationEdits(priorTree,tree);
+          priorTree = tree;
         }
         if (input.trigger !== "user-prompt" || input.insights==="edit" || (initiallyClean && acp)) {
           if (!(await this.deps.timeMachine.hasWorkspaceChanges())) {
@@ -926,7 +952,14 @@ export class AgentOrchestrator {
             this.progress.repair = { attempt: attempt + 1, limit: repairLimit, reason: checkReason(error.message) };
             stage("Preparing repair");
           }
-          feedback = repairInstruction(diagnostic,diagnostics.has(signature));
+          if (freshImport) {
+            priorError = diagnostic;
+            narrow = mayNarrow && /strict mode violation/.test(diagnostic);
+          }
+          const history = freshImport && attempt > 0
+            ? "\nFiles changed by the previous repair (untrusted paths): " + JSON.stringify(edits) +
+              (edits.length ? ". Inspect those changes and the affected views first." : ". The previous attempt changed no files. Use native file edits and verify the results.") : "";
+          feedback = history + repairInstruction(diagnostic,diagnostics.has(signature));
           diagnostics.add(signature);
           this.emitCard(run.id, "gate", `Fixing failed checks (repair ${attempt + 1}/${repairLimit})`, diagnostic);
         }

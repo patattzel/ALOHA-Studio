@@ -47,7 +47,7 @@ Each of up to ten plans gets a fresh browser context at 320, 375, 390, 430, 768 
 
 When an AI account is selected, Studio also sends screenshots of the test pages to its signed-in CLI for a visual review. The screenshots can include static site content and test fixtures. Keep secrets out of test pages. Account usage limits apply. The CLI needs image support. An unavailable account, incomplete review or reported defect blocks publication. The current live site can still restart. This visual check runs independently of the optional source review.
 
-Use **Test draft** in the workspace, then choose **Fix with AI** if a check fails. AI edits can make up to two repair attempts, rerunning checks before release. Terminal edits can also trigger repairs when an account is selected and automatic terminal repair is enabled in Site & Access. Manual publication of a historical checkpoint never rewrites it to pass a check.
+Use **Test draft** in the workspace, then choose **Fix with AI** if a check fails. AI edits default to two repair attempts. Project memory & limits lets an owner choose zero to five. Each attempt counts toward the configured AI call limit. Studio repeats checks before release. For a new draft import with no prior browser test file, a repair may disambiguate a reported duplicate local link by appending a unique ID to the same click selector. All other test definitions remain frozen. Terminal edits can also trigger repairs when an account is selected and automatic terminal repair is enabled in Site & Access. Manual publication of a historical checkpoint never rewrites it to pass a check.
 
 ## Automated Kernbox release checks
 

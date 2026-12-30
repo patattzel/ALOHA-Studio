@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.3] - 2026-12-30
+
+- Give Antigravity a focused repair brief with the failed route, browser step, previous edits and obstructing controls. Keep earlier layout findings when a later click fails.
+- Require unique navigation targets, usable touch areas and checks for delayed forms. Allow a new import to narrow an ambiguous local link selector with an ID while preserving the destination and assertions. Existing tests stay locked.
+- Let owners configure up to five automatic repairs. The default remains two.
+
 ## [0.21.2] - 2026-12-30
 
 - Fix Chrome form submissions in the isolated preview when Studio and Live share a parent domain. Keep cookies separate by Studio session across navigation, JavaScript, HTMX and WebSocket requests.

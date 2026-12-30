@@ -81,15 +81,50 @@ async function serve(route, localRedirect) {
 
 // Serialized into the page by Playwright. Inspect the actual rendered controls,
 // including clipped controls inside a container with no document overflow.
-function measureLayout() {
+function measureLayout(imagesOff = false) {
   const errors = new Set();
   const small = [];
   const root = document.documentElement;
-  if (root.scrollWidth > innerWidth + 1) errors.add("Horizontal overflow " + root.scrollWidth + "px");
+  // Keep a landmark and the last two elements. Use sibling positions (1-based),
+  // never page text, attributes, custom tag names or CSS from the app.
+  const tags = new Set("a article aside button div fieldset figure footer form h1 h2 h3 header img input label li main nav ol p section select span summary svg table tbody td textarea th tr ul video".split(" "));
+  const positions = new WeakMap();
+  const part = el => {
+    const parent = el.parentElement;
+    const tag = tags.has(el.localName) ? el.localName : "element";
+    if (!parent || parent.children.length === 1) return tag;
+    if (!positions.has(el)) Array.from(parent.children).forEach((child,i) => positions.set(child, i+1));
+    return tag + "[" + positions.get(el) + "]";
+  };
+  const label = el => {
+    const parent = el.parentElement;
+    const region = parent?.closest("header,nav,main,aside,form,footer");
+    return (region && region !== parent ? part(region) + "…" : "") +
+      (parent && parent !== document.body ? part(parent) + ">" : "") + part(el);
+  };
+  const sizeOf = box => Math.round(box.width) + "×" + Math.round(box.height);
+  const overhang = (r, box, vertical = false) => (vertical ? ["top","bottom"] : ["left","right"])
+    .map((edge,i) => [edge, Math.ceil((r[edge]-box[edge]) * (i ? 1 : -1))])
+    .filter(([,px]) => px > 0).map(([edge,px]) => edge + " +" + px + "px").join(" ");
+  if (root.scrollWidth > innerWidth + (imagesOff ? 0 : 1)) {
+    // A scrollable table can extend beyond the viewport without widening the page.
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+    let widest = innerWidth, culprit = "";
+    for (let i=0, el; i<2000 && (el=walker.nextNode()); i++) {
+      const box = el.getBoundingClientRect();
+      if (box.right <= widest || box.right > root.scrollWidth + 1 || !box.height) continue;
+      let parent = el.parentElement;
+      while (parent && parent !== document.body && getComputedStyle(parent).overflowX === "visible") parent = parent.parentElement;
+      if (parent !== document.body) continue;
+      widest = box.right;
+      culprit = " near " + label(el) + " (" + sizeOf(box) + ")";
+    }
+    errors.add("Horizontal overflow " + root.scrollWidth + "px (+" + (root.scrollWidth-innerWidth) + "px)" + culprit);
+  }
+  if (imagesOff) return [...errors][0];
   const controls = document.querySelectorAll(
     'a[href],button,select,textarea,input:not([type=hidden]),[role=button],summary,[contenteditable=true]'
   );
-  const label = el => el.localName + (el.id ? "#" + el.id.slice(0, 40) : el.name ? "[name=" + el.name.slice(0, 40) + "]" : "");
   if (controls.length > 1500) errors.add("Too many controls to inspect safely on one page");
   for (const el of [...controls].slice(0, 1500)) {
     const r = el.getBoundingClientRect();
@@ -104,30 +139,36 @@ function measureLayout() {
       const box = container.getBoundingClientRect();
       if (["auto", "scroll"].includes(style.overflowX) && container.scrollWidth > container.clientWidth) scrollable = true;
       if (!scrollable && ["hidden", "clip"].includes(style.overflowX) && (r.right > box.right + 2 || r.left < box.left - 2))
-        errors.add(name + " clipped horizontally by " + label(container));
+        errors.add(name + " clipped horizontally by " + label(container) + " " + overhang(r, box));
       if (["hidden", "clip"].includes(style.overflowY) && (r.top < box.top - 2 || r.bottom > box.bottom + 2))
-        errors.add(name + " clipped vertically by " + label(container));
+        errors.add(name + " clipped vertically by " + label(container) + " " + overhang(r, box, true));
       container = container.parentElement;
     }
-    if (!scrollable && (r.left < -2 || r.right > innerWidth + 2)) errors.add(name + " outside viewport");
+    if (!scrollable && (r.left < -2 || r.right > innerWidth + 2))
+      errors.add(name + " outside viewport " + overhang(r, {left:0, right:innerWidth}));
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (!inline && !scrollable && x >= 0 && x < innerWidth && y >= 0 && y < innerHeight) {
       const top = document.elementFromPoint(x, y);
-      if (top && !el.contains(top) && !top.contains(el) && !Array.from(el.labels ?? []).some(label => label.contains(top))) errors.add(name + " covered by " + label(top));
+      if (top && !el.contains(top) && !top.contains(el) && !Array.from(el.labels ?? []).some(label => label.contains(top))) {
+        let blocker = top;
+        while (blocker && !["fixed","sticky"].includes(getComputedStyle(blocker).position)) blocker = blocker.parentElement;
+        errors.add(name + " covered by " + (blocker ? getComputedStyle(blocker).position + " " + label(blocker) : label(top)) +
+          " at " + Math.round(x) + "," + Math.round(y));
+      }
     }
     if (innerWidth <= 768 && !inline) {
       // Include the associated label in the tappable area of a checkbox/radio.
-      const target = el.matches('input[type="checkbox"],input[type="radio"]') && el.labels?.[0]
-        ? el.labels[0].getBoundingClientRect() : r;
+      const associated = el.matches('input[type="checkbox"],input[type="radio"]') && el.labels?.[0];
+      const target = associated ? associated.getBoundingClientRect() : r;
       const size = Math.min(target.width, target.height);
-      const detail = name + " " + Math.round(target.width) + "×" + Math.round(target.height);
+      const detail = name + (associated ? " via " + label(associated) : "") + " " + sizeOf(target);
       if (size < 44) small.push(detail);
       // WCAG 2.5.8 permits small, well-spaced targets. Reject very small or crowded controls.
       if (size < 18 || (size < 24 && [...controls].some(other => {
         if (other === el || !other.checkVisibility()) return false;
         const b = other.getBoundingClientRect();
         return b.width && b.height && Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom)) < 12;
-      }))) errors.add("Touch target too small: " + detail);
+      }))) errors.add("Touch target too small: " + detail + (size < 18 ? "" : " crowded") + " (aim 44×44)");
     }
   }
   const textRects = [];
@@ -152,14 +193,15 @@ function measureLayout() {
           const width = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left);
           const height = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top);
           if (width > 8 && height > Math.min(box.height, other.box.height) * 0.45)
-            errors.add(label(el) + " text overlaps " + label(other.el));
+            errors.add(label(el) + " text overlaps " + label(other.el) + " " + sizeOf({width, height}));
         }
         textRects.push({ box, el });
       }
     }
     if (style.textOverflow === "ellipsis" || (style.webkitLineClamp && style.webkitLineClamp !== "none")) continue;
     if ((["hidden", "clip"].includes(style.overflowX) && el.scrollWidth > el.clientWidth + 2) ||
-        (["hidden", "clip"].includes(style.overflowY) && el.scrollHeight > el.clientHeight + 2)) errors.add(label(el) + " text clipped");
+        (["hidden", "clip"].includes(style.overflowY) && el.scrollHeight > el.clientHeight + 2))
+      errors.add(label(el) + " text clipped " + el.scrollWidth + "×" + el.scrollHeight + " in " + el.clientWidth + "×" + el.clientHeight);
   }
   return { errors: [...errors].slice(0, 8), small: small.slice(0, 4) };
 }
@@ -268,12 +310,39 @@ async function sampleScreenshots() {
   } finally { await sampler.close(); }
 }
 
+// Only an independently reviewed timing field warrants waiting past the
+// anti-spam interval. Leave navigation and unrelated journeys at four seconds.
+const routePath = path => path.split(/[?#]/, 1)[0].replace(/\/$/, "") || "/";
+const timedRoutes = new Set(expected.filter(c => c.trapTiming === true).map(c => routePath(c.path)));
+const stepTimeout = path => timedRoutes.has(routePath(path)) ? 8000 : 4000;
+function diagnosticPath(path) {
+  const route = path.split(/[?#]/, 1)[0];
+  return /^\/[\w./-]{0,139}$/.test(route) ? route : "(local route)";
+}
+const publicLink = /^(?:(?:header|main|section|article|footer|nav|aside|div|ul|li) *[> ] *){0,4}a\[href=(["'])\/(?!\/)[\w./-]{0,99}\1\]$/;
+
+// Never forward a Playwright call log. It can include DOM fragments, selectors,
+// filled values and the entire text of an overlay intercepting a tap.
+class CheckIssue extends Error {}
+function safeReason(error) {
+  if (error instanceof CheckIssue) return error.message;
+  if (error.message.includes("strict mode violation")) return "strict mode violation (multiple matches)";
+  if (error.name === "TimeoutError") {
+    const reason = error.message.includes("intercepts pointer events") ? " (covered by another element)"
+      : error.message.includes("element is not enabled") ? " (disabled)"
+      : error.message.includes("element is not visible") ? " (hidden)" : "";
+    return "Timeout " + (/Timeout (\d+ms) exceeded/.exec(error.message)?.[1] ?? "") + " exceeded" + reason;
+  }
+  if (/invalid selector|while parsing .*selector/i.test(error.message)) return "invalid selector";
+  return "Browser action failed";
+}
+
 // This check submits two synthetic values only to the disposable test app.
 // Never navigate to a URL supplied by the model outside the guarded socket,
 // run page scripts, take screenshots or print the code or browser diagnostics.
 async function rehearseGate({code, path}) {
   if (!socketPath.endsWith("/checks/test.sock") || !/^[1-9]\d{3}$/.test(code) ||
-      !/^\/[\w-]+(?:\/[\w-]+)*\/$/.test(path)) throw Error("Invalid private gate check");
+      !/^\/[\w-]+(?:\/[\w-]+)*\/$/.test(path)) throw new CheckIssue("Invalid private gate check");
   const context = await browser.newContext({ javaScriptEnabled:false, serviceWorkers:"block", acceptDownloads:false });
   let failure = "protect the imported subpage before login";
   try {
@@ -312,7 +381,7 @@ async function rehearseGate({code, path}) {
       const value = correct ? code : (code[0] === "1" ? "2" : "1") + code.slice(1);
       allowPost = true;
       const [submitted] = await Promise.all([
-        page.waitForNavigation({ waitUntil:"domcontentloaded" }),
+        page.waitForNavigation({ waitUntil:"domcontentloaded", timeout:stepTimeout("/") }),
         page.evaluate(value => {
           const fields = [...document.querySelectorAll('form input[inputmode="numeric"],form input[type="password"]')];
           const form = fields[0]?.form;
@@ -335,7 +404,7 @@ async function rehearseGate({code, path}) {
       throw Error();
     console.log("PASS Private gate rehearsal");
   } catch {
-    throw Error("Migration comparison failed. " + failure);
+    throw new CheckIssue("Migration comparison failed. " + failure);
   } finally { await context.close(); }
 }
 
@@ -347,9 +416,19 @@ async function audit(width, plan, discover) {
   });
   const failures = new Set();
   const warnings = new Set();
-  const metrics = {width, path:plan.path.slice(0,120), ms:0, bytes:0, warnings:[], controls:0, steps:0, fields:0};
+  const metrics = {width, path:diagnosticPath(plan.path).slice(0,120), ms:0, bytes:0, warnings:[], controls:0, steps:0, fields:0};
   pages.push(metrics);
-  let page, socketFailure;
+  let page, socketFailure, action, link;
+  const atRoute = message => {
+    const url = new URL(page.url());
+    const current = diagnosticPath(url.pathname);
+    return url.origin === origin && current !== diagnosticPath(plan.path) ? "on " + current + " " + message : message;
+  };
+  const perform = async (kind, run) => {
+    action = "step " + (++metrics.steps) + " " + kind;
+    await run();
+    action = undefined;
+  };
   try {
     await context.routeWebSocket("**/*", ws => ws.close());
     await context.route("**/*", route => serve(route).catch(error => {
@@ -362,7 +441,7 @@ async function audit(width, plan, discover) {
     }));
     page = await context.newPage();
     page.setDefaultTimeout(4000);
-    page.on("pageerror", err => failures.add(err.name));
+    page.on("pageerror", err => failures.add(["TypeError","ReferenceError","SyntaxError","RangeError"].includes(err.name) ? err.name : "Page script error"));
     page.on("requestfailed", req => failures.add("Failed " + req.resourceType()));
     let denialRequest;
     page.on("response", res => {
@@ -375,15 +454,15 @@ async function audit(width, plan, discover) {
     metrics.ms = Date.now() - start;
     if (metrics.ms > 2000) warnings.add("Load above 2 seconds");
     const steps = plan.steps ?? [];
-    if (!Array.isArray(steps) || steps.length > 30) throw Error("Expected up to 30 steps");
+    if (!Array.isArray(steps) || steps.length > 30) throw new CheckIssue("Expected up to 30 steps");
+    page.setDefaultTimeout(stepTimeout(plan.path));
     // A leading visibility assertion marks readiness for apps that fetch their initial data.
     // Desktop and mobile navigation can coexist in the DOM. Find a visible
     // match before choosing the first element, including during hydration.
     const expectVisible = locator => locator.filter({ visible: true }).first().waitFor({ state: "visible" });
     const ready = steps[0]?.visible && !steps[0].click && !steps[0].fill && !steps[0].select;
     if (ready) {
-      await expectVisible(page.locator(steps[0].visible));
-      metrics.steps++;
+      await perform("visible", () => expectVisible(page.locator(steps[0].visible)));
     }
     const audit = await page.evaluate(() => {
       const issues = [];
@@ -422,39 +501,44 @@ async function audit(width, plan, discover) {
     metrics.controls = audit.controls;
     if (audit.bytes > 2*1024*1024) warnings.add("Page exceeds 2 MiB");
     audit.issues.forEach(issue=>warnings.add(issue));
-    if (!response?.ok()) throw Error("Page did not load");
+    if (!response?.ok()) throw new CheckIssue("Page did not load");
     const inspect = async () => {
       await page.evaluate(() => document.fonts.ready.then(() => true));
       const layout = await page.evaluate(measureLayout);
-      for (const message of layout.errors) failures.add(message);
+      for (const message of layout.errors) failures.add(atRoute(message));
       if (layout.small.length) warnings.add("Consider 44px targets for " + layout.small.join(", "));
       if (layout.small.length) console.log("Consider 44px targets", width, layout.small.join(", "));
     };
     await inspect();
-    const click = async selector => {
+    const click = selector => perform(width <= 768 ? "tap" : "click", async () => {
       // A bare local href is a destination check. It can occur in the menu,
       // the body and the footer. Keep all other action selectors strict.
       const localLink = /^a\[href=(["'])\/(?!\/)[\w./-]*\1\]$/.test(selector);
+      link = typeof selector === "string" && selector.length <= 140 && publicLink.test(selector) ? selector : undefined;
       const matches = page.locator(selector);
       const el = localLink ? matches.filter({ visible: true }).first() : matches;
       if (width <= 768) await el.tap();
       else await el.click();
-    };
+      link = undefined;
+    });
     for (const step of ready ? steps.slice(1) : steps) {
       const expand = value => value.replace(/{{(width|email|password|member|admin|name)}}/g, (_,k) => fixtures(width)[k]);
-      metrics.steps++;
-      if (step.fill) await page.locator(step.fill).fill(expand(step.value));
-      else if (step.select) await page.locator(step.select).selectOption({value: expand(step.value)});
+      if (step.fill) await perform("fill", () => page.locator(step.fill).fill(expand(step.value)));
+      else if (step.select) await perform("select", () => page.locator(step.select).selectOption({value: expand(step.value)}));
       else if (step.click) await click(step.click);
-      else if (step.visible) await expectVisible(page.locator(step.visible));
-      else if (step.text) await expectVisible(page.getByText(expand(step.text)));
-      else throw Error("Unknown UI step");
+      else if (step.visible) await perform("visible", () => expectVisible(page.locator(step.visible)));
+      else if (step.text) await perform("text", () => expectVisible(page.getByText(expand(step.text))));
+      else throw new CheckIssue("Unknown UI step " + (metrics.steps+1));
     }
-    if (plan.click) { metrics.steps++; await click(plan.click); }
+    if (plan.click) await click(plan.click);
+    action = "final visible";
     await expectVisible(page.locator(plan.visible || "body"));
+    action = "final text";
     if (plan.text) await expectVisible(page.getByText(plan.text));
+    action = "settling";
     if (steps.length || plan.click) await page.waitForLoadState("networkidle");
     else await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    action = undefined;
     await inspect();
     if (plan.path === "/") await capture(page, width);
 
@@ -491,17 +575,18 @@ async function audit(width, plan, discover) {
         body.set("password", "invalid-test-value");
         return (await fetch("/login", { method: "POST", body, redirect: "manual" })).status;
       }, fixtures(width).member);
-      if (denied !== 401) throw Error("Expected the SDK to reject an invalid login");
+      if (denied !== 401) throw new CheckIssue("Expected the SDK to reject an invalid login");
       console.log("PASS invalid login rejected");
-      await page.fill("#login-email", fixtures(width).member);
-      await page.fill("#login-password", fixtures(width).password);
+      await perform("login email", () => page.fill("#login-email", fixtures(width).member));
+      await perform("login password", () => page.fill("#login-password", fixtures(width).password));
       await click('form[action="/login"] button[type="submit"]');
+      action = "login redirect";
       await page.waitForURL(url => url.pathname !== "/login");
-      metrics.steps += 3;
+      action = undefined;
       await inspect();
     }
-    if (failures.size) throw Error([...failures].join(", "));
-    console.log("PASS", width, plan.path);
+    if (failures.size) throw new CheckIssue("");
+    console.log("PASS", width, diagnosticPath(plan.path));
     if (discover) return await page.evaluate(() => [...new Set(
       [...document.querySelectorAll('nav a[href],header a[href],[role=navigation] a[href]')]
         .map(a => new URL(a.href, location.href))
@@ -511,8 +596,19 @@ async function audit(width, plan, discover) {
     )].slice(0, 3));
     return [];
   } catch (error) {
+    // A tap can fail after scrolling an initially clear control under a sticky
+    // header. Keep the initial findings and inspect the failure state too.
+    if (action) {
+      const current = await page.evaluate(measureLayout).catch(() => null);
+      for (const message of current?.errors ?? []) failures.add(atRoute(message));
+    }
     if (page) await capture(page, width).catch(() => {});
-    throw Error(width + "px " + plan.path + " " + (socketFailure || error.message.slice(0, 850)));
+    const reason = socketFailure || safeReason(error);
+    const causes = [...failures];
+    if (reason) causes.unshift(action ? atRoute(action + (link ? " " + link : "") + ": " + reason) : reason);
+    const issue = new CheckIssue(width + "px " + diagnosticPath(plan.path) + " " + causes.join(", ").slice(0,850));
+    issue.causes = causes.slice(0, 9);
+    throw issue;
   } finally {
     metrics.warnings = [...warnings];
     await context.close();
@@ -527,11 +623,14 @@ try {
       let links;
       try { links = await audit(width, plan, !focused && !manual && plan.path === "/"); }
       catch(error) {
-        if (!expected.length) throw error;
-        const cause = error.message.slice((width+"px "+plan.path+" ").length).slice(0,500);
-        const where = failuresByCause.get(cause) ?? [];
-        where.push(width+"px "+plan.path);
-        failuresByCause.set(cause,where);
+        if (!expected.length || !error.causes) throw error;
+        const path = diagnosticPath(plan.path);
+        for (const cause of error.causes) {
+          const routes = failuresByCause.get(cause) ?? new Map();
+          const sizes = routes.get(path) ?? new Set();
+          routes.set(path, sizes.add(width+"px"));
+          failuresByCause.set(cause, routes);
+        }
         continue;
       }
       if (!manual && members && width === 390 && plan.path === "/" && !links.includes("/login")) links.push("/login");
@@ -620,14 +719,8 @@ try {
         },check);
         if (check.scrollTable) {
           await page.setViewportSize({width:375,height:800});
-          const width = await page.evaluate(()=>document.documentElement.scrollWidth);
-          if (width > 375) {
-            const offender = await page.evaluate(()=> {
-              const el = [...document.querySelectorAll("body *")].find(e=>!e.closest("table") && e.getBoundingClientRect().right>375);
-              return el ? el.tagName.toLowerCase() + (el.id ? "#" + el.id.replace(/[^a-zA-Z0-9_-]/g,"").slice(0,45) : "") : "";
-            });
-            missing.push("375px horizontal overflow " + width + "px with images disabled. Check " + (offender || "page layout") + " and reserve space for images.");
-          }
+          const overflow = await page.evaluate(measureLayout, true);
+          if (overflow) missing.push("375px " + overflow.replace(/^Horizontal/, "horizontal") + " with images disabled. Reserve space for images.");
           const kept = await page.evaluate(()=>[...document.querySelectorAll("table")].some(t=>{
             const box=t.parentElement, cell=t.querySelector("th,td");
             return box && cell && /^(auto|scroll)$/.test(getComputedStyle(box).overflowX) &&
@@ -639,13 +732,16 @@ try {
         }
         if (missing.length) errors.push(check.path + " " + missing.join(", "));
         else if (rehearsal && check.gate && check.path === "/") await rehearseGate(rehearsal);
-        } catch (error) { errors.push(check.path+" "+error.message.slice(0,240)); }
+        } catch (error) { errors.push(check.path+" "+safeReason(error)); }
       }
       if (errors.length) findings.add("Migration comparison failed. " + errors.join(". ").slice(0,4000));
       else console.log("PASS Migration comparison on " + expected.length + " routes");
     } finally { await ctx.close(); }
   }
-  for (const [cause, where] of failuresByCause) findings.add(where.join(", ")+" "+cause);
+  for (const [cause, routes] of failuresByCause) {
+    const where = [...routes].map(([path, sizes]) => [...sizes].join(",") + " " + path);
+    findings.add(where.join("; ") + " " + cause);
+  }
   if (findings.size) throw Error([...findings].join("\n").slice(0,7800));
   // Check only the disposable database. Never open a user-selected preview DB.
   if (visual && !rehearsal && socketPath.endsWith("/checks/test.sock") && existsSync("../scratch/test.db")) {

@@ -516,6 +516,21 @@ export class TimeMachine {
     return this.git(["write-tree"]);
   }
 
+  async readTestBlob(hash: string) {
+    if (!/^[0-9a-f]{40}$/.test(hash)) throw Error("Invalid test object");
+    return this.git(["cat-file", "blob", hash]);
+  }
+
+  async migrationTree() {
+    return this.stageTree();
+  }
+
+  async migrationEdits(before:string, after:string) {
+    if (![before,after].every(tree => /^[0-9a-f]{40}$/.test(tree))) throw Error("Invalid draft tree");
+    const changes = await this.git(["diff","--no-ext-diff","--name-only",before,after,"--"]);
+    return changes.split("\n").filter(file=>/^[\w./-]{1,140}$/.test(file)).slice(0,20);
+  }
+
   async testDefinitions() {
     const tree = await this.stageTree();
     return this.git(["ls-tree", "-r", tree, "--", "ui-checks.json", "tests"]);

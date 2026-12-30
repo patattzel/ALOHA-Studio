@@ -1,5 +1,5 @@
 import { confirmDialog } from "./layers.js";
-import { topics, type Report, type ProjectState, type Notes } from "../shared/quality.js";
+import { maxRepairAttempts, topics, type Report, type ProjectState, type Notes } from "../shared/quality.js";
 import { requestJson } from "./api.js";
 
 export const panels = `
@@ -108,7 +108,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
           )
           .join("")}
         <div class="qa-row">
-          <label>Repair attempts<input class="input" name="retries" type="number" min="0" max="2" required value="${p.repairLimit}"></label>
+          <label>Repair attempts<input class="input" name="retries" type="number" min="0" max="${maxRepairAttempts}" required value="${p.repairLimit}"></label>
           <label>Daily AI runs<input class="input" name="calls" type="number" min="0" max="1000" required value="${p.dailyCalls}"></label>
         </div>
         <p>${calls} runs today (UTC). Zero allows unlimited runs. Each Studio edit, repair or account screenshot review counts once. Terminal commands and provider billing are separate.</p>
