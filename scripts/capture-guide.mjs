@@ -71,6 +71,7 @@ try {
   await shot("offline");
   await page.click("#btn-wb-sandbox");
   await page.click('[data-wb-close="sandbox"]');
+  await page.click('.studio-confirm [value="confirm"]');
   await page.click("#btn-test-draft");
   await page.waitForSelector("#quality-report .qa-pass",{timeout:120000});
   await shot("checks");

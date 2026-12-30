@@ -528,13 +528,16 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   const crumbs = useful.find(p => /(?:^|\/)breadcrumbs?\.astro$/i.test(p.name));
   const plan: string[] = [];
   const checks: NonNullable<SourceReport["checks"]> = [];
+  const gatedPath = gatedNavigation(useful);
   const menu = useful.some(p => p.layout.some(l => /:button .*?\bmd:hidden\b/.test(l)) &&
     p.layout.some(l => /:nav .*?\bmd:(block|flex)\b/.test(l)));
   const hasTrap = useful.some(p => p.body.includes("Spam trap: offscreen empty"));
   const rendersForm = (p: Page) => p.forms || p.contactComponent;
   for (const p of useful) {
     const route = p.body.match(/^Route (\/[\w/-]*)$/m)?.[1];
-    if (!route) continue;
+    // Protected pages may correctly deny an anonymous request. The separate
+    // gate journey verifies denial before login and navigation afterwards.
+    if (!route || (gatedPath && route!=="/")) continue;
     const blocks = [
       ...(p.usesSeo || (p.usesLayout && layoutSeo) ? shared?.schemas ?? [] : []),
       ...(p.usesCrumbs ? crumbs?.schemas ?? [] : []), ...p.schemas
@@ -599,7 +602,6 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
   });
   if (clipped || styled.some(p => p.layout.length >= 96))
     notes.push("Some layout details were shortened. Review shared components and narrow screens.");
-  const gatedPath = gatedNavigation(useful);
   const ref = intro + useful.map((p) => p.name + "\n" + p.body.slice(0, sizes.get(p)) + (hints.get(p) ?? "")).join("\n\n");
   if (useful.some((p) => p.body.length > sizes.get(p)!))
     notes.push("Long pages were shortened. Add missing details before sending.");

@@ -222,6 +222,10 @@ test(
       const db = platform.eventsDb;
       db.saveSiteConfig({ ...db.getSiteConfig()!, onboarded: true, accessMode: "public" });
       configureInsights(db, ["/"]);
+      const placeholder = await fetch(platform.liveUrl+"/");
+      assert.match(await placeholder.text(),/<title>Coming soon/);
+      assert.equal(insights(db).rows[0].week,null);
+      await platform.timeMachine.publishCommit(db.getSiteConfig()!.publishedCommitSha!,true);
       await page.goto(platform.studioUrl + "/_studio/");
       await page.click("#open-research");
       await page.locator(".editorial [name=brief]").fill("Check Vornamen");

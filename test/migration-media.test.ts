@@ -811,6 +811,7 @@ test("Only an approved private rehearsal with an unambiguous local subpage enabl
   const zip=source();
   const report=await inspectArchive(zip);
   assert.equal(report.gatedPath,"/gallery/");
+  assert.deepEqual(report.checks?.map(c=>c.path),["/"]);
   assert.equal((await inspectArchive(source(true))).gatedPath,undefined);
   const assets=report.media!.map(m=>m.url);
   const decide=(code:string)=>migrationPrompt(report.reference,[rehearsalDecision(code,report.gatedPath)],[],true);

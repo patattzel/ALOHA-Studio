@@ -113,6 +113,7 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await page.click("#btn-wb-sandbox");
       await page.waitForSelector("#btn-wb-upload-img", {state:"visible"});
       await page.click('[data-wb-close="sandbox"]');
+      await page.click('.studio-confirm [value="confirm"]');
       await page.waitForSelector('[data-wb-session="sandbox"]', {state:"detached"});
     }
     await page.click("#btn-wb-guide");
