@@ -583,15 +583,16 @@ export class LlmProxyServer {
       }
       // Re-encode the validated object so providers cannot interpret duplicate keys differently.
       body = JSON.stringify(parsed);
-      const limit =
-        parsed.max_output_tokens ??
-        parsed.max_completion_tokens ??
-        parsed.max_tokens ??
-        parsed.generationConfig?.maxOutputTokens ??
-        parsed.options?.num_predict ??
-        4096;
-      const copies = parsed.n ?? parsed.generationConfig?.candidateCount ?? 1;
-      if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(copies) || copies < 1) {
+      const maximum = (values:unknown[], fallback:number) => {
+        const provided = values.filter(n=>n!==undefined);
+        if (!provided.length) return fallback;
+        if (!provided.every(n=>typeof n==="number" && Number.isSafeInteger(n) && n>0)) return NaN;
+        return Math.max(...provided as number[]);
+      };
+      const limit = maximum([parsed.max_output_tokens,parsed.max_completion_tokens,parsed.max_tokens,
+        parsed.generationConfig?.maxOutputTokens,parsed.options?.num_predict],4096);
+      const copies = maximum([parsed.n,parsed.generationConfig?.candidateCount],1);
+      if (!Number.isSafeInteger(limit * copies)) {
         writeJson(res, 400, { error: { type: "invalid_limit", message: "Invalid output limit" } });
         return;
       }

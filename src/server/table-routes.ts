@@ -91,44 +91,51 @@ export function tableRoutes(app: Express, options: StudioServerOptions) {
   app.use("/api/data/preview/tables", tables(preview, previewWriter));
   app.use("/api/data/tables", tables(live, live));
 
-  const users = Router();
-  users.use((_req, res, next) => {
-    res.set("Cache-Control", "no-store");
-    next();
-  });
-  users.get("/", async (_req, res) => res.json(await live.listAppUsers()));
-  users.post("/", async (req, res) => {
-    const body = req.body ?? {};
-    const user = await write(async () => live.createAppUser({
-      email: String(body.email ?? ""),
-      displayName: String(body.display_name ?? body.displayName ?? ""),
-      password: String(body.password ?? ""),
-      role: body.role === "admin" ? "admin" : "member"
-    }));
-    res.json({ ok: true, user, users: (await live.listAppUsers()).users });
-  });
-  users.patch("/", async (req, res) => {
-    const body = req.body ?? {};
-    const id = Number(body.id);
-    if (!Number.isSafeInteger(id)) throw new TableError("User id is required.");
-    if (body.password && (typeof body.password !== "string" || body.password.length < 8)) {
-      throw new TableError("Use a password with at least 8 characters.");
-    }
-    const user = await write(async () => live.updateAppUser(id, {
-      role: body.role === "admin" || body.role === "member" ? body.role : undefined,
-      disabled: typeof body.disabled === "number" ? body.disabled !== 0 : typeof body.disabled === "boolean" ? body.disabled : undefined,
-      displayName: typeof body.display_name === "string" ? body.display_name : undefined,
-      newPassword: typeof body.password === "string" ? body.password : undefined
-    }));
-    res.json({ ok: true, user, users: (await live.listAppUsers()).users });
-  });
-  users.delete("/", async (req, res) => {
-    const id = Number(req.body?.id ?? req.query.id);
-    if (!Number.isSafeInteger(id)) throw new TableError("User id is required.");
-    await write(async () => live.deleteAppUser(id));
-    res.json({ ok: true, users: (await live.listAppUsers()).users });
-  });
-  users.use(handleError);
-  app.use("/api/data/users", users);
+  function userRoutes(inspector?: Inspector) {
+    const users = Router();
+    users.use((_req, res, next) => {
+      res.set("Cache-Control", "no-store");
+      if (!inspector) return res.status(409).json({ error: "Preview unavailable." });
+      next();
+    });
+    if (!inspector) return users;
+    users.get("/", async (_req, res) => res.json(await inspector.listAppUsers()));
+    users.post("/", async (req, res) => {
+      const body = req.body ?? {};
+      const user = await write(async () => inspector.createAppUser({
+        email: String(body.email ?? ""),
+        displayName: String(body.display_name ?? body.displayName ?? ""),
+        password: String(body.password ?? ""),
+        role: body.role === "admin" ? "admin" : "member"
+      }));
+      res.json({ ok: true, user, users: (await inspector.listAppUsers()).users });
+    });
+    users.patch("/", async (req, res) => {
+      const body = req.body ?? {};
+      const id = Number(body.id);
+      if (!Number.isSafeInteger(id)) throw new TableError("User id is required.");
+      if (body.password && (typeof body.password !== "string" || body.password.length < 8)) {
+        throw new TableError("Use a password with at least 8 characters.");
+      }
+      const user = await write(async () => inspector.updateAppUser(id, {
+        role: body.role === "admin" || body.role === "member" ? body.role : undefined,
+        disabled: typeof body.disabled === "number" ? body.disabled !== 0 : typeof body.disabled === "boolean" ? body.disabled : undefined,
+        displayName: typeof body.display_name === "string" ? body.display_name : undefined,
+        newPassword: typeof body.password === "string" ? body.password : undefined
+      }));
+      res.json({ ok: true, user, users: (await inspector.listAppUsers()).users });
+    });
+    users.delete("/", async (req, res) => {
+      const id = Number(req.body?.id ?? req.query.id);
+      if (!Number.isSafeInteger(id)) throw new TableError("User id is required.");
+      await write(async () => inspector.deleteAppUser(id));
+      res.json({ ok: true, users: (await inspector.listAppUsers()).users });
+    });
+    users.use(handleError);
+    return users;
+  }
+
+  app.use("/api/data/users", userRoutes(live));
+  app.use("/api/data/preview/users", userRoutes(previewWriter));
   return live instanceof PostgresInspector ? () => live.close() : undefined;
 }

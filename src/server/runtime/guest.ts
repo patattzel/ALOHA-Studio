@@ -58,7 +58,7 @@ export function sourceFiles(directory: string): Files {
 
 function launch(dir?: string) {
   if (!guestAvailable()) throw Error("Guest files missing. Build the Studio runtime first.");
-  return fork(script, [], {
+  const child = fork(script, [], {
     cwd: root, serialization: "advanced", silent: true,
     env: {PATH:"/usr/bin:/bin", HOME:"/tmp"},
     execArgv: ["--max-old-space-size=128", "--permission",
@@ -68,6 +68,11 @@ function launch(dir?: string) {
       "--allow-fs-read=" + join(root,"node_modules") + "/",
       "--allow-fs-read=" + vendor + "/"]
   });
+  // Protocol messages travel over IPC. Never let diagnostic pipes stall
+  // the isolated worker, or retain raw guest diagnostics in Studio.
+  child.stdout?.resume();
+  child.stderr?.resume();
+  return child;
 }
 
 let jobActive = false;
@@ -94,7 +99,9 @@ export async function runGuest(job: Job, timeout = 20_000): Promise<Result> {
         if (result && code === 0) resolve(result);
         else reject(Error(error));
       });
-      child.send(job);
+      const failed = () => { error = "Sandbox input failed"; child.kill("SIGKILL"); };
+      try { child.send(job, err => { if (err) failed(); }); }
+      catch { failed(); }
     });
   } finally { jobActive = false; }
 }
@@ -146,7 +153,10 @@ export async function openGuest(spec: RuntimeTerminalSpec, handlers: TerminalSes
     const boot = setTimeout(() => stop("Startup timed out"), 30000);
     let idle: NodeJS.Timeout | undefined;
     const send = (message: object) => {
-      if (!closing && child.connected) child.send(message, err => { if (err) stop(); });
+      if (closing) return;
+      if (!child.connected) return stop();
+      try { child.send(message, err => { if (err) stop(); }); }
+      catch { stop("Sandbox input failed"); }
     };
     child.on("error", err => { failure = err.message; stop(); });
     child.on("close", code => {

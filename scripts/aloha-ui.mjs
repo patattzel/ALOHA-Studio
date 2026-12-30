@@ -519,10 +519,21 @@ async function audit(width, plan, discover) {
   }
 }
 try {
+  const findings = new Set();
+  const failuresByCause = new Map();
   for (const width of widths) {
     const queue = [...plans];
     for (const plan of queue) {
-      const links = await audit(width, plan, !focused && !manual && plan.path === "/");
+      let links;
+      try { links = await audit(width, plan, !focused && !manual && plan.path === "/"); }
+      catch(error) {
+        if (!expected.length) throw error;
+        const cause = error.message.slice((width+"px "+plan.path+" ").length).slice(0,500);
+        const where = failuresByCause.get(cause) ?? [];
+        where.push(width+"px "+plan.path);
+        failuresByCause.set(cause,where);
+        continue;
+      }
       if (!manual && members && width === 390 && plan.path === "/" && !links.includes("/login")) links.push("/login");
       for (const path of links) queue.push({ path });
     }
@@ -542,6 +553,7 @@ try {
       const errors = [];
       for (const {rehearsal, ...check} of expected) {
         if (!/^\/(?!\/)[a-zA-Z0-9_/-]{0,139}$/.test(check.path)) throw Error("Invalid migration path");
+        try {
         const response = await page.goto(origin + check.path,{timeout:5500});
         if (!response?.ok()) { errors.push(check.path + " unavailable"); continue; }
         const missing = await page.evaluate(({schemas, robots, trap, menu, gate, schemaShape=[], footerSpacing=[], trapLabel, trapTiming, inheritHeading=[], player}) => {
@@ -626,11 +638,14 @@ try {
         }
         if (missing.length) errors.push(check.path + " " + missing.join(", "));
         else if (rehearsal && check.gate && check.path === "/") await rehearseGate(rehearsal);
+        } catch (error) { errors.push(check.path+" "+error.message.slice(0,240)); }
       }
-      if (errors.length) throw Error("Migration comparison failed. " + errors.join(". ").slice(0,850));
-      console.log("PASS Migration comparison on " + expected.length + " routes");
+      if (errors.length) findings.add("Migration comparison failed. " + errors.join(". ").slice(0,4000));
+      else console.log("PASS Migration comparison on " + expected.length + " routes");
     } finally { await ctx.close(); }
   }
+  for (const [cause, where] of failuresByCause) findings.add(where.join(", ")+" "+cause);
+  if (findings.size) throw Error([...findings].join("\n").slice(0,7800));
   // Check only the disposable database. Never open a user-selected preview DB.
   if (visual && !rehearsal && socketPath.endsWith("/checks/test.sock") && existsSync("../scratch/test.db")) {
     const { DatabaseSync } = await import("node:sqlite");

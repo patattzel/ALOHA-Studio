@@ -224,6 +224,7 @@ export class BridgeServer {
       this.server = null;
       await new Promise<void>((resolve, reject) => {
         srv.close((err) => (err ? reject(err) : resolve()));
+        srv.closeAllConnections();
       });
     }
     try {
@@ -585,6 +586,8 @@ export class BridgeServer {
       let match: RegExpExecArray | null;
       while ((match = SECRET_RE.exec(text)) !== null) {
         out += text.slice(lastIdx, match.index);
+        if (parsedUrl.protocol !== "https:" && !["127.0.0.1","[::1]"].includes(parsedUrl.hostname))
+          return {ok:false,error:"Use HTTPS for requests with secrets"};
         const secretName = match[1];
         if (!this.resolveAppSecret) {
           return { ok: false, error: `App secret '${secretName}' is not configured` };
@@ -697,8 +700,12 @@ export class BridgeServer {
       writeJson(res, 400, { ok: false, error: `Invalid cron schedule: ${schedule}` });
       return;
     }
-    if (!cronPath.startsWith("/")) {
-      writeJson(res, 400, { ok: false, error: "cron job path must start with '/'" });
+    if (!/^\/_cron\/[\w-]+(?:\/[\w-]+)*$/.test(cronPath) || cronPath.length>256 || name.length>100 || method!=="POST") {
+      writeJson(res,400,{ok:false,error:"Use POST and a local path under /_cron/"});
+      return;
+    }
+    if (!this.cronJobs.has(name) && this.cronJobs.size>=100) {
+      writeJson(res,400,{ok:false,error:"Remove a job before registering more than 100"});
       return;
     }
 
@@ -710,8 +717,16 @@ export class BridgeServer {
       registeredAt: new Date().toISOString()
     };
 
-    await this.onCronRegister?.(job);
-    this.cronJobs.set(name, job);
+    const previous = this.cronJobs.get(name);
+    this.cronJobs.set(name,job);
+    try { await this.onCronRegister?.(job); }
+    catch(error) {
+      if (this.cronJobs.get(name)===job) {
+        if (previous) this.cronJobs.set(name,previous);
+        else this.cronJobs.delete(name);
+      }
+      throw error;
+    }
 
     writeJson(res, 200, { ok: true, job });
   }

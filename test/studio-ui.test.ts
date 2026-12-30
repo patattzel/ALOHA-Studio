@@ -149,6 +149,7 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
         const r=el.getBoundingClientRect();
         return !r.width || !r.height || r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1;
       }).map(el=>el.id||el.className),selector);
+      if (hidden.length) console.error(page.viewportSize(), await page.evaluate(()=>Array.from(document.querySelectorAll(".conversation-head, .workbench-actions, .workbench-keys-bar, .workbench-tabs, #terminal-panel, #workbench-xterm, #workbench-pane, .topbar, .primary-nav")).map(el=>[el.id || el.className, el.getBoundingClientRect().y, el.getBoundingClientRect().height])));
       assert.deepEqual(hidden,[]);
     };
     await page.setViewportSize({width:320,height:568});
@@ -168,6 +169,10 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     await page.getByText("Fixture failure").waitFor();
     assert.equal(await page.inputValue("#skill-editor-textarea"),"Keep this pending change");
     await page.keyboard.press("Escape");
+    await page.click('.studio-confirm [value="cancel"]');
+    assert.equal(await page.inputValue("#skill-editor-textarea"),"Keep this pending change");
+    await page.keyboard.press("Escape");
+    await page.click('.studio-confirm [value="confirm"]');
     await page.waitForSelector("#skill-editor-textarea",{state:"detached"});
     assert.equal(await page.evaluate(()=>document.activeElement?.id),"btn-wb-skills");
     const refreshed=page.waitForResponse(r=>r.url().endsWith("/api/quality/status") && runningChecks>=2);

@@ -88,6 +88,14 @@ return app
     const fullCount = await execFileAsync("sqlite3", [previewDbPath, "SELECT COUNT(*) FROM notes;"]);
     assert.equal(fullCount.stdout.trim(), "2");
 
+    const blockedFull = await fetch(`${platform.studioUrl}/api/restore`, {
+      method: "POST", headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ sha: v1Json.checkpoint.sha, mode: "code_and_data" })
+    });
+    assert.equal(blockedFull.status, 400);
+    assert.match(await blockedFull.text(), /Turbo/);
+    assert.equal(readFileSync(join(uploadsDir, "hello.txt"), "utf8"), "upload-v2-changed");
+    platform.eventsDb.saveSiteConfig({ ...platform.eventsDb.getSiteConfig()!, publishMode: "turbo" });
     // Restore code_and_data to v1 -> both DB row count AND uploads/hello.txt must roll back!
     const restoreRes = await fetch(`${platform.studioUrl}/api/restore`, {
       method: "POST",

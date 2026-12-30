@@ -491,6 +491,7 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     ) as { rows: Array<{ name: string }> };
     assert.ok(rowsAfterCodeOnly.rows.some((r) => r.name === "Post-Baseline DB Project"));
 
+    platform.eventsDb.saveSiteConfig({ ...platform.eventsDb.getSiteConfig()!, publishMode: "turbo" });
     // Full Restore (code_and_data) -> reverts database back to baselineSha snapshot cleanly!
     const restoreFull = await reqWithJar(`${platform.studioUrl}/api/restore`, studioJar, {
       method: "POST",

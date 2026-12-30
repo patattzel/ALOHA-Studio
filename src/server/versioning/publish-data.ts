@@ -1,8 +1,9 @@
 import { protectedColumn, quoteIdent as ident, visibleTable as visible } from "../data-inspector.js";
 import { advanceSequences } from "../postgres-inspector.js";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { openSqlite as open } from "../db/safe-sqlite.js";
+import { existsSync } from "node:fs";
+import type { SQLInputValue } from "node:sqlite";
 import { withClient } from "./postgres-sandbox.js";
 
 export type Database = { sqlite: string; postgres?: string };
@@ -14,22 +15,12 @@ type Batch = { table: string; columns: string[]; values: SQLInputValue[][] };
 
 const secret = /(?:password|secret|credential|token|api_key|^pin$)/i;
 
-function open(file: string, readOnly = true) {
-  for (const suffix of ["", "-shm", "-wal", "-journal"]) {
-    const st = lstatSync(file + suffix, { throwIfNoEntry: false });
-    if ((!st && !suffix) || (st && (!st.isFile() || st.nlink !== 1))) throw Error("Unsafe database file.");
-  }
-  const db = new DatabaseSync(file, { readOnly });
-  db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON");
-  return db;
-}
-
 export async function schema(db: Database, counts = false): Promise<Schema> {
   if (db.postgres)
     return withClient(db.postgres, async (client) => {
       const { rows } = await client.query(`SELECT t.relname AS tbl, a.attname AS name,
       format_type(a.atttypid,a.atttypmod) AS type, a.attnotnull AS required,
-      EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=t.oid AND i.indisprimary AND a.attnum=ANY(i.indkey)) AS key
+      EXISTS (SELECT 1 FROM pg_constraint i WHERE i.conrelid=t.oid AND i.contype='p' AND a.attnum=ANY(i.conkey)) AS key
       FROM pg_class t JOIN pg_namespace n ON t.relnamespace=n.oid
       JOIN pg_attribute a ON t.oid=a.attrelid AND a.attnum>0 AND NOT a.attisdropped
       WHERE n.nspname='public' AND t.relkind IN ('r','p') ORDER BY t.relname COLLATE "C",a.attnum LIMIT 10001`);
@@ -108,7 +99,7 @@ export function compareSchema(before: Schema, after: Schema) {
   return { changes, risks };
 }
 
-type Offer = { name: string; rows: number; keys: string[]; reason?: string };
+type Offer = { name: string; rows: number; keys: string[]; labels?: Record<string,string>; reason?: string };
 export type Rehearsal = { before: Schema; after: Schema; tree: string; warnings?: string[] };
 export const shape = (s: Schema) => s.map(({ name, columns }) => ({ name, columns }));
 export function reviewMigration(db: Database, preview: string, check: Rehearsal) {
@@ -181,11 +172,21 @@ export function reviewMigration(db: Database, preview: string, check: Rehearsal)
           break;
         }
         hash.update(encoded);
+        // These labels are returned only to the publishing administrator.
+        // Never summarize arbitrary text, person names, contact or login fields.
+        const label = cols.filter(c => /^(?:title|label|category|status|slug)$/i.test(c) && c !== pk[0].name)
+          .map(c => row[c]).find(v => typeof v === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._’'&,-]{0,71}$/u.test(v)
+            && !/\d{5}|(?:password|secret|token|credential|private)/i.test(v));
+        if (typeof label === "string") {
+          offer.labels ??= Object.create(null) as Record<string,string>;
+          offer.labels[String(key)] = label;
+        }
         offer.keys.push(String(key));
         values.push(vals);
       }
       if (new Set(offer.keys).size !== rows || offer.reason) {
         offer.keys = [];
+        delete offer.labels;
         offer.reason ??= "Ambiguous keys.";
         continue;
       }

@@ -4,7 +4,7 @@ import { requestJson } from "./api.js";
 // may nominate a piece of copy but cannot submit a write or name a file.
 export function openTextEditor(frame: HTMLIFrameElement, selection: unknown, sha: string, saved: () => void) {
   if (document.querySelector(".text-edit") || !selection || typeof selection !== "object") return;
-  const { before, tag, x, y, width, font } = selection as Record<string, unknown>;
+  const { contextId, before, tag, x, y, width, font } = selection as Record<string, unknown>;
   if (
     typeof before !== "string" ||
     !before.trim() ||
@@ -34,16 +34,23 @@ export function openTextEditor(frame: HTMLIFrameElement, selection: unknown, sha
   editor.style.width = Math.min(680, Math.max(320, width * scale + 30)) + "px";
   document.body.append(editor);
   const position = () => {
+    const viewport = window.visualViewport;
+    const top=viewport?.offsetTop ?? 0, left=viewport?.offsetLeft ?? 0;
+    const height=viewport?.height ?? innerHeight, width=viewport?.width ?? innerWidth;
+    editor.style.maxHeight=Math.max(1,height-16)+"px";
+    editor.style.maxWidth=Math.max(1,width-16)+"px";
     text.style.height = "auto";
-    text.style.height = Math.min(Math.max(72, text.scrollHeight + 4), innerHeight * 0.45) + "px";
+    text.style.height = Math.min(Math.max(72, text.scrollHeight + 4), height * 0.45) + "px";
     editor.style.left =
-      Math.max(8, Math.min(rect.left + x * scale - 14, innerWidth - editor.offsetWidth - 8)) + "px";
+      Math.max(left+8, Math.min(rect.left + x * scale - 14, left+width - editor.offsetWidth - 8)) + "px";
     editor.style.top =
-      Math.max(8, Math.min(rect.top + y * scale - 12, innerHeight - editor.offsetHeight - 8)) + "px";
+      Math.max(top+8, Math.min(rect.top + y * scale - 12, top+height - editor.offsetHeight - 8)) + "px";
     submit.disabled = !text.value.trim() || text.value.trim() === before || text.readOnly;
   };
   editor.onclose = () => {
     window.removeEventListener("resize", position);
+    window.visualViewport?.removeEventListener("resize",position);
+    window.visualViewport?.removeEventListener("scroll",position);
     editor.remove();
   };
   editor.oncancel = (e) => {
@@ -66,7 +73,7 @@ export function openTextEditor(frame: HTMLIFrameElement, selection: unknown, sha
     try {
       await requestJson("/api/preview/text", {
         method: "PUT",
-        body: JSON.stringify({ tag, before, after: text.value, sha }),
+        body: JSON.stringify({ contextId:typeof contextId==="string" ? contextId : undefined, tag, before, after: text.value, sha }),
       });
       editor.close();
       saved();
@@ -79,6 +86,8 @@ export function openTextEditor(frame: HTMLIFrameElement, selection: unknown, sha
   };
   editor.showModal();
   window.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("resize",position);
+  window.visualViewport?.addEventListener("scroll",position);
   position();
   text.focus({ preventScroll: true });
   text.select();

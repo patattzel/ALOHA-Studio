@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.0] - 2026-12-30
+
+- Restrict database and mail administration to Studio administrators. Keep editor changes in Preview, isolate standalone login from incoming proxy headers, and harden the runtime and project file boundaries.
+- Import larger sites in stages with Antigravity. Check expected pages independently of generated journeys, identify incomplete writes, and group layout failures across screen sizes for repair.
+- Keep app routes and form submissions in the Cloudron draft. Show a coming soon page across an unpublished public site and keep private rehearsals private.
+- Review data changes before publication, browse Preview and Live accounts separately, and see captured Preview messages in the mail log. Full code-and-data restores require Instant Live.
+- Improve Studio navigation, keyboard controls, settings, migration progress and confirmation dialogs. Cloudron now reserves a 1.5 GiB memory limit for browser and database checks.
+
 ## [0.20.0] - 2026-12-30
 
 - **Cloudron now requires two hostnames.** Use a fresh main location for Studio and Cloudron sign-in. Set the public address under **Live site domain**. Plan both locations before upgrading. Studio refuses to start with a missing or shared hostname.

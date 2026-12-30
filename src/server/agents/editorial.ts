@@ -20,6 +20,7 @@ export async function editorial(
   reply: (s: string) => Promise<string>,
   scheduled = false,
   beginWrite = () => {},
+  runtime?: import("../runtime/launcher.js").RuntimeBackend,
 ) {
   const root = tm.options.appRepoDir,
     entries = journal(root);
@@ -57,7 +58,7 @@ export async function editorial(
         : "No Studio journal articles to check yet.",
     };
   }
-  const { found, failures, searchFailed } = await gather(r, stage);
+  const { found, failures, searchFailed } = await gather(r, stage, undefined, runtime ? { runtime, cwd: root } : undefined);
   const prior = entries.flatMap((e) => e.sources);
   if (scheduled && r.mode === "article" && found.every((s) => prior.some((old) => old.hash === s.hash)))
     return { summary: "The checked sources are unchanged. No new draft." };

@@ -1,4 +1,5 @@
-import { existsSync, lstatSync } from "node:fs";
+import { openSqlite } from "./db/safe-sqlite.js";
+import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { scryptAsync } from "./security/scrypt.js";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -198,18 +199,15 @@ export class DataInspector {
   constructor(private readonly appDbPath: string, private readonly readOnly = false, private readonly preview = readOnly) {}
 
   private withDb<T>(fn: (db: DatabaseSync) => T): T {
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-      const file = lstatSync(this.appDbPath + suffix, { throwIfNoEntry: false });
-      if ((!suffix && !file && this.preview) || (file && (!file.isFile() || file.nlink !== 1))) {
-        throw new TableError("Database unavailable. Open the application and retry.");
-      }
-    }
     const create = !existsSync(this.appDbPath);
-    const db = new DatabaseSync(this.appDbPath, { readOnly: this.readOnly });
+    let db: DatabaseSync;
     try {
-      db.exec("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON");
-      if (this.readOnly) db.exec("PRAGMA busy_timeout=250; PRAGMA query_only=ON");
-      else db.exec("PRAGMA busy_timeout=1500");
+      db = openSqlite(this.appDbPath, this.readOnly, !this.preview);
+    } catch {
+      throw new TableError("Database unavailable. Open the application and retry.");
+    }
+    try {
+      if (this.readOnly) db.exec("PRAGMA busy_timeout=250");
       if (create) db.exec("PRAGMA journal_mode=WAL");
       return fn(db);
     } finally {

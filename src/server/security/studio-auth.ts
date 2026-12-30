@@ -525,7 +525,7 @@ export class StudioAuth {
       claims.inviteId = user.inviteId;
     }
 
-    if (this.cloudron) {
+    if (this.cloudron || this.standalone) {
       claims.aud = this.studioOrigin;
       claims.sessionVersion = this.liveSessionVersion(user.id);
     }
@@ -543,13 +543,13 @@ export class StudioAuth {
     try {
       const { payload } = await jwtVerify(token, this.sessionSecret, {
         algorithms: ["HS256"],
-        ...(this.cloudron ? { audience: this.studioOrigin, requiredClaims: ["iat", "exp"] } : {})
+        ...(this.cloudron || this.standalone ? { audience: this.studioOrigin, requiredClaims: ["iat", "exp"] } : {})
       });
       if (
         payload.typ !== TYP_STUDIO_SESSION ||
         (this.cloudron && payload.authMode === "dev") ||
         typeof payload.sub !== "string" ||
-        (this.cloudron && payload.sessionVersion !== this.liveSessionVersion(payload.sub)) ||
+        ((this.cloudron || this.standalone) && payload.sessionVersion !== this.liveSessionVersion(payload.sub)) ||
         typeof payload.username !== "string" ||
         typeof payload.name !== "string" ||
         (payload.authMode !== "oidc" && payload.authMode !== "dev" && payload.authMode !== "invite")
@@ -628,8 +628,8 @@ export class StudioAuth {
     payload: PreviewTokenPayload = {},
     expiresInSeconds = DEFAULT_PREVIEW_TTL_SECONDS
   ): Promise<string> {
-    if (this.cloudron) {
-      if (!payload.sub) throw Error("Cloudron preview requires a Studio user");
+    if (this.cloudron || this.standalone) {
+      if (!payload.sub) throw Error("Private preview requires a Studio user");
       payload = { ...payload, jti: crypto.randomUUID(), sessionVersion: this.liveSessionVersion(payload.sub) };
     }
     return signPreviewToken(payload, this.previewSecret, expiresInSeconds);
@@ -637,7 +637,7 @@ export class StudioAuth {
 
   public async verifyPreviewToken(token: string): Promise<PreviewTokenClaims | null> {
     const claims = await verifyPreviewToken(token, this.previewSecret);
-    if (this.cloudron && (!claims?.sub || claims.sessionVersion !== this.liveSessionVersion(claims.sub))) return null;
+    if ((this.cloudron || this.standalone) && (!claims?.sub || claims.sessionVersion !== this.liveSessionVersion(claims.sub))) return null;
     return claims;
   }
 

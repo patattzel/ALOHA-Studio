@@ -1,6 +1,8 @@
 import { cloudronOrigins } from "./cloudron-origins.js";
+import { unavailableRoutes } from "./agents/migration-plan.js";
 import { initialBlankKey } from "./coming-soon.js";
-import { watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
+import { sqliteCli } from "./db/safe-sqlite.js";
+import { testOnRehearsalCopy, watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
 import { applySelection, compareSchema, reviewMigration, schema, schemaForAgent, shape, type Rehearsal } from "./versioning/publish-data.js";
 import { insightNotice } from "./insights.js";
 import { standaloneOrigin } from "./standalone.js";
@@ -320,7 +322,9 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const sandbox = (dir: string, sockets: string) => {
     const token = crypto.randomBytes(32).toString("hex");
     const socket = join(runDir, sockets, "offline.sock");
-    const mail = new MailService({ env: {}, webhookSecret: token });
+    const mail = new MailService({ env: {}, webhookSecret: token,
+      logger: dir === previewData ? record => { eventsDb.addMailLog({...record, subject:"[Preview] "+record.subject}); } : undefined
+    });
     return {
       mail,
       bridge: new BridgeServer({ socketPath: socket, bridgeToken: token, mailService: mail, offline: true, hasAppSecret }),
@@ -365,9 +369,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const timeMachine = new TimeMachine({
     prepareWorkspace: async () => { await runtimeBackend.prepareWorkspace?.(); },
     // Boot restores a previously accepted version even during a test infrastructure outage.
-    checkRelease: async (root,tree,draft) => { if (active) return checkRelease(root,tree,draft); },
+    checkRelease: async (root,tree,draft,migration) => { if (active) return checkRelease(root,tree,draft,migration); },
     notes: {
       read: key => eventsDb.getSetting("history." + key),
+      readMany: keys => eventsDb.getSettings("history.", keys),
       write: (key, note) => eventsDb.setSetting("history." + key, note)
     },
     onCheckedSave: remember,
@@ -380,10 +385,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     activateRelease: async (tree, sha, hold, check, migration) => {
       const selected = check && migration !== undefined
         ? reviewMigration(liveDb, preview.config.dbPath, check).select(migration) : [];
-      if (check && selected.length) {
-        // Check constraints, existing seed rows and types before running any live DDL.
-        await rehearseDatabase(tree,check.tree,false,selected);
-      }
+      // The candidate and selected rows were already tested together. Re-read
+      // the selection above to verify its revision before touching Live.
       if (check) {
         const current = await schema(liveDb);
         if (JSON.stringify(current) !== JSON.stringify(shape(check.before)))
@@ -418,6 +421,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
           saveSiteConfig(cfg);
         }
         const boot = !active;
+        if (!boot && eventsDb.getSetting(initialBlankKey)) eventsDb.setSetting(initialBlankKey, null);
         active = candidate;
         if (!boot) reviewData();
         // An optional report must never turn a completed switch into a stop.
@@ -521,7 +525,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
     if (result.exitCode !== 0) {
       if (/browserType.launch:|Executable doesn.t exist/.test(result.stderr)) throw Error("Firefox failed to start. Check the browser installation and test directory permissions.");
-      throw new CheckFailure("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 1200));
+      throw new CheckFailure("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 7800));
     }
     const summary = browserSummary(lines, checks ? checks.length : 0);
     if (record.images.length !== 6) throw Error("Incomplete QA screenshots. Retry checks.");
@@ -538,7 +542,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
   // Only a disposable cluster or a private SQLite copy is passed to the test worker.
   // Capture the shape before synthetic browser journeys can write any records.
-  const rehearseDatabase = async (source:string,tree:string,browser:boolean, selected:Parameters<typeof applySelection>[1]=[]) => {
+  const rehearseDatabase = async (source:string,tree:string,browser:boolean, migration?:unknown) => {
     const root = join(checksDir,"migration-source");
     const data = join(checksDir,"migration-data");
     const socketPath = join(runDir,"checks","test.sock");
@@ -552,7 +556,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       const target = {sqlite,postgres};
       isolated.config.postgresUrl = postgres ?? "";
       if (!postgres && existsSync(appDbPath)) {
-        await execFileAsync("sqlite3",["-cmd",".timeout 5000",appDbPath,"VACUUM INTO '"+sqlite.replaceAll("'","''")+"';"],{timeout:20000});
+        await execFileAsync("sqlite3",sqliteCli(appDbPath,"VACUUM INTO '"+sqlite.replaceAll("'","''")+"';"),{timeout:20000});
       } else writeFileSync(sqlite,"");
       chmodSync(sqlite,0o660);
       const before = await schema(target,true);
@@ -560,17 +564,25 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       let summary = postgres ? "PostgreSQL schema rehearsal" : "Live-DB copy migration check passed";
       await isolated.bridge.start();
       try {
-        await startInstance({id:"openresty-test",socketPath,runtimeDir:join(runDir,"nginx-test"),appRoot:root},isolated);
+        const start = () => startInstance({id:"openresty-test",socketPath,runtimeDir:join(runDir,"nginx-test"),appRoot:root},isolated);
+        await start();
         if(!await probeUnixHealth(socketPath,"/"))
           throw new CheckFailure("Candidate failed against a copy of the live database schema ("+(postgres?"PostgreSQL":"SQLite")+"). Live version unchanged.");
         const after = await schema(target,true);
         const check = {tree,before,after,warnings:await observed?.()};
+        const selected = migration === undefined ? [] : reviewMigration(liveDb,preview.config.dbPath,check).select(migration);
         if (selected.length) {
           await openresty.stop("openresty-test");
-          await applySelection(target,selected);
+          if (postgres) {
+            await testOnRehearsalCopy(postgres, copy => applySelection({ sqlite, postgres: copy }, selected));
+            if (browser) {
+              await start();
+              if (!await probeUnixHealth(socketPath)) throw new CheckFailure("Could not restart the migration test worker.");
+            }
+          } else await applySelection(target,selected);
         }
         if (!postgres) {
-          const integrity = await execFileAsync("sqlite3",["-cmd",".timeout 5000",sqlite,"PRAGMA integrity_check; PRAGMA foreign_key_check;"],{timeout:15000});
+          const integrity = await execFileAsync("sqlite3",sqliteCli(sqlite,"PRAGMA integrity_check; PRAGMA foreign_key_check;"),{timeout:15000});
           if(integrity.stdout.trim()!=="ok") throw new CheckFailure("Migration failed SQLite integrity or foreign key checks.");
         } else if (browser) {
           const report=quality.begin(tree);
@@ -594,7 +606,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     } finally { clean(); }
   };
 
-  const runChecks = async (tree: string, record: Report, revision: number | undefined, baseline = false) => {
+  const runChecks = async (tree: string, record: Report, revision: number | undefined, baseline = false, migration?: unknown) => {
     const root = join(checksDir, "source");
     const data = join(checksDir, "scratch");
     const socketPath = join(runDir, "checks", "test.sock");
@@ -617,7 +629,13 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       await test.bridge.start();
       try {
         await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, test);
-        if (!await probeUnixHealth(socketPath, "/")) throw new CheckFailure("Candidate homepage failed. Live version unchanged.");
+        const required = !baseline && activeAgent?.currentMigrationChecks();
+        if (required && required.length) {
+          checkProgress?.("Verifying all imported pages");
+          const missing = await unavailableRoutes(socketPath,required);
+          if (missing.length) throw new CheckFailure("Missing or unavailable migration pages: "+missing.join(", ")+". Check each Lapis route and corresponding view, including the shared layout.");
+        }
+        if ((!required || !required.some(c=>c.path==="/")) && !await probeUnixHealth(socketPath, "/")) throw new CheckFailure("Candidate homepage failed. Live version unchanged.");
         checkProgress?.(baseline ? "Checking the previous version" : "Testing pages in Firefox at six widths");
         results.push(await checkUi(root, socketPath, record, baseline, revision));
       } finally {
@@ -627,7 +645,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       if (!baseline) await verifyRevision(revision, record);
       if (!baseline) {
         checkProgress?.("Rehearsing live database changes");
-        const result = await rehearseDatabase(tree,record.tree,true);
+        const result = await rehearseDatabase(tree,record.tree,true,migration);
         check=result.check;
         const {risks,changes}=compareSchema(check.before,check.after);
         risks.push(...check.warnings??[]);
@@ -648,7 +666,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
   let activeAgent: AgentOrchestrator | undefined;
   const checkProgress = (stage: string) => activeAgent?.checkStage(stage);
-  const checkRelease = async (root: string, tree: string, draft = false) => {
+  const checkRelease = async (root: string, tree: string, draft = false, migration?: unknown) => {
     const report = (title: string, detail: string, kind: "gate" | "error" = "gate") => {
       const card = eventsDb.addActivityCard({ runId: "preflight", kind, title, detail });
       studioServerRef?.broadcast({ type: "card", card });
@@ -674,7 +692,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
     try {
       await verifyRevision(revision, record);
-      const {check,summary:result} = await runChecks(root, record, revision);
+      const {check,summary:result} = await runChecks(root, record, revision, false, migration);
       await verifyRevision(revision, record);
       quality.finish(record,true,result);
       report("Release checks passed", result);
@@ -1076,6 +1094,23 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  if (process.env.CLOUDRON_APP_ORIGIN) {
+    try { cloudronOrigins(process.env); }
+    catch {
+      // Keep the settings instructions reachable during legacy upgrades without
+      // starting a shared-origin editor or exposing any app endpoints.
+      const {createServer} = await import("node:http");
+      for (const port of [3000,3001]) createServer((req,res)=>{
+        const health=req.url==="/health";
+        res.writeHead(health ? 200 : 503,{"Content-Type":"text/plain; charset=utf-8",
+          "Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'"});
+        res.end(health ? "Setup required" :
+          "ALOHA Studio setup required. In Cloudron, open this app’s Location settings. Choose the main address for Studio and a different Live site domain. Save both addresses to restart the app.");
+      }).listen(port,"0.0.0.0");
+      console.error("Setup required: configure distinct Studio and Live addresses in Cloudron");
+      await new Promise<never>(()=>{});
+    }
+  }
   const handle = await createAlohaPlatform();
   console.log(`[aloha-studio] Studio running on ${handle.studioUrl}`);
   console.log(`[aloha-studio] Live app router running on ${handle.liveUrl}`);

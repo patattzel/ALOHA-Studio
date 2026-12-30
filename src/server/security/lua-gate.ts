@@ -478,6 +478,9 @@ function matchMemberAccess(
 
 const DANGEROUS_DEBUG_METHODS = new Set([
   "getregistry",
+  "getinfo",
+  "getupvalue",
+  "setupvalue",
   "upvaluejoin",
   "sethook",
   "setmetatable"
@@ -495,6 +498,7 @@ const DANGEROUS_PACKAGE_MEMBERS = new Set([
   "loaders",
   "searchers",
   "preload",
+  "path",
   "cpath"
 ]);
 
@@ -623,7 +627,7 @@ function checkLuaTokensSafeMode(
       tokens[i + 2]?.type === "punct" &&
       tokens[i + 2].value === "]"
     ) {
-      const bracketKey = tokens[i + 1].value;
+      const bracketKey = tokens[i + 1].value.replace(/[\\/]+/g, ".");
       if (bracketKey === "ffi" || bracketKey.startsWith("ffi.")) {
         issues.push({
           severity: "block",
@@ -654,12 +658,13 @@ function checkLuaTokensSafeMode(
     if (tok.type === "ident" && tok.value === "require") {
       const next1 = tokens[i + 1];
       const next2 = tokens[i + 2];
-      const modName =
+      const rawName =
         next1?.type === "string"
           ? next1.value
           : next1?.type === "punct" && (next1.value === "(" || next1.value === ",") && next2?.type === "string"
             ? next2.value
             : null;
+      const modName = rawName?.replace(/[\\/]+/g, ".") ?? null;
       if (modName === "ffi" || (modName !== null && modName.startsWith("ffi."))) {
         issues.push({
           severity: "block",

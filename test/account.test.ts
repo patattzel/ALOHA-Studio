@@ -159,6 +159,7 @@ test("Studio account login returns to setup and persists the selected connection
     assert.equal(readFileSync(join(home, "login"), "utf8").trim(), "Logged in using ChatGPT");
     await page.click("#ob-skip-btn");
     await page.click('[data-nav-tab="settings"]');
+    await page.tap("#settings-tab-tools");
     await page.tap("#cli-manager > summary");
     const tool = page.locator('#cli-manager details[data-id="codex"]');
     await tool.locator("summary").first().tap();
@@ -166,6 +167,7 @@ test("Studio account login returns to setup and persists the selected connection
     await tool.getByRole("button", {name:"Pin version"}).tap();
     await tool.getByRole("button", {name:"Unpin"}).waitFor();
     assert.equal(await page.locator(".scroll-page").evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    await page.tap("#settings-tab-ai");
     await page.selectOption("#ai-account", "codex");
     await page.click("#save-ai-account");
     await page.waitForFunction(() => document.body.innerText.includes("Currently using ChatGPT via Codex"));

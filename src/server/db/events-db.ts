@@ -240,18 +240,20 @@ export class EventsDb {
     clearInterval(this.housekeeping);
     clearTimeout(this.flushTimer);
     clearTimeout(this.viewTimer);
-    this.flushViews();
-    this.flushLogs();
-    this.db.close();
+    try { this.flushViews(); }
+    finally {
+      try { this.flushLogs(); }
+      finally { this.db.close(); }
+    }
   }
 
   // One aggregate per path, UTC day and category. No event-level log.
-  recordView(day: string, path: string, buckets: string[]) {
+  recordView(day: string, path: string, buckets: string[], amount = 1) {
     for (const bucket of buckets) {
       const key = [day, path, bucket].join("\0");
       const prev = this.views.get(key);
-      if (prev) prev.amount++;
-      else if (this.views.size < 8192) this.views.set(key, { day, path, bucket, amount: 1 });
+      if (prev) prev.amount+=amount;
+      else if (this.views.size < 8192) this.views.set(key, { day, path, bucket, amount });
     }
     if (!this.viewTimer) this.viewTimer = setTimeout(() => {
       this.viewTimer = undefined;
@@ -272,7 +274,7 @@ export class EventsDb {
       this.db.exec("COMMIT");
       this.views.clear();
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -304,7 +306,7 @@ export class EventsDb {
       this.setSetting("page_counts_v1", {...settings, counts: {}});
       this.db.exec("COMMIT");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
       throw error;
     }
   }
@@ -313,6 +315,20 @@ export class EventsDb {
     this.flushViews();
     return this.db.prepare("SELECT day,path,bucket,views FROM insight_daily WHERE day BETWEEN ? AND ? AND (?='' OR path=?) ORDER BY day")
       .iterate(from,to,path,path) as Iterable<{day:string; path:string; bucket:string; views:number}>;
+  }
+
+  private policyVersion = 0;
+  get countingRevision() { return this.policyVersion; }
+
+  getSettings<T>(prefix:string,keys:string[]):Map<string,T> {
+    const values = new Map<string,T>();
+    const rows = this.db.prepare("SELECT key,value FROM kv_settings WHERE key IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(keys.map(key=>prefix+key)));
+    for (const {key,value} of rows) {
+      try { values.set(String(key).slice(prefix.length),JSON.parse(String(value))); }
+      catch { /* Match getSetting for unreadable history entries. */ }
+    }
+    return values;
   }
 
   getSetting<T>(key: string): T | null {
@@ -339,6 +355,7 @@ export class EventsDb {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
       )
       .run(key, JSON.stringify(value), now);
+    if (key==="page_counts_v1") this.policyVersion++;
     this.cache.delete(key);
   }
 
@@ -762,7 +779,7 @@ export class EventsDb {
       this.db.exec("COMMIT");
       return card;
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
       throw err;
     }
   }
@@ -1176,17 +1193,16 @@ export class EventsDb {
 
   listPendingApprovals(includeResolved = false, limit = 30): PendingApprovalSummary[] {
     const now = new Date().toISOString();
-    this.db
-      .prepare("UPDATE pending_approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending' AND expires_at <= ?")
-      .run(now, now);
     const rows = this.db
       .prepare(
-        `SELECT id, kind, title, detail, status, created_at, expires_at, resolved_at, resolved_by
+        `SELECT id, kind, title, detail,
+           CASE WHEN status='pending' AND expires_at<=? THEN 'expired' ELSE status END AS status,
+           created_at, expires_at, CASE WHEN status='pending' AND expires_at<=? THEN expires_at ELSE resolved_at END AS resolved_at, resolved_by
          FROM pending_approvals
-         WHERE (? = 1 OR status = 'pending')
+         WHERE (? = 1 OR (status = 'pending' AND expires_at>?))
          ORDER BY created_at DESC LIMIT ?`
       )
-      .all(includeResolved ? 1 : 0, limit) as Array<{
+      .all(now,now,includeResolved ? 1 : 0,now,limit) as Array<{
       id: string;
       kind: PendingApprovalSummary["kind"];
       title: string;
@@ -1219,9 +1235,9 @@ export class EventsDb {
     this.db
       .prepare(
         `UPDATE pending_approvals SET status = ?, resolved_at = ?, resolved_by = ?
-         WHERE id = ? AND status = 'pending'`
+         WHERE id = ? AND status = 'pending' AND (expires_at > ? OR ?='expired')`
       )
-      .run(decision, now, resolvedBy, id);
+      .run(decision, now, resolvedBy, id, now, decision);
     const r = this.db
       .prepare(
         `SELECT id, kind, title, detail, status, created_at, expires_at, resolved_at, resolved_by
@@ -1329,19 +1345,19 @@ export class EventsDb {
           }
         | undefined;
       if (!row || row.scope !== expectedScope) {
-        this.db.exec("ROLLBACK");
+        if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
         return { ok: false, reason: "Invalid invite link" };
       }
       if (row.revoked_at) {
-        this.db.exec("ROLLBACK");
+        if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
         return { ok: false, reason: "This invite link has been revoked" };
       }
       if (new Date(row.expires_at).getTime() <= Date.now()) {
-        this.db.exec("ROLLBACK");
+        if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
         return { ok: false, reason: "This invite link has expired" };
       }
       if (row.used_count >= row.max_uses) {
-        this.db.exec("ROLLBACK");
+        if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
         return { ok: false, reason: "This invite link has reached its usage limit" };
       }
       this.db.prepare("UPDATE invites SET used_count = used_count + 1 WHERE id = ?").run(row.id);
@@ -1362,7 +1378,7 @@ export class EventsDb {
         }
       };
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction !== false) this.db.exec("ROLLBACK");
       throw err;
     }
   }

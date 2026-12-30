@@ -1,3 +1,4 @@
+import { tabPrefs } from "./preferences.js";
 import { studioFetch } from "./tab.js";
 import type { GuestReview } from "../shared/guest-agents.js";
 import type {
@@ -117,6 +118,10 @@ export interface RestoreResponse {
   health?: HealthStatus;
   theme?: ThemeTokens;
   checkpoints?: CheckpointSummary[];
+}
+
+function userPath(source: TableSource) {
+  return source === "preview" ? "/api/data/preview/users" : "/api/data/users";
 }
 
 export type TableSource = "live" | "preview";
@@ -388,6 +393,57 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
   }
 }
 
+// A reload must never resubmit a release or its data selection. Remember
+// only the server operation ID for this user, in this browser tab.
+type ReleaseKind = "publish" | "restore";
+type ReleaseResult = PublishResponse & RestoreResponse;
+function releaseKey(kind: ReleaseKind, user: string) { return "aloha-" + kind + ":" + user; }
+export function pendingRelease(user: string) {
+  for (const kind of ["publish","restore"] as const) {
+    const id = tabPrefs.getItem(releaseKey(kind,user));
+    if (id && /^[0-9a-f]{32}$/.test(id)) return {kind, id};
+  }
+}
+export async function followRelease(kind: ReleaseKind, user: string, onPhase?: (phase: string) => void,
+    body?: string, resumeId?: string): Promise<ReleaseResult> {
+  const key = releaseKey(kind,user);
+  if (resumeId && !/^[0-9a-f]{32}$/.test(resumeId)) throw Error("Invalid operation ID");
+  const id = resumeId ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join("");
+  const start = Date.now();
+  let failedSince = 0;
+  let submit = !resumeId && body !== undefined;
+  const clear = () => { if (tabPrefs.getItem(key) === id) tabPrefs.removeItem(key); };
+  if (submit) tabPrefs.setItem(key,id);
+  while (Date.now() - start < 30 * 60_000) {
+    try {
+      const signal = AbortSignal.timeout(15_000);
+      const reply = await requestJson<ReleaseResult & {publishId?:string;restoreId?:string;phase?:string}>(
+        "/api/" + kind + (submit ? "" : "/status/" + id),
+        submit ? {
+          method: "POST",
+          headers: {Prefer:"respond-async", [kind === "restore" ? "X-Aloha-Restore-Id" : "X-Aloha-Publish-Id"]: id},
+          body, signal
+        } : {cache:"no-store",signal}
+      );
+      if (reply.ok === true) { clear(); return reply; }
+      if ((kind === "restore" ? reply.restoreId : reply.publishId) !== id) break;
+      if (typeof reply.phase === "string") onPhase?.(reply.phase);
+      failedSince = 0;
+    } catch (err) {
+      if (err instanceof ApiError && err.status < 500 && err.status !== 429) {
+        if (err.status !== 401 && err.status !== 403) clear();
+        if (err.status === 404) break;
+        throw err;
+      }
+      if (!failedSince) failedSince = Date.now();
+      if (Date.now() - failedSince > 60_000) break;
+    }
+    submit = false;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+  throw Error((kind === "restore" ? "Restore" : "Publication") + " status unavailable. Check History before trying again.");
+}
+
 export const studioApi = {
   async bootstrap(): Promise<StudioBootstrapPayload> {
     return requestJson<StudioBootstrapPayload>("/api/bootstrap");
@@ -425,47 +481,16 @@ export const studioApi = {
     return requestJson("/api/tests/run", { method: "POST", body: JSON.stringify({ repair, expectedReport }) });
   },
 
-  async publish(sha?: string, hold?: boolean, expectedLiveSha?: string, migration?: PublishMigration): Promise<PublishResponse> {
+  async publish(sha?: string, hold?: boolean, expectedLiveSha?: string, migration?: PublishMigration, user = "", onPhase?: (phase:string) => void): Promise<PublishResponse> {
     const body = JSON.stringify({ sha, hold, expectedLiveSha, migration });
     if (hold !== undefined && sha === expectedLiveSha) {
       return requestJson<PublishResponse>("/api/publish", { method: "POST", body });
     }
-    // Choose the ID before sending. Even if the initial response is lost,
-    // only read the status. Never replay the POST or its migration selection.
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
-    const start = Date.now();
-    let failedSince = 0;
-    let submit = true;
-    while (Date.now() - start < 30 * 60_000) {
-      try {
-        const signal = AbortSignal.timeout(15_000);
-        const reply = await requestJson<PublishResponse & { publishId?: string }>(
-          submit ? "/api/publish" : "/api/publish/status/" + id,
-          submit ? {
-            method: "POST",
-            headers: { Prefer: "respond-async", "X-Aloha-Publish-Id": id },
-            body, signal
-          } : { cache: "no-store", signal }
-        );
-        if (reply.ok === true) return reply;
-        if (reply.publishId !== id) break;
-        failedSince = 0;
-      } catch (err) {
-        if (err instanceof ApiError && err.status < 500 && err.status !== 429) throw err;
-        if (!failedSince) failedSince = Date.now();
-        if (Date.now() - failedSince > 60_000) break;
-      }
-      submit = false;
-      await new Promise(resolve => setTimeout(resolve, 1500));
-    }
-    throw Error("Publication status unavailable. Check History before trying again.");
+    return followRelease("publish", user, onPhase, body);
   },
 
-  async restore(payload: RestoreRequest): Promise<RestoreResponse> {
-    return requestJson<RestoreResponse>("/api/restore", {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
+  async restore(payload: RestoreRequest, user = "", onPhase?: (phase:string) => void): Promise<RestoreResponse> {
+    return followRelease("restore", user, onPhase, JSON.stringify(payload));
   },
 
   async listTables(source: TableSource): Promise<TableList> {
@@ -548,30 +573,30 @@ export const studioApi = {
     });
   },
 
-  async listUsers() {
-    const raw = await requestJson<{ users: AppUserSummary[]; hasAuthTables: boolean } | AppUserSummary[]>("/api/data/users");
+  async listUsers(source: TableSource = "live") {
+    const raw = await requestJson<{ users: AppUserSummary[]; hasAuthTables: boolean } | AppUserSummary[]>(userPath(source));
     if (Array.isArray(raw)) return { users: raw, hasAuthTables: true };
     if (!Array.isArray(raw.users)) throw Error("Invalid site users response.");
     return raw;
   },
 
-  async createUser(payload: CreateUserRequest): Promise<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }> {
-    return requestJson<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }>("/api/data/users", {
+  async createUser(payload: CreateUserRequest, source: TableSource = "live"): Promise<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }> {
+    return requestJson<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }>(userPath(source), {
       method: "POST",
       body: JSON.stringify(payload)
     });
   },
 
-  async updateUser(payload: UpdateUserRequest): Promise<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }> {
-    return requestJson<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }>("/api/data/users", {
+  async updateUser(payload: UpdateUserRequest, source: TableSource = "live"): Promise<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }> {
+    return requestJson<{ ok?: boolean; user?: AppUserSummary; users?: AppUserSummary[] }>(userPath(source), {
       method: "PATCH",
       body: JSON.stringify(payload)
     });
   },
 
-  async deleteUser(id: number): Promise<{ ok?: boolean; users?: AppUserSummary[] }> {
+  async deleteUser(id: number, source: TableSource = "live"): Promise<{ ok?: boolean; users?: AppUserSummary[] }> {
     return requestJson<{ ok?: boolean; users?: AppUserSummary[] }>(
-      `/api/data/users?id=${encodeURIComponent(String(id))}`,
+      `${userPath(source)}?id=${encodeURIComponent(String(id))}`,
       {
         method: "DELETE",
         body: JSON.stringify({ id })

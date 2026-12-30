@@ -1,6 +1,8 @@
-import { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./db/safe-sqlite.js";
+import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { readRepoEntry } from "./security/repo-files.js";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { serialize } from "node:v8";
 import type { TimeMachine } from "./versioning/time-machine.js";
@@ -29,7 +31,7 @@ function sources(root: string) {
       else if (entry.isFile() && /\.(?:e?tlua|lua|sql|js|mjs|json|html)$/i.test(entry.name)) {
         const st = lstatSync(path);
         if (!st.isFile() || (budget -= st.size) < 0) throw Error("Workspace too large for automatic review");
-        for (const match of readFileSync(path,"utf8").matchAll(/[a-z_][a-z0-9_]*/gi)) words.add(match[0].toLowerCase());
+        for (const match of readRepoEntry(root,path).toString("utf8").matchAll(/[a-z_][a-z0-9_]*/gi)) words.add(match[0].toLowerCase());
       }
     }
   }
@@ -75,9 +77,7 @@ export class DataReview {
   }
 
   private open(readOnly = true) {
-    const db = new DatabaseSync(this.tm.options.appDbPath,{readOnly});
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1500");
-    return db;
+    return openSqlite(this.tm.options.appDbPath, readOnly);
   }
   review() {
     const db = this.open();
@@ -117,7 +117,7 @@ export class DataReview {
         const table = this.plan(db,name);
         if (table.revision !== revision) throw Error("Table changed. Review it again.");
         if(db.prepare("PRAGMA data_version").get()?.data_version!==before)throw Error("Table changed. Review it again.");
-        if (!backup || this.plan(db,name).revision !== revision) throw Error("Cleanup cancelled. Review the table again.");
+        if (!backup) throw Error("Cleanup cancelled. Review the table again.");
         db.exec('DROP TABLE "' + table.name + '"');
         db.exec("COMMIT");
         return {name,rows:table.rows,snapshot:backup.filename};

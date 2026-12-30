@@ -251,7 +251,7 @@ end
 function M.client_ip(req_or_self)
   local req = req_or_self and (req_or_self.req or req_or_self)
   local headers = req and req.headers
-  local aloha_ip = M.header_value(headers, "x-aloha-client-ip")
+  local aloha_ip = os.getenv("ALOHA_TRUST_ROUTER_HEADERS") == "1" and M.header_value(headers, "x-aloha-client-ip")
   if type(aloha_ip) == "string" then
     local trimmed = M.trim(aloha_ip)
     if trimmed ~= "" and not trimmed:find("[%c%s,]") then

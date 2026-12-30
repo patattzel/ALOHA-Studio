@@ -1,6 +1,6 @@
 import { escapeHtml, triggerBlobDownload } from "./html.js";
 import { reviewPublish } from "./publish-review.js";
-import {renderLayer} from "./layers.js";
+import {renderLayer, bindTabs, confirmDialog} from "./layers.js";
 import { safeUrl, cleanPreviewRoute, buildPreviewIframeUrl, validPreviewMessage, sendPreviewControl, initPreview, navigatePreview } from "./preview-channel.js";
 import { studioPrefs, tabPrefs } from "./preferences.js";
 import { createTableBrowser } from "./data-tables.js";
@@ -11,7 +11,8 @@ import { formatSafeRichText } from "./chat-markdown.js";
 import { showPageDetails } from "./page-details.js";
 import { openTextEditor } from "./inline-text.js";
 import { chatFiles } from "./chat-files.js";
-import { migrateSite } from "./migration.js";
+import { bindAction, bindDirectAi, directAi, keepSettings, selectSettings, settingsTabs, type SettingsSection } from "./settings.js";
+import { migrateSite, resumeMigration } from "./migration.js";
 import { chooseGuest, showGuestReview } from "./guest.js";
 import { guestAgent, guestAgents, type GuestAgent } from "../shared/guest-agents.js";
 import { WorkspaceChecks, testsPane } from "./workspace-checks.js";
@@ -26,7 +27,7 @@ import {
 import type { CliId, PreviewPersona } from "../shared/types.js";
 import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
-  ApiError,
+  ApiError, followRelease, pendingRelease, type TableSource,
   requestJson,
   StudioSocketClient,
   studioApi,
@@ -502,6 +503,16 @@ window.addEventListener("message", (event: MessageEvent) => {
     return;
   }
 
+  if (data.type === "aloha:expired") {
+    // A sandboxed draft can send arbitrary events. Refresh once, never replay
+    // a form submission, and avoid a loop if the replacement is also refused.
+    if (Date.now() - lastTokenRefresh < 30_000 || previewSwitching) return;
+    lastTokenRefresh = Date.now();
+    if (typeof data.route === "string") setPreviewRoute(data.route);
+    void switchPersona(state.previewPersona,true);
+    return;
+  }
+
   if (data.type === "aloha:route-changed" && typeof data.route === "string") {
     setPreviewRoute(data.route);
     return;
@@ -532,6 +543,10 @@ async function loadBootstrap(): Promise<void> {
     state.phase = "ready";
     renderRoot();
     connectWebSocket();
+    if (isStudioAdmin()) {
+      void resumeRelease(payload);
+      resumeMigration(payload.config, migrationFinished);
+    }
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       state.phase = "unauthenticated";
@@ -541,6 +556,7 @@ async function loadBootstrap(): Promise<void> {
       return;
     }
     state.phase = "error";
+    if (err instanceof ApiError && err.status === 403) state.authError = {};
     state.loadError = err instanceof Error ? err.message : "Failed to connect to ALOHA Studio.";
     renderRoot();
   }
@@ -600,7 +616,10 @@ function connectWebSocket(): void {
         dot.className = `ws-dot is-${connState}`;
         dot.title = `Realtime connection: ${connState}`;
       }
-      if (connState === "open") void refreshGuard();
+      if (connState === "open") {
+        void refreshGuard();
+        if (chatRequest()) void followChat();
+      }
       if (connState === "open" && state.activeTab === "design" && isStudioAdmin() && wbXterm) {
         attachWorkbenchSession(state.wbActiveSessionId);
       }
@@ -655,13 +674,12 @@ function handleWsEvent(event: StudioWsEvent): void {
     }
     case "budget":
       b.budget = event.budget;
-      renderTopbar();
+      paintBudget();
       break;
     case "config":
       b.config = event.config;
       paintChatStatus();
       renderTopbar();
-      renderPreviewToolbar();
       renderPreviewChrome();
       // A settings update may arrive while editing a different field. Do not
       // destroy those controls or rebuild a file picker used for a pending upload.
@@ -1146,6 +1164,7 @@ function renderRoot(): void {
             <h1 class="page-title">Could not load ALOHA Studio</h1>
             <p class="page-subtitle">${escapeHtml(state.loadError || "Unexpected server error")}</p>
           </div>
+          ${state.authError ? '<button type="button" id="denied-logout" class="btn">Sign out</button>' : ""}
           <button type="button" id="btn-retry-bootstrap" class="btn btn-primary">
             ${icon("refresh", 14)}
             Retry Connection
@@ -1153,8 +1172,10 @@ function renderRoot(): void {
         </div>
       </div>
     `;
+    document.getElementById("denied-logout")?.addEventListener("click", signOut);
     document.getElementById("btn-retry-bootstrap")?.addEventListener("click", () => {
-      void loadBootstrap();
+      if (state.authError) window.location.reload();
+      else void loadBootstrap();
     });
     return;
   }
@@ -1163,16 +1184,18 @@ function renderRoot(): void {
     app.innerHTML = `
       <div id="studio-workspace-shell" class="studio-shell">
         <header id="topbar-root" class="topbar"></header>
-        <div id="approval-banner-root"></div>
+        <div><div id="session-problem" role="alert" hidden>Studio needs to reconnect. Copy unsaved edits before reloading. <button class="btn" type="button">Reload Studio</button></div>
+        <div id="approval-banner-root"></div></div>
         <main id="main-root" class="studio-main"></main>
         <dialog class="studio-layer" id="drawer-root"></dialog>
         <dialog class="studio-layer" id="expert-root"></dialog>
         <dialog class="studio-layer" id="modal-root"></dialog>
-        <div id="toast-root" class="toast-stack" aria-live="polite"></div>
+        <div id="toast-root" popover="manual" class="toast-stack" aria-live="polite"></div>
       </div>
     `;
   }
 
+  document.querySelector<HTMLButtonElement>("#session-problem button")!.onclick = () => location.reload();
   renderTopbar();
   renderApprovalBanner();
   renderMainBody();
@@ -1318,12 +1341,44 @@ window.visualViewport?.addEventListener("resize", syncKeyboardViewport);
 window.visualViewport?.addEventListener("scroll", syncKeyboardViewport);
 
 let publishing = false;
+let releasePhase = "";
+function showPhase(phase: string) {
+  releasePhase = phase;
+  for (const output of document.querySelectorAll("[data-release-phase]")) output.textContent = phase;
+}
+async function resumeRelease(b: StudioBootstrapPayload) {
+  const pending = pendingRelease(b.user.id);
+  if (!pending) return;
+  publishing = true;
+  showPhase(pending.kind === "restore" ? "Restoring…" : "Checking…");
+  renderTopbar();
+  try {
+    const reply = await followRelease(pending.kind,b.user.id,showPhase,undefined,pending.id);
+    if (reply.config) b.config = reply.config;
+    if (reply.health) b.health = reply.health;
+    if (reply.checkpoints) b.checkpoints = reply.checkpoints;
+    if (reply.theme) b.theme = normalizeThemeTokens(reply.theme);
+    addToast(pending.kind === "restore" ? "Version restored." : "Publication complete.", "success");
+    if (state.activeTab === "data") void refreshDataTab();
+    reloadPreviewIframe();
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Check History for the current version.", "danger");
+  } finally {
+    publishing = false;
+    showPhase("");
+    renderTopbar();
+    if (state.activeTab === "history") renderMainBody();
+  }
+}
 
 function renderTopbar(): void {
   const root = document.getElementById("topbar-root");
   const b = state.bootstrap;
   if (!root || !b) return;
 
+  const focused = root.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  const toolsOpen = root.querySelector("#site-tools")?.matches(":popover-open");
+  const healthScroll = root.querySelector(".health-popover")?.scrollTop;
   const { config, health } = b;
   const rawLiveHref = safeUrl(config.liveOriginUrl || b.liveUrl, "/");
   const liveHref = rawLiveHref.includes("?") ? `${rawLiveHref}&__aloha_live=1` : `${rawLiveHref}?__aloha_live=1`;
@@ -1383,11 +1438,12 @@ function renderTopbar(): void {
       </button>
       <button type="button" class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
         ${icon("shield", 14)}
-        <span>${phoneLayout.matches ? "Settings" : "Site &amp; Access"}</span>
+        <span>Settings</span>
       </button>
     </nav>
 
     <div class="topbar-right">
+      ${publishing ? `<span class="release-phase" role="status" data-release-phase>${escapeHtml(releasePhase)}</span>` : ""}
       ${phoneLayout.matches ? "" : themeButton}
 
       <div class="health-wrap">
@@ -1426,6 +1482,9 @@ function renderTopbar(): void {
           <a class="btn" href="${escapeHtml(liveHref)}" target="_blank" rel="noopener noreferrer">${icon("external-link", 16)} Open live site</a>
           ${themeButton}
       ` : ""}
+      <button type="button" id="btn-help" class="btn btn-ghost btn-icon" aria-label="Help" title="Guide and skills">
+        <span>?</span>${phoneLayout.matches ? " Help" : ""}
+      </button>
       <button type="button" id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Code Editor, Git Diffs & Logs">
         ${icon("code", 14)}
         <span>${phoneLayout.matches ? "Code editor" : "Code"}</span>
@@ -1439,6 +1498,11 @@ function renderTopbar(): void {
     </div>
   `;
 
+  if (!isStudioAdmin()) root.querySelectorAll('[data-nav-tab="data"],[data-nav-tab="settings"]').forEach(tab=>tab.remove());
+  bindTabs(root.querySelector(".primary-nav")!,document.getElementById("main-root")!);
+  if (toolsOpen) root.querySelector<HTMLElement>("#site-tools")?.showPopover();
+  if (healthScroll) root.querySelector(".health-popover")?.scrollTo(0,healthScroll);
+  if (focused?.id) document.getElementById(focused.id)?.focus({preventScroll:true});
   checks.paint();
   root.querySelectorAll<HTMLButtonElement>("[data-nav-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1494,13 +1558,13 @@ function renderTopbar(): void {
 
   document.getElementById("btn-held")?.addEventListener("click", () => switchPrimaryTab("history"));
   document.getElementById("btn-publish")?.addEventListener("click", async () => {
-    if (!isStudioAdmin() || publishing) return;
+    if (!isStudioAdmin() || publishing || restoring) return;
     publishing = true;
     renderTopbar();
     try {
       const migration = await reviewPublish();
       if (!migration) return;
-      const res = await studioApi.publish(undefined, undefined, undefined, migration);
+      const res = await studioApi.publish(undefined, undefined, undefined, migration, b.user.id, showPhase);
       if (state.bootstrap) {
         if (res.config) state.bootstrap.config = res.config;
         if (res.health) state.bootstrap.health = res.health;
@@ -1515,16 +1579,20 @@ function renderTopbar(): void {
       addToast(err instanceof Error ? err.message : "Publish failed.", "danger");
     } finally {
       publishing = false;
+      showPhase("");
       renderTopbar();
       document.getElementById("btn-publish")?.focus({preventScroll:true});
     }
   });
 
+  document.getElementById("btn-help")!.onclick = () => { void openSideDrawer("guide"); };
   document.getElementById("btn-expert-toggle")?.addEventListener("click", () => {
     void toggleExpertDrawer();
   });
 
-  document.getElementById("btn-logout")?.addEventListener("click", async () => {
+  document.getElementById("btn-logout")?.addEventListener("click", signOut);
+}
+async function signOut() {
     try {
       await studioApi.logout();
     } catch {
@@ -1536,7 +1604,6 @@ function renderTopbar(): void {
     tabPrefs.clearMemory();
     studioPrefs.clearMemory();
     window.location.reload();
-  });
 }
 
 function reviewClock(health: HealthStatus) {
@@ -1613,8 +1680,9 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
           ${icon("heart-pulse", 13)}
           <span>Self-Healing Log</span>
         </button>
+        ${hasOpenIssues && canEdit() ? '<button type="button" id="btn-health-fix-chat" class="btn btn-sm">Fix in Chat</button>' : ""}
         ${
-          hasOpenIssues
+          hasOpenIssues && isStudioAdmin()
             ? `
           <button type="button" id="btn-health-resolve" class="btn btn-sm" title="Dismiss resolved errors and reset status to All good">
             ${icon("check", 13)}
@@ -1637,7 +1705,7 @@ function toggleStudioTheme(): void {
 }
 
 function switchPrimaryTab(tab: PrimaryTab): void {
-  if (state.activeTab === tab) return;
+  if (state.activeTab === tab || (!isStudioAdmin() && (tab === "data" || tab === "settings"))) return;
   if (state.activeTab === "design" && tab !== "design") {
     disposeWorkbenchXterm();
     lastPreviewIframeSrc = "";
@@ -1656,6 +1724,10 @@ function renderMainBody(): void {
   const main = document.getElementById("main-root");
   if (!main || !state.bootstrap) return;
 
+  const active = main.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  const scroll = main.querySelector(".scroll-page")?.scrollTop ?? 0;
+  const same = main.dataset.current === state.activeTab;
+  main.dataset.current = state.activeTab;
   if (state.activeTab === "design") {
     renderDesignTab(main);
   } else if (state.activeTab === "data") {
@@ -1665,6 +1737,8 @@ function renderMainBody(): void {
   } else {
     renderShareAiTab(main);
   }
+  if (same && scroll) main.querySelector(".scroll-page")?.scrollTo(0,scroll);
+  if (same && active?.id && !active.isConnected) document.getElementById(active.id)?.focus({preventScroll:true});
 }
 
 // ==================== TAB 1: WORKSPACE (STUDIO TERMINAL + DRAFT PREVIEW) ====================
@@ -1764,11 +1838,11 @@ function renderWorkbenchTabs(): void {
   `;
 
   slot.querySelectorAll<HTMLButtonElement>("[data-wb-session], [data-wb-close]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      const target = e.target as HTMLElement;
-      const closeId = target.dataset.wbClose;
+    btn.addEventListener("click", async (e) => {
+      const closeId = btn.dataset.wbClose;
       if (closeId) {
         e.stopPropagation();
+        if (!await confirmDialog("Close this terminal and stop any processes running in it?")) return;
         wsClient?.send({ type: "terminal:kill", sessionId: closeId });
         if (state.wbActiveSessionId === closeId) {
           attachWorkbenchSession("main");
@@ -1819,11 +1893,29 @@ function renderWorkbenchUrlBanner(): void {
     : "";
 }
 
+async function migrationFinished(message: string) {
+  addToast(message, message.startsWith("Draft kept") ? "warning" : "success");
+  const b = state.bootstrap;
+  if (!b) return;
+  try {
+    const latest = await studioApi.bootstrap();
+    if (state.bootstrap !== b) return;
+    Object.assign(b,latest);
+    state.errorEvents = latest.errorEvents ?? [];
+    renderTopbar();
+    renderApprovalBanner();
+    renderPreviewChrome();
+    renderChatFeed();
+    if (state.activeTab === "history") renderMainBody();
+    if (state.activeTab === "data") void refreshDataTab();
+  } catch {
+    addToast("Reload Studio to see the latest versions.", "warning");
+  }
+  reloadPreviewIframe();
+}
+
 function openMigration() {
-  if (state.bootstrap && isStudioAdmin()) migrateSite(state.bootstrap.config, () => {
-    reloadPreviewIframe();
-    addToast("Migration complete. Review the draft and tests before publishing.", "success");
-  });
+  if (state.bootstrap && isStudioAdmin()) migrateSite(state.bootstrap.config,migrationFinished);
 }
 
 let terminalOpen = false;
@@ -1876,6 +1968,7 @@ function needsConnection() {
 
 function startConnection() {
   connectFromChat = true;
+  settingsSection = "ai";
   switchPrimaryTab("settings");
   document.getElementById("ai-account")?.focus();
 }
@@ -1923,8 +2016,8 @@ function paintChatStatus() {
   const c = state.bootstrap.config;
   const active = trackingChat || state.chatPending;
   const unknown = !!chatRequest() && !trackingChat;
-  const previewRequired = state.bootstrap.user.role === "editor" && c.publishMode !== "safe" && !c.liveHeld;
-  send.disabled = chatFiles.preparing || active || unknown || previewRequired || !draftText.trim();
+  const editor = state.bootstrap.user.role === "editor";
+  send.disabled = chatFiles.preparing || active || unknown || !draftText.trim();
   const progress = document.getElementById("chat-progress")!;
   const error = document.getElementById("chat-error")!;
   showRunConsole(document.getElementById("chat-console")!, active ? jobStage?.lines : undefined);
@@ -1953,7 +2046,7 @@ function paintChatStatus() {
     check.onclick = () => void followChat();
     error.append(check);
   }
-  document.getElementById("chat-destination")!.textContent = "Connected chat. " + (previewRequired ? "Ask the owner to enable Safe Preview to edit."
+  document.getElementById("chat-destination")!.textContent = "Connected chat. " + (editor ? "Your edits stay in preview. An administrator can publish them."
     : c.liveHeld ? "Live version held. Changes stay in preview."
     : c.publishMode === "safe" ? "Preview first. Publish when ready." : "Instant Live publishes after checks pass.");
 }
@@ -1986,6 +2079,7 @@ function bindChat() {
   document.getElementById("toggle-terminal")?.addEventListener("click", () => setTerminal(!terminalOpen));
   document.getElementById("btn-setup")?.addEventListener("click", () => {
     state.obIdea = "";
+    skipAiSetup = false;
     state.modal = {kind:"onboarding",step:1};
     renderModal();
   });
@@ -1996,6 +2090,7 @@ function bindChat() {
       const cfg = state.bootstrap!.config;
       state.obAdapter = cfg.agentConfig.accountAdapter ?? cfg.agentConfig.adapter;
       onboardingAccount = !!cfg.agentConfig.accountAdapter;
+      skipAiSetup = needsConnection();
       state.obProvider = cfg.agentConfig.provider;
       state.obApiKey = "";
       state.obAccessMode = cfg.accessMode;
@@ -2474,12 +2569,22 @@ async function followChat() {
   trackingChat = true;
   chatError = "";
   paintChatStatus();
+  let failures = 0;
   try {
     for (let first=true; ; first=false) {
       if (!first) await new Promise(resolve => window.setTimeout(resolve, 2500));
-      const job = await requestJson<{status:string; error?:string; startedAt?:string; progress?:JobProgress}>("/api/chat/" + encodeURIComponent(id), {
-        cache:"no-store", signal:AbortSignal.timeout(10000)
-      });
+      let job;
+      try {
+        job = await requestJson<{status:string; error?:string; startedAt?:string; progress?:JobProgress}>("/api/chat/" + encodeURIComponent(id), {
+          cache:"no-store", signal:AbortSignal.timeout(10000)
+        });
+        failures = 0;
+      } catch (err) {
+        if ((err instanceof ApiError && err.status !== 429 && err.status < 500) || ++failures > 3) throw err;
+        jobStage = {stage:"Reconnecting to task…"};
+        paintChatStatus();
+        continue;
+      }
       acceptChat(id);
       if (["running","queued","awaiting_approval"].includes(job.status)) {
         started = Date.parse(job.startedAt || "") || started || Date.now();
@@ -2537,7 +2642,7 @@ async function submitChatForm(task?:Task): Promise<void> {
   const text = draftText.trim();
   if (!b || !canEdit() || !text || chatFiles.preparing || trackingChat || state.chatPending || chatRequest()) return;
   if(!task && isStudioAdmin() && !chatFiles.snapshot().length && inferResearch(text)){
-    showEditorial(text,beginEditorial);return;
+    showEditorial(text,beginEditorial,"research",true);return;
   }
   if (needsConnection() && task?.research?.mode!=="audit") {
     startConnection();
@@ -2599,6 +2704,9 @@ function renderPreviewToolbar(): void {
 
   device.className = `preview-device vp-${escapeHtml(state.viewport)}`;
 
+  const routeField = toolbar.querySelector<HTMLInputElement>("#preview-route-input");
+  const editing = routeField && document.activeElement === routeField;
+  const selection = routeField?.selectionStart;
   toolbar.innerHTML = `
     <div class="preview-toolbar-group">
       <button id="btn-edit-text" type="button" class="btn ${textMode?"btn-primary":""}" aria-label="Edit text" aria-pressed="${textMode}" ${canEdit()?"":"disabled"} title="Edit text directly in the preview">
@@ -2632,13 +2740,19 @@ function renderPreviewToolbar(): void {
         </button>
       </div>
 
-      <button id="btn-open-appearance" aria-label="Appearance" type="button" class="btn ${state.appearanceOpen ? "is-active" : ""}">
+      <button id="btn-open-appearance" ${canEdit() ? "" : "disabled"} aria-label="Appearance" type="button" class="btn ${state.appearanceOpen ? "is-active" : ""}">
         ${icon("sliders", 14)}
         <span>Appearance</span>
       </button>
     </div>
   `;
 
+  if (editing) {
+    const input = toolbar.querySelector<HTMLInputElement>("#preview-route-input")!;
+    input.value = routeField.value;
+    input.focus({preventScroll:true});
+    input.setSelectionRange(selection ?? 0,routeField.selectionEnd);
+  }
   banner.innerHTML = state.pickerEnabled || textMode
     ? `
       <div class="picker-banner">
@@ -2694,6 +2808,32 @@ function renderPreviewToolbar(): void {
   });
 }
 
+let lastTokenRefresh = 0;
+let previewSwitching = false;
+async function switchPersona(persona: PreviewPersona, refresh = false) {
+  const b = state.bootstrap;
+  if (!b || previewSwitching) return;
+  previewSwitching = true;
+  renderPreviewChrome();
+  try {
+    const res = refresh && persona === "guest" ? await studioApi.bootstrap() : await studioApi.setPreviewPersona(persona);
+    if (b !== state.bootstrap) return;
+    const inactive = persona !== "guest" && !("sessionActive" in res && res.sessionActive);
+    state.previewPersona = inactive ? "guest" : persona;
+    b.previewUrl = res.previewUrl;
+    b.previewToken = res.previewToken;
+    syncPreviewIframeSrc(true);
+    if (inactive) addToast("The draft has no active account for that role. Previewing as a guest.", "warning");
+    else if (refresh) addToast("Preview session renewed. Check your changes before submitting again.");
+    else addToast("Preview switched to " + persona + ".");
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Could not switch preview role.", "danger");
+  } finally {
+    previewSwitching = false;
+    renderPreviewChrome();
+  }
+}
+
 function renderPreviewChrome(): void {
   const chrome = document.getElementById("preview-chrome-root");
   const b = state.bootstrap;
@@ -2729,20 +2869,9 @@ function renderPreviewChrome(): void {
     const frame=getPreviewIframe(), origin=getExpectedLiveOrigin();
     if(frame && origin)showPageDetails(frame,origin,b.config.accessMode==="public");
   });
-  chrome.querySelector<HTMLSelectElement>("#preview-persona-select")?.addEventListener("change", async (ev) => {
-    const persona = (ev.target as HTMLSelectElement).value as PreviewPersona;
-    try {
-      const res = await studioApi.setPreviewPersona(persona);
-      state.previewPersona = res.persona;
-      b.previewUrl = res.previewUrl;
-      b.previewToken = res.previewToken;
-      syncPreviewIframeSrc(true);
-      addToast(`Preview switched to ${persona}.`, "info");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Could not switch preview persona.", "danger");
-      renderPreviewChrome();
-    }
-  });
+  const picker = chrome.querySelector<HTMLSelectElement>("#preview-persona-select")!;
+  picker.disabled = previewSwitching || !canEdit();
+  picker.onchange = () => void switchPersona(picker.value as PreviewPersona);
 }
 
 // ==================== SIDE DRAWER DISPATCHER (APPEARANCE / SKILLS / HEAL LOG / GUIDE) ====================
@@ -2750,8 +2879,10 @@ function renderPreviewChrome(): void {
 type SideDrawerKind = "appearance" | "skills" | "heal" | "guide" | null;
 
 let drawerTriggerId = "";
-function openSideDrawer(kind: SideDrawerKind): void {
-  if (kind) drawerTriggerId = document.activeElement?.id || "";
+async function openSideDrawer(kind: SideDrawerKind) {
+  if (state.skillsDrawerOpen && kind !== "skills" && unsavedSkills.size &&
+      !await confirmDialog("Close Skills with unsaved edits? They stay in this tab until you reload.")) return;
+  if (kind && !document.querySelector("#drawer-root[open]")) drawerTriggerId = document.activeElement?.id || "";
   state.appearanceOpen = kind === "appearance";
   state.skillsDrawerOpen = kind === "skills";
   state.healDrawerOpen = kind === "heal";
@@ -2769,7 +2900,7 @@ function openSideDrawer(kind: SideDrawerKind): void {
 
 function renderSideDrawer(): void {
   renderLayer("drawer-root", buildSideDrawer, () => {
-    if (state.appearanceOpen) closeAppearanceDrawer();
+    if (state.appearanceOpen) void closeAppearanceDrawer();
     else openSideDrawer(null);
   });
 }
@@ -2983,32 +3114,30 @@ function renderSkillsDrawer(root: HTMLElement): void {
     });
   });
 
-  document.getElementById("skill-create-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  bindAction(document.getElementById("skill-create-form"), async () => {
     const raw = (document.getElementById("skill-new-slug") as HTMLInputElement).value.trim().toLowerCase();
     const slug = raw.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
     if (!slug) {
-      addToast("Please enter a valid skill slug (letters, numbers, hyphens).", "warning");
+    addToast("Please enter a valid skill slug (letters, numbers, hyphens).", "warning");
       return;
     }
+    if (state.skillsList.some(item => item.slug === slug)) throw Error("A skill with this name already exists.");
     const starter = `---\nname: ${slug}\ndescription: Custom ALOHA workspace skill.\n---\n\n# ${slug}\n\nDescribe the conventions, patterns, or checklist the AI CLI should follow.\n`;
-    try {
-      await studioApi.saveSkill(slug, starter);
-      const list = await studioApi.listSkills();
-      state.skillsList = list.skills;
-      state.activeSkillSlug = slug;
-      state.activeSkillContent = starter;
-      addToast(`Created skill "${slug}".`, "success");
-      renderSideDrawer();
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to create skill.", "danger");
-    }
+    await studioApi.saveSkill(slug, starter);
+    const list = await studioApi.listSkills();
+    state.skillsList = list.skills;
+    state.activeSkillSlug = slug;
+    state.activeSkillContent = starter;
+    addToast(`Created skill "${slug}".`, "success");
+    renderSideDrawer();
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-skill-template]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const tpl = STARTER_SKILL_TEMPLATES.find((t) => t.slug === btn.dataset.skillTemplate);
       if (!tpl) return;
+      if (state.skillsList.some(item => item.slug === tpl.slug) && !await confirmDialog("Replace the existing skill “" + tpl.title + "”?")) return;
+      btn.disabled = true;
       try {
         await studioApi.saveSkill(tpl.slug, tpl.content);
         const list = await studioApi.listSkills();
@@ -3018,6 +3147,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
         addToast(`Added starter skill "${tpl.title}".`, "success");
         renderSideDrawer();
       } catch (err) {
+        btn.disabled = false;
         addToast(err instanceof Error ? err.message : "Failed to add template skill.", "danger");
       }
     });
@@ -3053,6 +3183,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
     if (isAgents) return;
     try {
       const slug = state.activeSkillSlug;
+      if (state.skillsSaving || !await confirmDialog("Delete the skill “" + slug + "” and its unsaved changes?")) return;
       await studioApi.deleteSkill(slug);
       unsavedSkills.delete(slug);
       const list = await studioApi.listSkills();
@@ -3122,7 +3253,7 @@ function renderHealDrawer(root: HTMLElement): void {
               hasOpenIssues
                 ? `
               <div style="padding-top:4px;">
-                <button id="btn-heal-resolve-all" type="button" class="btn btn-primary btn-sm">
+                <button id="btn-heal-resolve-all" ${isStudioAdmin()?"":"disabled"} type="button" class="btn btn-primary btn-sm">
                   ${icon("check", 13)}
                   <span>Mark All Resolved</span>
                 </button>
@@ -3169,7 +3300,7 @@ function renderHealDrawer(root: HTMLElement): void {
                     <span class="mono" style="font-size:11.5px;font-weight:600;overflow-wrap:anywhere;">${escapeHtml(err.route || "/")}, ${escapeHtml(err.statusCode)}</span>
                     <button type="button" class="btn btn-sm" data-heal-send-err="${escapeHtml(err.fingerprint)}">
                       ${icon("terminal", 11)}
-                      <span>Fix in Shell</span>
+                      <span>Fix in Chat</span>
                     </button>
                   </div>
                   <small>Last seen ${escapeHtml(new Date(err.lastSeenAt).toLocaleString())}, ${escapeHtml(err.circuitState)}</small>
@@ -3192,7 +3323,7 @@ function renderHealDrawer(root: HTMLElement): void {
         <div class="drawer-foot">
           <button id="btn-heal-send-prompt" type="button" class="btn btn-sm">
             ${icon("terminal", 13)}
-            <span>Ask AI in Shell to Check Logs</span>
+            <span>Ask in Chat about these logs</span>
           </button>
           <button id="btn-heal-close-bottom" type="button" class="btn btn-primary btn-sm">Done</button>
         </div>
@@ -3243,7 +3374,7 @@ function renderGuideDrawer(root: HTMLElement): void {
         <div class="drawer-head">
           <div>
             <h2 class="card-title">ALOHA Quick Start</h2>
-            <p class="card-desc">Your live website at <code class="mono">/</code>, your editor at <code class="mono">/_studio</code>.</p>
+            <p class="card-desc">Live site <strong>${escapeHtml(getExpectedLiveOrigin())}</strong>. Edit at <strong>${escapeHtml(location.origin)}/_studio/</strong>.</p>
           </div>
           <button id="btn-close-side-drawer" type="button" class="btn btn-ghost btn-icon" aria-label="Close Quick Start Guide">
             ${icon("x", 16)}
@@ -3257,7 +3388,7 @@ function renderGuideDrawer(root: HTMLElement): void {
               <strong style="font-size:13px;">Start with a message</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              Describe your idea in <strong>Chat</strong>. Connect an AI account in <strong>Site &amp; Access</strong>, then send your message. Try the result in Preview and describe the next change.
+              Describe your idea in <strong>Chat</strong>. Connect an AI account in <strong>Settings</strong>, then send your message. Try the result in Preview and describe the next change.
             </p>
           </div>
 
@@ -3270,7 +3401,7 @@ function renderGuideDrawer(root: HTMLElement): void {
               Open <strong>Terminal</strong> for interactive commands. The regular agent buttons give direct access to your draft. Choose <strong>Isolate</strong> for a temporary copy with its own sign-in and review step.
             </p>
             <div>
-              <button id="btn-guide-launch-agy" type="button" class="btn btn-primary btn-sm">
+              <button id="btn-guide-launch-agy" ${isStudioAdmin()?"":"disabled"} type="button" class="btn btn-primary btn-sm">
                 ${icon("terminal", 12)}
                 <span>Choose isolated agent</span>
               </button>
@@ -3293,12 +3424,13 @@ function renderGuideDrawer(root: HTMLElement): void {
               <strong style="font-size:13px;">Safe Publishing, Time Machine &amp; Self-Healing</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              Read the line below Chat before sending. Safe Preview waits for you to publish. Instant Live publishes changes after checks pass. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Site &amp; Access</strong> to control who can visit <code class="mono">/</code>.
+              Read the line below Chat before sending. Safe Preview waits for you to publish. Instant Live publishes changes after checks pass. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Settings</strong> to control who can visit <code class="mono">/</code>.
             </p>
           </div>
         </div>
 
         <div class="drawer-foot">
+          ${isStudioAdmin()?'<button id="guide-skills" type="button" class="btn btn-sm">Manage skills</button>':""}
           <button id="btn-guide-done" type="button" class="btn btn-primary btn-sm">Got it</button>
         </div>
       </aside>
@@ -3309,6 +3441,7 @@ function renderGuideDrawer(root: HTMLElement): void {
     if (e.target === e.currentTarget) openSideDrawer(null);
   });
   document.getElementById("btn-close-side-drawer")?.addEventListener("click", () => openSideDrawer(null));
+  document.getElementById("guide-skills")?.addEventListener("click",()=>openSideDrawer("skills"));
   document.getElementById("btn-guide-done")?.addEventListener("click", () => openSideDrawer(null));
   document.getElementById("btn-guide-launch-agy")?.addEventListener("click", () => {
     openSideDrawer(null);
@@ -3459,7 +3592,7 @@ function renderAppearanceDrawer(): void {
               <span class="field-label">Corner Radius</span>
               <span id="theme-radius-val" class="mono tabular" style="font-size:12px;">${escapeHtml(t.radiusPx)}px</span>
             </div>
-            <input id="theme-radius-range" class="range-input" type="range" min="0" max="20" step="1" value="${escapeHtml(t.radiusPx)}" />
+            <input id="theme-radius-range" aria-label="Corner radius" class="range-input" type="range" min="0" max="20" step="1" value="${escapeHtml(t.radiusPx)}" />
           </div>
 
           <div class="range-field">
@@ -3467,7 +3600,7 @@ function renderAppearanceDrawer(): void {
               <span class="field-label">Spacing Density</span>
               <span id="theme-density-val" class="mono tabular" style="font-size:12px;">${escapeHtml(t.density.toFixed(2))}x</span>
             </div>
-            <input id="theme-density-range" class="range-input" type="range" min="0.75" max="1.3" step="0.05" value="${escapeHtml(t.density)}" />
+            <input id="theme-density-range" aria-label="Layout density" class="range-input" type="range" min="0.75" max="1.3" step="0.05" value="${escapeHtml(t.density)}" />
           </div>
 
           <label class="field">
@@ -3579,10 +3712,19 @@ function renderAppearanceDrawer(): void {
   });
 
   document.getElementById("btn-save-appearance")?.addEventListener("click", async () => {
+    if (state.appearanceSaving) return;
     state.appearanceSaving = true;
     renderSideDrawer();
     try {
-      const res = await studioApi.saveAppearance(state.draftTheme);
+      const submitted = state.draftTheme;
+      const res = await studioApi.saveAppearance(submitted);
+      if (state.draftTheme !== submitted) {
+        b.theme = normalizeThemeTokens(res.theme);
+        state.appearanceSaving = false;
+        renderSideDrawer();
+        addToast("Saved. Your newer appearance changes are still unsaved.", "warning");
+        return;
+      }
       b.theme = normalizeThemeTokens(res.theme);
       state.draftTheme = b.theme;
       if (res.config) b.config = res.config;
@@ -3635,7 +3777,10 @@ function updateDraftTheme(next: Partial<ThemeTokens>, rerenderDrawer: boolean): 
   }
 }
 
-function closeAppearanceDrawer(): void {
+async function closeAppearanceDrawer() {
+  if (state.appearanceSaving) return;
+  if (state.bootstrap && JSON.stringify(normalizeThemeTokens(state.bootstrap.theme)) !== JSON.stringify(state.draftTheme) &&
+      !await confirmDialog("Discard unsaved appearance changes?")) return;
   state.appearanceOpen = false;
   if (state.bootstrap) {
     state.draftTheme = normalizeThemeTokens(state.bootstrap.theme);
@@ -3657,15 +3802,27 @@ const tableBrowser = createTableBrowser({
   addToast
 });
 
+let usersSource: TableSource = "live";
 async function refreshDataTab(): Promise<void> {
-  if (state.dataLoading) return;
+  if (!isStudioAdmin() || state.dataLoading) return;
   state.dataLoading = true;
   const tables = tableBrowser.refresh();
   renderMainBody();
   try {
-    const [users, mail] = await Promise.all([studioApi.listUsers(), studioApi.getMailFeed(), tables]);
+    const [users, mail] = await Promise.all([
+      studioApi.listUsers(usersSource).catch(err => {
+        addToast(err instanceof Error ? err.message : "Could not load site users.", "danger");
+        return {users:[],hasAuthTables:false};
+      }),
+      state.bootstrap?.standalone ? null : studioApi.getMailFeed().catch(err => {
+        addToast(err instanceof Error ? err.message : "Could not load mail.", "danger");
+        return null;
+      }),
+      tables
+    ]);
     state.users = users.users;
     state.hasAuthTables = users.hasAuthTables;
+    if (!mail) return;
     state.mailLogs = mail.logs;
     if (state.bootstrap && mail.mailEnabled !== undefined) {
       state.bootstrap.config.mailEnabled = mail.mailEnabled;
@@ -3697,6 +3854,7 @@ function renderDataTab(main: HTMLElement): void {
             <p class="page-subtitle">Manage site users, databases and operations.</p>
           </div>
           <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="btn" id="data-insights">Insights</button>
             <div class="subtabs" role="tablist" aria-label="Data subsections">
               <button type="button" role="tab" class="subtab ${state.dataSubTab === "users" ? "is-active" : ""}" data-data-sub="users">
                 ${icon("users", 14)}
@@ -3724,6 +3882,7 @@ function renderDataTab(main: HTMLElement): void {
           </div>
         </div>
 
+        <div id="data-content">
         ${
           state.dataSubTab === "users"
             ? renderUsersSubtabHtml()
@@ -3733,6 +3892,7 @@ function renderDataTab(main: HTMLElement): void {
                 ? renderMailSubtabHtml(b.config)
                 : `<div id="ops-subtab-host"></div>`
         }
+        </div>
       </div>
     </div>
   `;
@@ -3748,6 +3908,13 @@ function renderDataTab(main: HTMLElement): void {
       }
     });
   });
+
+  bindTabs(main.querySelector(".data-controls .subtabs")!,document.getElementById("data-content")!);
+  document.getElementById("data-insights")!.onclick = () => showEditorial(draftText,(text,task) => {
+    if (draftText.trim()) return "Save or clear the current message in Chat first.";
+    switchPrimaryTab("design");
+    return beginEditorial(text,task);
+  }, "insights");
 
   document.getElementById("btn-refresh-data")?.addEventListener("click", () => {
     if (state.dataSubTab === "ops") {
@@ -3776,13 +3943,19 @@ function userMatches(user: AppUserSummary, query: string) {
 }
 function renderUsersSubtabHtml(): string {
   const q = state.userSearch.trim().toLowerCase();
+  const sourceName = usersSource === "live" ? "Live" : "Preview";
   const matches = (user: AppUserSummary) => userMatches(user, q);
   return `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Registered Site Users (<span class="mono">_aloha_users</span>)</h2>
-          <p class="card-desc">Users who can sign in to your published web application.</p>
+          <h2 class="card-title">Site users · ${sourceName}</h2>
+          <p class="card-desc">${usersSource === "live" ? "Changes affect accounts on the published site." : "Changes affect only draft accounts."}</p>
+          <div class="segmented" role="group" aria-label="Site user database">
+            ${["live","preview"].map(source=>`<button type="button" data-users-source="${source}"
+              class="seg-btn ${usersSource === source ? "is-active" : ""}" aria-pressed="${usersSource === source}"
+              ${state.dataLoading ? "disabled" : ""}>${source==="live"?"Live":"Preview"}</button>`).join("")}
+          </div>
         </div>
         <div class="toolbar-actions">
           <div class="search-box">
@@ -3796,7 +3969,7 @@ function renderUsersSubtabHtml(): string {
         </div>
       </div>
 
-      <div class="empty-state" id="no-users" role="status" ${state.users.some(matches) ? "hidden" : ""}>${state.dataLoading ? "Loading users…" : state.hasAuthTables ? "No users found." : "Site user accounts are unavailable on Live."}</div>
+      <div class="empty-state" id="no-users" role="status" ${state.users.some(matches) ? "hidden" : ""}>${state.dataLoading ? "Loading users…" : state.hasAuthTables ? "No users found." : "Site user accounts are unavailable on " + sourceName + "."}</div>
       <div class="data-table-wrap" id="users-table" ${state.users.some(matches) ? "" : "hidden"}>
           <table class="data-table">
             <thead>
@@ -3854,6 +4027,17 @@ function renderUsersSubtabHtml(): string {
 }
 
 function bindUsersEvents(main: HTMLElement): void {
+  const source = usersSource;
+  for (const button of main.querySelectorAll<HTMLButtonElement>("[data-users-source]")) {
+    button.onclick = () => {
+      if (state.dataLoading || button.dataset.usersSource === source) return;
+      usersSource = button.dataset.usersSource as TableSource;
+      state.users = [];
+      state.userSearch = "";
+      state.hasAuthTables = false;
+      void refreshDataTab();
+    };
+  }
   document.getElementById("users-search-input")?.addEventListener("input", (e) => {
     state.userSearch = (e.target as HTMLInputElement).value;
     const query = state.userSearch.trim().toLowerCase();
@@ -3877,9 +4061,11 @@ function bindUsersEvents(main: HTMLElement): void {
       const user = state.users.find((u) => u.id === id);
       if (!user) return;
       const nextRole = user.role === "admin" ? "member" : "admin";
+      if (!await confirmDialog("Change " + user.email + " to " + nextRole + " on " + (source === "live"?"Live":"Preview") + "?")) return;
       btn.disabled = true;
       try {
-        const res = await studioApi.updateUser({ id, role: nextRole });
+        const res = await studioApi.updateUser({ id, role: nextRole }, source);
+        if (source !== usersSource) return;
         if (res.users) state.users = res.users;
         else user.role = nextRole;
         addToast(`Updated ${user.email} to ${nextRole}.`, "success");
@@ -3899,7 +4085,8 @@ function bindUsersEvents(main: HTMLElement): void {
       const nextDisabled = user.disabled ? 0 : 1;
       btn.disabled = true;
       try {
-        const res = await studioApi.updateUser({ id, disabled: nextDisabled });
+        const res = await studioApi.updateUser({ id, disabled: nextDisabled }, source);
+        if (source !== usersSource) return;
         if (res.users) state.users = res.users;
         else user.disabled = nextDisabled;
         addToast(`${user.email} is now ${nextDisabled ? "disabled" : "active"}.`, "success");
@@ -4054,12 +4241,12 @@ function renderTimeMachineTab(main: HTMLElement): void {
       <div class="page-container">
         <div class="page-header">
           <div>
-            <h1 class="page-title">Time Machine</h1>
+            <h1 class="page-title">History</h1>
             <p class="page-subtitle">Choose what visitors see while you keep editing your draft.</p>
           </div>
           <span class="pill pill-success">
             ${icon("shield", 13)}
-            <span>${state.bootstrap?.standalone ? "Back up the Studio data directory separately" : "Cloudron full backup runs daily"}</span>
+            <span>${state.bootstrap?.standalone ? "Back up the Studio data directory separately" : "Check your backup schedule in Cloudron"}</span>
           </span>
         </div>
 
@@ -4075,7 +4262,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
         </section>
         ${
           checkpoints.length === 0
-            ? `<div class="card card-pad empty-state">No saved versions yet. Make an edit in Design or Appearance to create your first checkpoint.</div>`
+            ? `<div class="card card-pad empty-state">No saved versions yet. Save a change in the workspace to create your first version.</div>`
             : (["Today", "Yesterday", "Older"] as const)
                 .filter((bucket) => groups[bucket].length > 0)
                 .map(
@@ -4139,11 +4326,8 @@ function renderTimeMachineTab(main: HTMLElement): void {
     const sha = button.dataset.liveSha || live;
     if (!sha || !live || !isStudioAdmin() || publishing) return;
     const switching = sha !== live;
-    if (switching && !window.confirm(
-      `Publish and hold ${sha.slice(0, 7)} for visitors? Studio checks the saved code and reviews database changes before publishing. Your draft stays unchanged.`
-    )) return;
     if (!switching && held && b.config.publishMode === "turbo" &&
-        !window.confirm("Resume Instant Live? The next successful edit can replace the live version.")) return;
+        !await confirmDialog("Resume Instant Live? The next successful edit can replace the live version.")) return;
     const hold = switching || !held;
     publishing = true;
     renderTopbar();
@@ -4152,7 +4336,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
     try {
       const migration = switching ? await reviewPublish(sha) : undefined;
       if (migration === null) return;
-      const res = await studioApi.publish(sha, hold, live, migration);
+      const res = await studioApi.publish(sha, hold, live, migration, b.user.id, showPhase);
       if (res.config) b.config = res.config;
       if (res.health) b.health = res.health;
       if (res.checkpoints) b.checkpoints = res.checkpoints;
@@ -4161,6 +4345,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
       addToast(err instanceof Error ? err.message : "Could not switch live version.", "danger");
     } finally {
       publishing = false;
+      showPhase("");
       renderTopbar();
       if (state.activeTab === "history") renderMainBody();
     }
@@ -4195,6 +4380,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
 
 let pendingAccount: AiAccount | null | undefined;
 let onboardingAccount = true;
+let skipAiSetup = false;
 let returnToSetup = false;
 
 function accountControls(id: AiAccount, installed: boolean): string {
@@ -4270,7 +4456,17 @@ function finishLoginTerminal(): void {
   if (state.activeTab === "settings") renderMainBody();
 }
 
+let settingsSection: SettingsSection = "site";
+function paintBudget() {
+  const output = document.getElementById("api-spend");
+  const budget = state.bootstrap?.budget;
+  if (output && budget) {
+    output.textContent = `${formatUsd(budget.todayUsd)} of ${formatUsd(budget.dailyCapUsd)} used today (UTC) · ${budget.runCountToday} runs · ${formatUsd(budget.totalUsd)} total`;
+  }
+}
 function renderShareAiTab(main: HTMLElement): void {
+  const restore = keepSettings(main);
+  const existing = !!main.querySelector(".settings-page");
   const b = state.bootstrap;
   if (!b) return;
   const { config, secrets } = b;
@@ -4295,11 +4491,13 @@ function renderShareAiTab(main: HTMLElement): void {
       <div class="page-container settings-page">
         <div class="page-header">
           <div>
-            <h1 class="page-title">Site &amp; Access</h1>
+            <h1 class="page-title">Settings</h1>
             <p class="page-subtitle">Control visitor access, publishing and Studio connections.</p>
           </div>
         </div>
 
+        ${settingsTabs(settingsSection)}
+        <div id="settings-site" class="settings-panel">
         <section class="card card-pad site-access">
           <div class="site-addresses">
             <div>
@@ -4362,33 +4560,6 @@ function renderShareAiTab(main: HTMLElement): void {
           </div>
         </section>
 
-        <div class="settings-pair">
-          <section class="card card-pad" style="display:grid;gap:12px;">
-            <h2 class="card-title">AI account</h2>
-            <p class="card-desc">Use your existing subscription without entering a model API key. Currently using ${isAiAccount(current) ? AI_ACCOUNTS[current].label : escapeHtml(config.agentConfig.adapter)}.</p>
-            <label class="field">
-              <span class="field-label">Connection for automatic tasks</span>
-              <select class="select" id="ai-account">
-                <option value="">Configured adapter, ${escapeHtml(config.agentConfig.adapter)}</option>
-                ${Object.entries(AI_ACCOUNTS).map(([id, item]) => `<option value="${id}" ${selected === id ? "selected" : ""}>${item.label}</option>`).join("")}
-              </select>
-            </label>
-            ${selected ? accountControls(selected, b.cliTools.some(tool => tool.id === selected && tool.installed)) : ""}
-            <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
-          </section>
-
-          <section class="card card-pad studio-tools">
-            <h2 class="card-title">Developer tools</h2>
-            <details class="card card-pad cli-manager" id="cli-manager">
-              <summary class="card-title">CLI Manager</summary>
-              <p class="card-desc">Studio checks installed tools daily. Auto-update is optional for each tool. A pin pauses updates. Switching or rolling back to a specific version pins it. Finish active commands before updating.</p>
-              <output role="status"></output>
-              <div data-tools></div>
-            </details>
-            ${panels}
-          </section>
-        </div>
-
         <section class="card card-pad site-defaults">
           <h2 class="card-title">Site settings</h2>
           <div class="settings-pair">
@@ -4419,7 +4590,7 @@ function renderShareAiTab(main: HTMLElement): void {
                 </label>
                 <label class="check-row">
                   <input id="settings-agent-review" type="checkbox" ${config.agentConfig.agentReviewEnabled ? "checked" : ""} />
-                  <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Turbo publishes fixes automatically.</span>
+                  <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Instant Live publishes fixes automatically.</span>
                 </label>
                 <label class="check-row">
                   <input id="settings-auto-heal" type="checkbox" ${config.agentConfig.autoHealEnabled ? "checked" : ""} />
@@ -4437,12 +4608,31 @@ function renderShareAiTab(main: HTMLElement): void {
           </div>
         </section>
 
-        <!-- App Secrets Vault -->
+        </div>
+        <div id="settings-ai" class="settings-panel">
+          <div class="settings-pair">
+          <section class="card card-pad" style="display:grid;gap:12px;">
+            <h2 class="card-title">AI account</h2>
+            <p class="card-desc">Use your existing subscription without entering a model API key. Currently using ${isAiAccount(current) ? AI_ACCOUNTS[current].label : escapeHtml(config.agentConfig.adapter)}.</p>
+            <label class="field">
+              <span class="field-label">Connection for automatic tasks</span>
+              <select class="select" id="ai-account">
+                <option value="">Configured adapter, ${escapeHtml(config.agentConfig.adapter)}</option>
+                ${Object.entries(AI_ACCOUNTS).map(([id, item]) => `<option value="${id}" ${selected === id ? "selected" : ""}>${item.label}</option>`).join("")}
+              </select>
+            </label>
+            ${selected ? accountControls(selected, b.cliTools.some(tool => tool.id === selected && tool.installed)) : ""}
+            <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
+          </section>
+
+            ${directAi(config)}
+          </div>
+        <!-- Studio credentials stay separate from host-restricted app secrets. -->
         <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">App secrets vault (AES-256-GCM)</h2>
-              <p class="card-desc">Store encrypted app secrets (e.g. webhook tokens or third-party API keys). Values are write-only and never readable by visitors.</p>
+              <h2 class="card-title">Studio API keys</h2>
+              <p class="card-desc">Store encrypted provider keys for Studio. For requests made by your site, use host-restricted app secrets in Team &amp; access.</p>
             </div>
           </div>
 
@@ -4450,11 +4640,11 @@ function renderShareAiTab(main: HTMLElement): void {
             <form id="secret-add-form" class="toolbar-row" style="align-items:flex-end;">
               <label class="field" style="flex:1;min-width:190px;">
                 <span class="field-label">Secret Name</span>
-                <input id="secret-name-input" class="input mono" type="text" value="${escapeHtml(state.draftSecretName)}" placeholder="STRIPE_WEBHOOK_SECRET" required />
+                <input id="secret-name-input" class="input mono" type="text" value="${escapeHtml(state.draftSecretName)}" placeholder="OPENAI_API_KEY" required />
               </label>
               <label class="field" style="flex:2;min-width:220px;">
                 <span class="field-label">Secret Value</span>
-                <input id="secret-value-input" class="input mono" type="password" value="${escapeHtml(state.draftSecretValue)}" placeholder="whsec_…" required autocomplete="off" />
+                <input id="secret-value-input" class="input mono" type="password" value="${escapeHtml(state.draftSecretValue)}" placeholder="Paste the API key" required autocomplete="off" />
               </label>
               <button type="submit" class="btn btn-primary">
                 ${icon("key", 14)}
@@ -4465,7 +4655,7 @@ function renderShareAiTab(main: HTMLElement): void {
 
           ${
             secrets.length === 0
-              ? `<div class="empty-state" style="border-top:1px solid var(--border);">No secrets stored in vault yet.</div>`
+              ? `<div class="empty-state" style="border-top:1px solid var(--border);">No Studio API keys stored.</div>`
               : `
             <div class="data-table-wrap" style="border-top:1px solid var(--border);">
               <table class="data-table">
@@ -4501,10 +4691,21 @@ function renderShareAiTab(main: HTMLElement): void {
           }
         </section>
 
-        <!-- 2b. Invites, Studio Roles, Host-Scoped App Secrets, Owner Alerts & Git Sync -->
-        <div id="site-ops-panels"></div>
-
-        <!-- 3. Zero Lock-in Export -->
+        </div>
+        <div id="settings-access" class="settings-panel">
+          <div id="site-ops-panels"></div>
+        </div>
+        <div id="settings-tools" class="settings-panel">
+          <section class="card card-pad studio-tools">
+            <h2 class="card-title">Developer tools</h2>
+            <details class="card card-pad cli-manager" id="cli-manager">
+              <summary class="card-title">CLI Manager</summary>
+              <p class="card-desc">Studio checks installed tools daily. Auto-update is optional for each tool. A pin pauses updates. Switching or rolling back to a specific version pins it. Finish active commands before updating.</p>
+              <output role="status"></output>
+              <div data-tools></div>
+            </details>
+            ${panels}
+          </section>        <!-- 3. Zero Lock-in Export -->
         <section class="card card-pad toolbar-row">
           <div>
             <h2 class="card-title">Standalone app export (.tar.gz)</h2>
@@ -4519,10 +4720,38 @@ function renderShareAiTab(main: HTMLElement): void {
             <span>Kernbox check, code only</span>
           </button>
         </section>
+        </div>
       </div>
     </div>
   `;
 
+  restore();
+  const activate = (section: SettingsSection) => {
+    settingsSection = section;
+    selectSettings(main,section,activate);
+  };
+  activate(settingsSection);
+  paintBudget();
+  for (const mode of ["export","import"] as const) {
+    main.querySelector<HTMLButtonElement>("#profile-"+mode)!.onclick = () => {
+      state.modal = {kind:"ai_profile",mode,exportedText:""};
+      renderModal();
+    };
+  }
+  bindDirectAi(main,async data => {
+    const res = await studioApi.saveSettings(data);
+    b.config = res.config;
+    if (res.budget) b.budget = res.budget;
+    if (data.agentConfig) {
+      pendingAccount = undefined;
+      const form = main.querySelector("#direct-ai");
+      form?.querySelectorAll<HTMLElement>("[data-edited]").forEach(field => delete field.dataset.edited);
+      if (state.activeTab === "settings") renderMainBody();
+    }
+    paintBudget();
+    addToast(data.agentConfig ? "Direct API selected." : "Budget saved.", "success");
+  });
+  if (!existing) {
   mountQuality(main, escapeHtml);
   mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
   const opsPanelsHost = main.querySelector<HTMLElement>("#site-ops-panels");
@@ -4545,6 +4774,7 @@ function renderShareAiTab(main: HTMLElement): void {
       }
     );
   }
+  }
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
     pendingAccount = isAiAccount(id) ? id : null;
@@ -4554,81 +4784,62 @@ function renderShareAiTab(main: HTMLElement): void {
     main.querySelector<HTMLElement>("#ai-account")?.focus({preventScroll:true});
   });
   if (selected) bindAccountControls(main, selected, false);
-  main.querySelector("#save-ai-account")?.addEventListener("click", async () => {
-    try {
-      const res = await studioApi.saveSettings({ agentConfig: { accountAdapter: selected } });
-      pendingAccount = undefined;
-      b.config = res.config;
-      if (connectFromChat) {
-        connectFromChat = false;
-        switchPrimaryTab("design");
-        document.getElementById("chat-input")?.focus();
-      } else renderMainBody();
-      addToast("AI connection saved.", "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Could not save AI connection.", "danger");
-    }
+  bindAction(main.querySelector("#save-ai-account"), async () => {
+    const res = await studioApi.saveSettings({ agentConfig: { accountAdapter: selected } });
+    pendingAccount = undefined;
+    b.config = res.config;
+    if (connectFromChat) {
+      connectFromChat = false;
+      switchPrimaryTab("design");
+      document.getElementById("chat-input")?.focus();
+    } else renderMainBody();
+    addToast("AI connection saved.", "success");
   });
 
   main.querySelectorAll<HTMLButtonElement>("[data-access-mode]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    bindAction(btn, async () => {
       const mode = btn.dataset.accessMode as AccessMode;
 
-      try {
-        const res = await studioApi.saveSettings({
-          accessMode: mode
-        });
-        b.config = res.config;
-        if (res.health) b.health = res.health;
-        renderTopbar();
-        renderMainBody();
-        addToast(`Access updated to "${mode.replace("_", " ")}".`, "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to update access mode.", "danger");
-      }
+      const res = await studioApi.saveSettings({
+        accessMode: mode
+      });
+      b.config = res.config;
+      if (res.health) b.health = res.health;
+      renderTopbar();
+      renderMainBody();
+      addToast(`Access updated to "${mode.replace("_", " ")}".`, "success");
     });
   });
 
-  document.getElementById("site-password-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  bindAction(document.getElementById("site-password-form"), async () => {
     const val = (document.getElementById("site-password-input") as HTMLInputElement).value;
-    if (!val.trim()) {
-      addToast("Please enter a passphrase first.", "warning");
-      return;
-    }
-    try {
-      const res = await studioApi.saveSettings({ accessMode: "password", sitePassword: val });
-      b.config = res.config;
-      state.draftSitePassword = "";
-      addToast("Site passphrase updated.", "success");
-      renderMainBody();
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to save passphrase.", "danger");
-    }
+    if (!val.trim()) throw Error("Please enter a passphrase first.");
+    const res = await studioApi.saveSettings({ accessMode: "password", sitePassword: val });
+    b.config = res.config;
+    const passphrase = document.getElementById("site-password-input") as HTMLInputElement;
+    if (passphrase?.value === val) { passphrase.value = ""; delete passphrase.dataset.edited; }
+    state.draftSitePassword = "";
+    addToast("Site passphrase updated.", "success");
+    renderMainBody();
   });
 
   main.querySelectorAll<HTMLButtonElement>("[data-publish-mode]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    bindAction(btn, async () => {
       const publishMode = btn.dataset.publishMode as PublishMode;
-      try {
-        const res = await studioApi.saveSettings({ publishMode });
-        b.config = res.config;
-        renderTopbar();
-        renderMainBody();
-        addToast(
-          res.config.liveHeld ? "Live version held. This mode applies after release." : publishMode === "safe"
-            ? "Safe Mode enabled: review changes in Preview before publishing."
-            : "Instant Live enabled: validated changes go live automatically.",
-          "success"
-        );
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to switch publishing mode.", "danger");
-      }
+      const res = await studioApi.saveSettings({ publishMode });
+      b.config = res.config;
+      renderTopbar();
+      renderMainBody();
+      addToast(
+        res.config.liveHeld ? "Live version held. This mode applies after release." : publishMode === "safe"
+          ? "Safe Mode enabled: review changes in Preview before publishing."
+          : "Instant Live enabled: validated changes go live automatically.",
+        "success"
+      );
     });
   });
 
-  document.getElementById("site-meta-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  bindAction(document.getElementById("site-meta-form"), async () => {
     const siteName = (document.getElementById("settings-site-name") as HTMLInputElement).value.trim() || config.siteName;
     const hostsRaw = (document.getElementById("settings-allowed-hosts") as HTMLInputElement).value;
     const allowedInternalHosts = hostsRaw
@@ -4637,42 +4848,34 @@ function renderShareAiTab(main: HTMLElement): void {
       .filter(Boolean);
     const safeMode = (document.getElementById("settings-safe-mode") as HTMLInputElement).checked;
     const mailEnabled = (document.getElementById("settings-mail-enabled") as HTMLInputElement).checked;
-
-    try {
-      const agentReviewEnabled = (document.getElementById("settings-agent-review") as HTMLInputElement).checked;
-      const res = await studioApi.saveSettings({
-        siteName, allowedInternalHosts, safeMode, mailEnabled,
-        agentConfig: { agentReviewEnabled, autoHealEnabled: (document.getElementById("settings-auto-heal") as HTMLInputElement).checked, terminalAutoRepair: (document.getElementById("terminal-auto-repair") as HTMLInputElement).checked, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
-      });
-      b.config = res.config;
-      renderTopbar();
-      renderMainBody();
-      addToast("Site settings saved.", "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to save site settings.", "danger");
-    }
+    const agentReviewEnabled = (document.getElementById("settings-agent-review") as HTMLInputElement).checked;
+    const res = await studioApi.saveSettings({
+    siteName, allowedInternalHosts, safeMode, mailEnabled,
+      agentConfig: { agentReviewEnabled, autoHealEnabled: (document.getElementById("settings-auto-heal") as HTMLInputElement).checked, terminalAutoRepair: (document.getElementById("terminal-auto-repair") as HTMLInputElement).checked, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
+    });
+    b.config = res.config;
+    renderTopbar();
+    addToast("Site settings saved.", "success");
   });
 
-  document.getElementById("secret-add-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  bindAction(document.getElementById("secret-add-form"), async () => {
     const name = (document.getElementById("secret-name-input") as HTMLInputElement).value.trim();
     const value = (document.getElementById("secret-value-input") as HTMLInputElement).value;
-    if (!name || !value) return;
-    try {
-      const res = await studioApi.saveSecret({ name, value });
-      b.secrets = res.secrets;
-      state.draftSecretValue = "";
-      addToast(`Secret ${name} encrypted and saved.`, "success");
-      renderMainBody();
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to save secret.", "danger");
-    }
+    if (!name || !value) throw Error("Enter a name and value.");
+    if (b.secrets.some(key=>key.name===name) && !await confirmDialog("Replace the stored value of “" + name + "”?")) return;
+    const res = await studioApi.saveSecret({ name, value });
+    b.secrets = res.secrets;
+    const input = document.getElementById("secret-value-input") as HTMLInputElement;
+    if (input?.value === value) {input.value = ""; delete input.dataset.edited;}
+    state.draftSecretValue = "";
+    addToast(`Secret ${name} encrypted and saved.`, "success");
+    renderMainBody();
   });
 
   main.querySelectorAll<HTMLButtonElement>("[data-delete-secret]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const name = btn.dataset.deleteSecret ?? "";
-      if (!name) return;
+      if (!name || !await confirmDialog("Delete “" + name + "”? Connections that use this key may stop working.")) return;
       btn.disabled = true;
       try {
         const res = await studioApi.deleteSecret(name);
@@ -4891,15 +5094,15 @@ function renderExpertBody(): void {
           <div class="expert-editor-bar">
             <div style="display:flex;align-items:center;gap:8px;min-width:0;">
               <span class="mono" style="font-size:12.5px;font-weight:600;">${escapeHtml(state.activeFilePath || "No file selected")}</span>
-              ${state.activeFileDirty ? `<span class="pill pill-warning">Unsaved</span>` : ""}
+              <span id="expert-unsaved" class="pill pill-warning" ${state.activeFileDirty ? "" : "hidden"}>Unsaved</span>
             </div>
-            <button id="btn-save-file" type="button" class="btn btn-sm btn-primary" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>
+            <button id="btn-save-file" ${canEdit() ? "" : "disabled"} type="button" class="btn btn-sm btn-primary" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>
               ${icon("check", 13)}
               <span>${state.fileSaving ? "Validating…" : "Save & Validate"}</span>
             </button>
           </div>
 
-          <textarea id="expert-code-editor" aria-label="File contents" class="code-editor" spellcheck="false" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>${escapeHtml(state.activeFileContent)}</textarea>
+          <textarea id="expert-code-editor" ${canEdit()?"":"readonly"} aria-label="File contents" class="code-editor" spellcheck="false" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>${escapeHtml(state.activeFileContent)}</textarea>
 
           ${state.gateResult ? renderLuaGateHtml(state.gateResult) : ""}
         </div>
@@ -4924,6 +5127,7 @@ function renderExpertBody(): void {
     document.getElementById("expert-code-editor")?.addEventListener("input", (e) => {
       state.activeFileContent = (e.target as HTMLTextAreaElement).value;
       state.activeFileDirty = true;
+      document.getElementById("expert-unsaved")!.hidden = false;
       unsavedFiles.set(state.activeFilePath, state.activeFileContent);
     });
 
@@ -4932,11 +5136,12 @@ function renderExpertBody(): void {
       state.fileSaving = true;
       renderExpertBody();
       try {
-        const res = await studioApi.saveFileContent(state.activeFilePath, state.activeFileContent);
+        const content = state.activeFileContent;
+        const res = await studioApi.saveFileContent(state.activeFilePath, content);
         state.gateResult = res.gate ?? null;
         if (res.ok) {
-          state.activeFileDirty = false;
-          unsavedFiles.delete(state.activeFilePath);
+          state.activeFileDirty = state.activeFileContent !== content;
+          if (!state.activeFileDirty) unsavedFiles.delete(state.activeFilePath);
           if (res.checkpoint) {
             b.checkpoints = [res.checkpoint, ...b.checkpoints.filter((c) => c.sha !== res.checkpoint!.sha)];
           }
@@ -4995,7 +5200,7 @@ function renderExpertBody(): void {
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <button id="btn-clear-cli-logs" type="button" class="btn btn-sm">Clear Logs</button>
-        <button id="btn-trigger-drill" type="button" class="btn btn-sm btn-primary" ${state.drillRunning ? "disabled" : ""}>
+        <button id="btn-trigger-drill" ${isStudioAdmin()?"":"disabled"} type="button" class="btn btn-sm btn-primary" ${state.drillRunning ? "disabled" : ""}>
           ${icon("heart-pulse", 13)}
           <span>${state.drillRunning ? "Running Drill…" : "Test Self-Heal & Circuit Breaker"}</span>
         </button>
@@ -5099,7 +5304,8 @@ function formatDiffHtml(diff: string): string {
 
 function renderModal(): void {
   renderLayer("modal-root", buildModal, () => {
-    if (restoring || state.modal.kind === "onboarding") return;
+    if (restoring || state.obSubmitting || document.querySelector('#modal-root [aria-busy="true"]')) return;
+    if (state.modal.kind === "onboarding") state.obApiKey = "";
     if (state.modal.kind === "cli_terminal") finishLoginTerminal();
     else {
       state.modal = {kind:"none"};
@@ -5130,7 +5336,7 @@ function buildModal(): void {
   if (m.kind === "restore") {
     const cp = m.checkpoint;
     const scope = cp.snapshotUploads ? "code, database and uploads" : "code and database";
-    const hasDb = Boolean(cp.snapshotDb) && !state.bootstrap?.config.liveHeld;
+    const hasDb = Boolean(cp.snapshotDb) && !state.bootstrap?.config.liveHeld && state.bootstrap?.config.publishMode === "turbo";
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
         <div class="modal-dialog" aria-label="Restore Version">
@@ -5155,7 +5361,7 @@ function buildModal(): void {
                 ${
                   hasDb
                     ? `Replaces the current ${scope} with this saved version. Later changes will be lost.`
-                    : state.bootstrap?.config.liveHeld ? "Release the live hold before restoring production data." : "No database snapshot was captured for this checkpoint."
+                    : state.bootstrap?.config.liveHeld ? "Release the live hold before restoring production data." : !cp.snapshotDb ? "No database snapshot was captured for this version." : "Safe publishing protects the live database. Only the draft can be restored."
                 }
               </div>
             </button>
@@ -5170,14 +5376,15 @@ function buildModal(): void {
 
     const runRestore = async (mode: RestoreMode) => {
       if (restoring) return;
-      if (mode === "code_and_data" && !window.confirm(
+      if (mode === "code_and_data" && !await confirmDialog(
         `Replace the current ${scope} with the version from ${formatDateTime(cp.createdAt)}? Later changes will be lost.`
       )) return;
       restoring = true;
+      root.querySelector(".modal-title")!.setAttribute("data-release-phase","");
       root.querySelectorAll("button").forEach(btn => btn.disabled = true);
       root.querySelector(".modal-title")!.textContent = "Restoring saved version…";
       try {
-        const res = await studioApi.restore({ sha: cp.sha, mode });
+        const res = await studioApi.restore({ sha: cp.sha, mode }, state.bootstrap!.user.id, showPhase);
         if (state.bootstrap) {
           if (res.config) state.bootstrap.config = res.config;
           if (res.health) state.bootstrap.health = res.health;
@@ -5203,6 +5410,7 @@ function buildModal(): void {
         renderModal();
       } finally {
         restoring = false;
+        showPhase("");
       }
     };
 
@@ -5248,23 +5456,18 @@ function buildModal(): void {
       </div>
     `;
     bindModalClose();
-    document.getElementById("create-user-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindAction(document.getElementById("create-user-form"), async () => {
       const display_name = (document.getElementById("cu-name") as HTMLInputElement).value.trim();
       const email = (document.getElementById("cu-email") as HTMLInputElement).value.trim();
       const role = (document.getElementById("cu-role") as HTMLSelectElement).value as "admin" | "member";
       const password = (document.getElementById("cu-password") as HTMLInputElement).value;
-      try {
-        const res = await studioApi.createUser({ email, display_name, role, password });
-        if (res.users) state.users = res.users;
-        else state.users = (await studioApi.listUsers()).users;
-        state.modal = { kind: "none" };
-        renderModal();
-        renderMainBody();
-        addToast(`Created user ${email}.`, "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to create user.", "danger");
-      }
+      const res = await studioApi.createUser({ email, display_name, role, password },usersSource);
+      if (res.users) state.users = res.users;
+      else state.users = (await studioApi.listUsers(usersSource)).users;
+      state.modal = { kind: "none" };
+      renderModal();
+      renderMainBody();
+      addToast(`Created user ${email}.`, "success");
     });
     return;
   }
@@ -5292,17 +5495,12 @@ function buildModal(): void {
       </div>
     `;
     bindModalClose();
-    document.getElementById("reset-pw-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindAction(document.getElementById("reset-pw-form"), async () => {
       const password = (document.getElementById("rp-password") as HTMLInputElement).value;
-      try {
-        await studioApi.updateUser({ id: m.user.id, password });
-        state.modal = { kind: "none" };
-        renderModal();
-        addToast(`Password reset for ${m.user.email}.`, "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to reset password.", "danger");
-      }
+      await studioApi.updateUser({ id: m.user.id, password },usersSource);
+      state.modal = { kind: "none" };
+      renderModal();
+      addToast(`Password reset for ${m.user.email}.`, "success");
     });
     return;
   }
@@ -5316,7 +5514,7 @@ function buildModal(): void {
             <button id="btn-modal-close" type="button" aria-label="Close dialog" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
           <div class="modal-body">
-            <div>Remove <strong>${escapeHtml(m.user.display_name)}</strong> (<span class="mono">${escapeHtml(m.user.email)}</span>) from <code class="mono">_aloha_users</code>?</div>
+            <div>Remove <strong>${escapeHtml(m.user.display_name)}</strong> (<span class="mono">${escapeHtml(m.user.email)}</span>) from ${usersSource === "live" ? "Live" : "Preview"}?</div>
           </div>
           <div class="modal-foot">
             <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
@@ -5326,18 +5524,14 @@ function buildModal(): void {
       </div>
     `;
     bindModalClose();
-    document.getElementById("btn-confirm-del-user")?.addEventListener("click", async () => {
-      try {
-        const res = await studioApi.deleteUser(m.user.id);
-        if (res.users) state.users = res.users;
-        else state.users = state.users.filter((u) => u.id !== m.user.id);
-        state.modal = { kind: "none" };
-        renderModal();
-        renderMainBody();
-        addToast(`Deleted user ${m.user.email}.`, "info");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to delete user.", "danger");
-      }
+    bindAction(document.getElementById("btn-confirm-del-user"), async () => {
+      const res = await studioApi.deleteUser(m.user.id,usersSource);
+      if (res.users) state.users = res.users;
+      else state.users = state.users.filter((u) => u.id !== m.user.id);
+      state.modal = { kind: "none" };
+      renderModal();
+      renderMainBody();
+      addToast(`Deleted user ${m.user.email}.`, "info");
     });
     return;
   }
@@ -5374,22 +5568,17 @@ function buildModal(): void {
       </div>
     `;
     bindModalClose();
-    document.getElementById("test-mail-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindAction(document.getElementById("test-mail-form"), async () => {
       const to = (document.getElementById("tm-to") as HTMLInputElement).value.trim();
       const subject = (document.getElementById("tm-subject") as HTMLInputElement).value.trim();
       const text = (document.getElementById("tm-text") as HTMLTextAreaElement).value;
-      try {
-        const res = await studioApi.sendTestMail({ to, subject, text });
-        if (res.logs) state.mailLogs = res.logs;
-        else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
-        state.modal = { kind: "none" };
-        renderModal();
-        renderMainBody();
-        addToast("Test email dispatched.", "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to send test email.", "danger");
-      }
+      const res = await studioApi.sendTestMail({ to, subject, text });
+      if (res.logs) state.mailLogs = res.logs;
+      else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
+      state.modal = { kind: "none" };
+      renderModal();
+      renderMainBody();
+      addToast("Test email dispatched.", "success");
     });
     return;
   }
@@ -5430,23 +5619,18 @@ function buildModal(): void {
       </div>
     `;
     bindModalClose();
-    document.getElementById("sim-inbound-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindAction(document.getElementById("sim-inbound-form"), async () => {
       const from = (document.getElementById("sim-from") as HTMLInputElement).value.trim();
       const to = (document.getElementById("sim-to") as HTMLInputElement).value.trim();
       const subject = (document.getElementById("sim-subject") as HTMLInputElement).value.trim();
       const text = (document.getElementById("sim-text") as HTMLTextAreaElement).value;
-      try {
-        const res = await studioApi.simulateInboundMail({ from, to, subject, text });
-        if (res.logs) state.mailLogs = res.logs;
-        else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
-        state.modal = { kind: "none" };
-        renderModal();
-        renderMainBody();
-        addToast("Simulated incoming email dispatched to /_hooks/mail.", "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Simulation failed.", "danger");
-      }
+      const res = await studioApi.simulateInboundMail({ from, to, subject, text });
+      if (res.logs) state.mailLogs = res.logs;
+      else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
+      state.modal = { kind: "none" };
+      renderModal();
+      renderMainBody();
+      addToast("Simulated incoming email dispatched to /_hooks/mail.", "success");
     });
     return;
   }
@@ -5475,7 +5659,7 @@ function buildModal(): void {
                   <input id="pe-passphrase" class="input" type="password" minlength="6" required placeholder="Choose a temporary passphrase" />
                 </label>
                 <label class="check-row">
-                  <input id="pe-include-secrets" type="checkbox" checked />
+                  <input id="pe-include-secrets" type="checkbox" />
                   <span>Include encrypted API keys from vault</span>
                 </label>
                 <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Generate Encrypted Profile</button>
@@ -5524,17 +5708,12 @@ function buildModal(): void {
       });
     });
 
-    document.getElementById("profile-export-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindAction(document.getElementById("profile-export-form"), async () => {
       const passphrase = (document.getElementById("pe-passphrase") as HTMLInputElement).value;
       const includeSecrets = (document.getElementById("pe-include-secrets") as HTMLInputElement).checked;
-      try {
-        const res = await studioApi.exportAiProfile(passphrase, includeSecrets);
-        state.modal = { kind: "ai_profile", mode: "export", exportedText: res.encryptedProfile };
-        renderModal();
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Profile export failed.", "danger");
-      }
+      const res = await studioApi.exportAiProfile(passphrase, includeSecrets);
+      state.modal = { kind: "ai_profile", mode: "export", exportedText: res.encryptedProfile };
+      renderModal();
     });
 
     document.getElementById("btn-copy-profile")?.addEventListener("click", async () => {
@@ -5546,24 +5725,23 @@ function buildModal(): void {
       }
     });
 
-    document.getElementById("profile-import-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindAction(document.getElementById("profile-import-form"), async () => {
+      if (!await confirmDialog("Import this AI profile? It replaces your connection, budget, allowed hosts and any matching keys.")) return;
       const encryptedProfile = (document.getElementById("pi-bundle") as HTMLTextAreaElement).value.trim();
       const passphrase = (document.getElementById("pi-passphrase") as HTMLInputElement).value;
-      try {
-        const res = await studioApi.importAiProfile({ passphrase, encryptedProfile });
-        if (state.bootstrap) {
-          if (res.config) state.bootstrap.config = res.config;
-          if (res.secrets) state.bootstrap.secrets = res.secrets;
-        }
-        state.modal = { kind: "none" };
-        renderTopbar();
-        renderMainBody();
-        renderModal();
-        addToast("AI profile imported successfully.", "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Profile import failed.", "danger");
+      const res = await studioApi.importAiProfile({ passphrase, encryptedProfile });
+      if (state.bootstrap) {
+      if (res.config) state.bootstrap.config = res.config;
+        if (res.secrets) state.bootstrap.secrets = res.secrets;
+        if (res.config) state.bootstrap.budget.dailyCapUsd = res.config.dailyBudgetUsd;
+        pendingAccount = undefined;
+        document.querySelectorAll<HTMLElement>("#direct-ai [data-edited],#daily-budget,#settings-allowed-hosts").forEach(el=>delete el.dataset.edited);
       }
+      state.modal = { kind: "none" };
+      renderTopbar();
+      renderMainBody();
+      renderModal();
+      addToast("AI profile imported successfully.", "success");
     });
   }
 }
@@ -5843,7 +6021,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
             <div ${state.obStarterId === "migration" ? "hidden" : ""}>
             <label class="field">
               <span class="field-label">What should your app do? (optional)</span>
-              <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Leave empty to try the starter. Adding a request runs your AI at launch.">${escapeHtml(state.obIdea)}</textarea>
+              <textarea id="ob-idea-text" ${skipAiSetup ? "disabled" : ""} class="textarea" rows="3" placeholder="Leave empty to try the starter. Adding a request runs your AI at launch.">${escapeHtml(state.obIdea)}</textarea>
             </label>
 
             <div class="field">
@@ -5874,7 +6052,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                 ${icon("check", 15)} Ready to launch ${escapeHtml(state.obSiteName)}
               </div>
               <div style="font-size:12.5px;color:var(--ink-secondary);">
-                <div><strong>AI Adapter:</strong> ${escapeHtml(state.obAdapter)} (${escapeHtml(state.obProvider)})</div>
+                <div><strong>AI connection</strong> ${skipAiSetup ? "Set up later" : escapeHtml(state.obAdapter)}</div>
                 <div><strong>Template:</strong> ${escapeHtml(state.obStarterId)}</div>
                 <div><strong>Access:</strong> ${state.obStarterId === "migration" ? "only me" : escapeHtml(state.obAccessMode.replace("_", " "))}${state.bootstrap?.standalone ? "" : ", Cloudron Mail " + (state.obMailEnabled ? "enabled" : "off")}</div>
               </div>
@@ -5887,7 +6065,8 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         </div>
 
         <div class="modal-foot" style="justify-content:space-between;">
-          <button id="ob-back-btn" type="button" class="btn" ${step === 1 ? "style=\"visibility:hidden;\"" : ""}>
+          ${step === 1 ? '<button id="ob-no-ai" type="button" class="btn">Continue without AI</button>' : ""}
+          <button id="ob-back-btn" type="button" class="btn" ${step === 1 ? "hidden" : ""}>
             ${icon("chevron-left", 14)} Back
           </button>
           ${
@@ -5904,12 +6083,20 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   `;
 
   document.getElementById("ob-skip-btn")?.addEventListener("click", () => {
+    if (state.obSubmitting) return;
+    state.obApiKey = "";
     state.modal = { kind: "none" };
     renderModal();
   });
 
   if (step === 1) {
     if (account) bindAccountControls(root, account, true);
+    document.getElementById("ob-no-ai")?.addEventListener("click", () => {
+      skipAiSetup = true;
+      state.obApiKey = "";
+      state.modal = {kind:"onboarding",step:2};
+      renderModal();
+    });
     document.getElementById("ob-use-account")?.addEventListener("change", e => {
       onboardingAccount = (e.target as HTMLInputElement).checked;
       state.obApiKey = "";
@@ -5937,6 +6124,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       renderModal();
     });
     document.getElementById("ob-next-btn")?.addEventListener("click", () => {
+      skipAiSetup = false;
       state.modal = { kind: "onboarding", step: 2 };
       renderModal();
     });
@@ -5978,6 +6166,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       renderModal();
     });
     document.getElementById("ob-launch-btn")?.addEventListener("click", async () => {
+      if (state.obSubmitting) return;
       state.obSubmitting = true;
       renderModal();
       const secretMap: Record<AgentConfig["provider"], string> = {
@@ -5992,10 +6181,10 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         const res = await studioApi.completeOnboarding({
           siteName: state.obSiteName.trim() || "My ALOHA Site",
           starterId: state.obStarterId === "migration" ? "blank" : state.obStarterId,
-          idea: state.obStarterId === "migration" ? "" : state.obIdea.trim(),
+          idea: skipAiSetup || state.obStarterId === "migration" ? "" : state.obIdea.trim(),
           accessMode: state.obStarterId === "migration" ? "only_me" : state.obAccessMode,
           mailEnabled: state.obMailEnabled,
-          agentConfig: {
+          agentConfig: skipAiSetup ? {accountAdapter:null} : {
             adapter: account ? "direct-llm" : state.obAdapter,
             accountAdapter: account,
             provider: account ? AI_ACCOUNTS[account].provider : state.obProvider
@@ -6004,6 +6193,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
           secretName: !account && state.obApiKey.trim() ? secretMap[state.obProvider] : undefined
         });
         state.obSubmitting = false;
+        state.obApiKey = "";
         state.modal = { kind: "none" };
         if (res.bootstrap) {
           applyBootstrapPayload(res.bootstrap);
@@ -6032,7 +6222,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 let restoring = false;
 function bindModalClose(): void {
   const close = () => {
-    if (restoring) return;
+    if (restoring || document.querySelector('#modal-root [aria-busy="true"]')) return;
     state.modal = { kind: "none" };
     renderModal();
   };
@@ -6061,6 +6251,9 @@ function renderToasts(): void {
     )
     .join("");
 
+  // The top layer is ordered by open time, even for dialogs outside the shell.
+  if (root.matches(":popover-open")) root.hidePopover();
+  if (state.toasts.length) root.showPopover();
   root.querySelectorAll<HTMLButtonElement>("[data-dismiss-toast]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = Number(btn.dataset.dismissToast);
@@ -6091,3 +6284,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 void loadBootstrap();
+
+window.addEventListener("studio-session-expired", () => {
+  const banner = document.getElementById("session-problem");
+  if (banner) banner.hidden = false;
+});

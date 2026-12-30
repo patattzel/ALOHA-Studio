@@ -1,3 +1,6 @@
+import { pipeline } from "node:stream/promises";
+import { assertSqlitePath, sqliteCli } from "../db/safe-sqlite.js";
+import { readRepoEntry, withRepoEntry, writeRepoEntry } from "../security/repo-files.js";
 import type { Rehearsal } from "./publish-data.js";
 import { pgEnv } from "./postgres-sandbox.js";
 import { explainCheckpoint, type ChangeNote } from "../agents/history.js";
@@ -6,9 +9,6 @@ import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
   chownSync,
-  closeSync,
-  fchmodSync,
-  openSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -16,7 +16,6 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
-  readFileSync,
   rmSync,
   statSync,
   writeFileSync
@@ -73,10 +72,11 @@ export interface TimeMachineOptions {
   maxSnapshots?: number;
   notes?: {
     read(key: string): ChangeNote | null;
+    readMany?(keys: string[]): Map<string, ChangeNote>;
     write(key: string, note: ChangeNote): void;
   };
   prepareWorkspace?: () => Promise<void>;
-  checkRelease?: (dir: string, tree: string, draft?: boolean) => Promise<Rehearsal | void>;
+  checkRelease?: (dir: string, tree: string, draft?: boolean, migration?: unknown) => Promise<Rehearsal | void>;
   onCheckChange?: () => void;
   onRejected?: (tree: string, reason: string, repairable: boolean) => void;
   onCheckedSave?: (dir: string, sha: string, subject: string) => void;
@@ -226,7 +226,7 @@ export class TimeMachine {
     }
 
     if (!existsSync(this.options.appDbPath)) {
-      await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, "PRAGMA journal_mode=WAL;"]);
+      await execFileAsync("sqlite3", sqliteCli(this.options.appDbPath, "PRAGMA journal_mode=WAL;", true));
       try {
         chmodSync(this.options.appDbPath, 0o660);
       } catch {
@@ -342,7 +342,7 @@ export class TimeMachine {
 
     try {
       const escapedTmp = rawTmp.replace(/'/g, "''");
-      await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${escapedTmp}';`], {
+      await execFileAsync("sqlite3", sqliteCli(this.options.appDbPath, `VACUUM INTO '${escapedTmp}';`), {
         timeout: 30_000
       });
       await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, rawTmp], { timeout: 30_000 });
@@ -381,14 +381,15 @@ export class TimeMachine {
     if (!existsSync(this.options.appDbPath)) {
       throw new Error("Live SQLite database does not exist yet.");
     }
-    const tmpCopy = `${previewDbPath}.sync.${Date.now()}`;
+    const tmpCopy = `${previewDbPath}.sync.${crypto.randomUUID()}`;
     try {
       mkdirSync(dirname(previewDbPath), { recursive: true, mode: 0o2770 });
+      assertSqlitePath(previewDbPath, true);
       const escaped = tmpCopy.replace(/'/g, "''");
-      await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${escaped}';`], { timeout: 30_000 });
+      await execFileAsync("sqlite3", sqliteCli(this.options.appDbPath, `VACUUM INTO '${escaped}';`), { timeout: 30_000 });
       const tableList = await execFileAsync(
         "sqlite3",
-        ["-cmd", ".timeout 5000", tmpCopy, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"],
+        sqliteCli(tmpCopy, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"),
         { timeout: 10_000 }
       );
       const tables = tableList.stdout
@@ -401,8 +402,10 @@ export class TimeMachine {
           ...tables.filter((t) => t !== "_aloha_migrations").map((t) => `DELETE FROM "${t.replace(/"/g, '""')}";`),
           "PRAGMA foreign_keys = ON;"
         ].join("\n");
-        await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", tmpCopy, stmts], { timeout: 15_000 });
+        await execFileAsync("sqlite3", sqliteCli(tmpCopy, stmts), { timeout: 15_000 });
       }
+      assertSqlitePath(previewDbPath, true);
+      assertSqlitePath(tmpCopy);
       chmodSync(tmpCopy, 0o660);
       rmSync(`${previewDbPath}-wal`, { force: true });
       rmSync(`${previewDbPath}-shm`, { force: true });
@@ -546,11 +549,13 @@ export class TimeMachine {
     return this.withTree(tree, safeMode, dir => work(dir,tree,targetSha));
   }
 
-  async publishCommit(sha: string | undefined, safeMode: boolean, hold?: boolean, migration?: unknown): Promise<string> {
+  async publishCommit(sha: string | undefined, safeMode: boolean, hold?: boolean, migration?: unknown, progress?: (phase: string) => void): Promise<string> {
     return this.inspectCommit(sha, safeMode, async (dir,tree,targetSha) => {
       const held = this.options.heldCommit?.();
       if (held && held !== targetSha && !(hold && sha)) throw Error("Live version held. Choose a version in History.");
-      const check = await this.options.checkRelease?.(dir, tree);
+      progress?.("Testing pages and rehearsing database changes");
+      const check = await this.options.checkRelease?.(dir, tree, false, migration);
+      progress?.("Activating the tested version");
       await this.activate(dir, targetSha, hold, check, migration);
       return targetSha;
     });
@@ -570,25 +575,17 @@ export class TimeMachine {
     this.checking = true;
     this.options.onCheckChange?.();
     try {
-      const archive = await execFileAsync(
-        "git",
-        ["--git-dir", this.gitDir, "-c", "core.hooksPath=/dev/null", "archive", targetSha],
-        {
-          cwd: this.options.appRepoDir,
-          encoding: "buffer",
-          maxBuffer: 32 * 1024 * 1024
-        }
-      );
-      await new Promise<void>((resolvePromise, rejectPromise) => {
-        const tar = spawn("tar", ["-x", "-C", tmpDir]);
-        tar.on("error", rejectPromise);
-        tar.stdin.on("error", rejectPromise);
-        tar.stderr.resume();
-        tar.on("close", (code) =>
-          code === 0 ? resolvePromise() : rejectPromise(new Error(`tar extract failed (${code})`))
-        );
-        tar.stdin.end(archive.stdout);
+      const git = spawn("git", ["--git-dir", this.gitDir, "-c", "core.hooksPath=/dev/null", "archive", targetSha],
+        { cwd: this.options.appRepoDir, timeout: 60000, stdio: ["ignore", "pipe", "ignore"] });
+      const tar = spawn("tar", ["-x", "-C", tmpDir], { timeout: 60000, stdio: ["pipe", "ignore", "ignore"] });
+      const completed = (child: ReturnType<typeof spawn>, action: string) => new Promise<void>((ok, fail) => {
+        child.on("error", fail);
+        child.on("close", code => code === 0 ? ok() : fail(Error(action + " failed (" + code + ")")));
       });
+      const extraction = await Promise.allSettled([
+        completed(git, "git archive"), completed(tar, "tar extract"), pipeline(git.stdout, tar.stdin)
+      ]);
+      for (const result of extraction) if (result.status === "rejected") throw result.reason;
 
       const gate = await validateAppDirectory(tmpDir, { safeMode });
       if (!gate.passed) {
@@ -641,8 +638,10 @@ export class TimeMachine {
     }
 
     const records = rawLog.split("\x1e").filter((r) => r.trim().length > 0);
-    return records.map((rec) => {
-      const [sha, shortSha, subject, createdAt, parent, tree, body = "", files = ""] = rec.trim().split("\x1f");
+    const parsed = records.map(rec => rec.trim().split("\x1f"));
+    const notes = this.options.notes?.readMany?.(parsed.flatMap(([sha,,,,parent,tree]) => [sha, parent + "." + tree]));
+    const readNote = (key: string) => notes ? notes.get(key) : this.options.notes?.read(key);
+    return parsed.map(([sha, shortSha, subject, createdAt, parent, tree, body = "", files = ""]) => {
       const getTrailer = (name: string): string | null => {
         const m = body.match(new RegExp(`^${name}:\\s*(.+)$`, "m"));
         return m ? m[1].trim() : null;
@@ -652,15 +651,14 @@ export class TimeMachine {
       let snapshotBytes: number | null = null;
       if (snapName && VALID_SNAPSHOT_NAME.test(snapName)) {
         const snapPath = join(this.options.snapshotsDir, snapName);
-        if (existsSync(snapPath)) {
-          snapshotBytes = statSync(snapPath).size;
-        }
+        const stat = lstatSync(snapPath, { throwIfNoEntry: false });
+        if (stat?.isFile() && stat.nlink === 1) snapshotBytes = stat.size;
       }
       const costRaw = getTrailer("Cost-USD");
       const trigger = getTrailer("Trigger") ?? "prompt";
-      const note = this.options.notes?.read(sha) ??
+      const note = readNote(sha) ??
         (["terminal", "user-prompt", "auto-review", "self-heal"].includes(trigger)
-          ? this.options.notes?.read(parent + "." + tree) : null);
+          ? readNote(parent + "." + tree) : null);
       return explainCheckpoint({
         sha,
         shortSha,
@@ -722,6 +720,9 @@ export class TimeMachine {
     if (!/^[a-f0-9]{7,40}$/i.test(opts.sha)) {
       throw new Error("Invalid commit SHA");
     }
+    if (opts.mode === "code_and_data" && opts.publishMode !== "turbo") {
+      throw Error("Full restore requires Turbo mode so the restored code and live database are released together.");
+    }
     if (this.options.heldCommit?.() && opts.mode === "code_and_data") {
       throw Error("Release the live hold before restoring production data.");
     }
@@ -738,7 +739,8 @@ export class TimeMachine {
       }
       const snapRoot = resolve(this.options.snapshotsDir);
       const upZstPath = resolve(snapRoot, target.snapshotUploads);
-      if (!upZstPath.startsWith(snapRoot + "/") || !existsSync(upZstPath)) return;
+      const archive = lstatSync(upZstPath, { throwIfNoEntry: false });
+      if (!upZstPath.startsWith(snapRoot + "/") || !archive?.isFile() || archive.nlink !== 1) throw Error("Missing or unsafe uploads archive.");
       const tmpTar = join(snapRoot, `.uploads-restore-${Date.now()}.tar`);
       const stageDir = join(snapRoot, `.uploads-stage-${Date.now()}`);
       try {
@@ -766,7 +768,8 @@ export class TimeMachine {
       }
       const snapRoot = resolve(this.options.snapshotsDir);
       const zstPath = resolve(snapRoot, target.snapshotDb);
-      if (!zstPath.startsWith(snapRoot + "/") || !existsSync(zstPath)) {
+      const archive = lstatSync(zstPath, { throwIfNoEntry: false });
+      if (!zstPath.startsWith(snapRoot + "/") || !archive?.isFile() || archive.nlink !== 1) {
         throw new Error(`Snapshot file missing or invalid: ${target.snapshotDb}`);
       }
 
@@ -788,10 +791,11 @@ export class TimeMachine {
       }
 
       if (this.options.postgresUrl) throw Error("Cannot restore a SQLite snapshot over PostgreSQL.");
-      const tmpRestoreDb = `${this.options.appDbPath}.restore.${Date.now()}`;
+      assertSqlitePath(this.options.appDbPath);
+      const tmpRestoreDb = `${this.options.appDbPath}.restore.${crypto.randomUUID()}`;
       try {
         await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpRestoreDb, zstPath], { timeout: 30_000 });
-        const integrity = await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", tmpRestoreDb, "PRAGMA integrity_check;"], {
+        const integrity = await execFileAsync("sqlite3", sqliteCli(tmpRestoreDb, "PRAGMA integrity_check;"), {
           timeout: 15_000
         });
         if (integrity.stdout.trim().toLowerCase() !== "ok") {
@@ -802,8 +806,10 @@ export class TimeMachine {
         }
         // Checkpoint the old WAL before replacing the file. A failed rename must
         // leave a complete database behind, even when storage is exhausted.
-        const checkpoint = await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, "PRAGMA wal_checkpoint(TRUNCATE);"], { timeout: 15000 });
+        const checkpoint = await execFileAsync("sqlite3", sqliteCli(this.options.appDbPath, "PRAGMA wal_checkpoint(TRUNCATE);"), { timeout: 15000 });
         if (!checkpoint.stdout.trim().startsWith("0|")) throw Error("Live database is busy");
+        assertSqlitePath(this.options.appDbPath);
+        assertSqlitePath(tmpRestoreDb);
         chmodSync(tmpRestoreDb, 0o660);
         rmSync(`${this.options.appDbPath}-wal`, { force: true });
         rmSync(`${this.options.appDbPath}-shm`, { force: true });
@@ -881,7 +887,7 @@ export class TimeMachine {
     return results.sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  resolveSafeRepoPath(relPath: string): string {
+  resolveSafeRepoPath(relPath: string, allowLinkedReplacement = false): string {
     if (typeof relPath !== "string" || relPath.includes("\0")) {
       throw new Error(`Invalid file path: ${relPath}`);
     }
@@ -895,7 +901,7 @@ export class TimeMachine {
     if (!normRel || normRel.startsWith("..") || isAbsolute(normRel)) {
       throw new Error("Path traversal blocked");
     }
-    const segments = normRel.split("/");
+    const segments = normRel.split("/").map(segment => segment.toLowerCase());
     if (
       segments[0] === ".git" ||
       segments[0] === "data" ||
@@ -908,21 +914,18 @@ export class TimeMachine {
     }
 
     let cur = repoRoot;
-    for (const seg of segments) {
+    for (const seg of normRel.split("/")) {
       cur = join(cur, seg);
-      if (existsSync(cur)) {
-        const st = lstatSync(cur);
-        if (st.isSymbolicLink()) {
-          throw new Error(`Symbolic link rejected at ${normRel}`);
-        }
-      }
+      const st = lstatSync(cur, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) throw new Error(`Symbolic link rejected at ${normRel}`);
+      if (st && !st.isDirectory() && (!st.isFile() || (!allowLinkedReplacement && st.nlink !== 1))) throw Error("Unsafe workspace file.");
     }
     return abs;
   }
 
   readRepoFile(relPath: string): string {
     const abs = this.resolveSafeRepoPath(relPath);
-    return readFileSync(abs, "utf8");
+    return readRepoEntry(this.options.appRepoDir, abs).toString("utf8");
   }
 
   async writeRepoFileChecked(opts: {
@@ -934,30 +937,16 @@ export class TimeMachine {
     subject?: string;
   }): Promise<CheckpointSummary> {
     await this.options.prepareWorkspace?.();
-    const abs = this.resolveSafeRepoPath(opts.relPath);
-    const hadFile = existsSync(abs);
-    const prevContent = hadFile ? readFileSync(abs) : null;
-
-    mkdirSync(dirname(abs), { recursive: true, mode: 0o2770 });
-    // A managed CLI may own a readable 0640 file. Replace the directory
-    // entry atomically instead of truncating the agent's inode.
-    const replace = (content: string | Buffer) => {
-      const temp = join(dirname(abs), ".studio-edit-" + crypto.randomUUID());
-      const fd = openSync(temp, "wx", 0o600);
-      try {
-        try {
-          writeFileSync(fd, content);
-          fchmodSync(fd, 0o660);
-        } finally { closeSync(fd); }
-        renameSync(temp, abs);
-      } catch (err) {
-        rmSync(temp, {force:true});
-        throw err;
-      }
-    };
-    replace(opts.content);
-
+    const abs = this.resolveSafeRepoPath(opts.relPath, true);
+    const stat = lstatSync(abs, { throwIfNoEntry: false });
+    // Preserve multiply-linked agent files for rollback without ever reading
+    // the linked inode through the Studio file API.
+    const linked = stat && stat.nlink > 1 && stat.isFile() ? join(this.options.snapshotsDir, ".edit-" + crypto.randomUUID()) : null;
+    const prevContent = stat && !linked ? readRepoEntry(this.options.appRepoDir, abs) : null;
+    const replace = (content: string | Buffer) => writeRepoEntry(this.options.appRepoDir, abs, content);
+    if (linked) withRepoEntry(this.options.appRepoDir, abs, false, path => renameSync(path, linked), true);
     try {
+      replace(opts.content);
       return await this.createCheckpoint({
         subject: opts.subject ?? `edit: Update ${opts.relPath}`,
         agent: "studio",
@@ -970,12 +959,16 @@ export class TimeMachine {
     } catch (err) {
       if (err instanceof WorkspaceChanged) throw err;
       // Revert invalid edit so workspace never remains broken
-      if (hadFile && prevContent !== null) {
+      if (linked) {
+        withRepoEntry(this.options.appRepoDir, abs, false, path => renameSync(linked, path));
+      } else if (prevContent !== null) {
         replace(prevContent);
       } else {
-        rmSync(abs, { force: true });
+        withRepoEntry(this.options.appRepoDir, abs, false, path => rmSync(path, { force: true }));
       }
       throw err;
+    } finally {
+      if (linked) rmSync(linked, {force: true});
     }
   }
 
@@ -1039,7 +1032,7 @@ export class TimeMachine {
           "-f", join(stageDir, "live.pg.dump")], {env:pgEnv(postgres), timeout:60000});
       } else if (existsSync(this.options.appDbPath)) {
         const exportDb = join(bundleRoot, "data", "app.db").replace(/'/g, "''");
-        await execFileAsync("sqlite3", ["-cmd", ".timeout 5000", this.options.appDbPath, `VACUUM INTO '${exportDb}';`]);
+        await execFileAsync("sqlite3", sqliteCli(this.options.appDbPath, `VACUUM INTO '${exportDb.replaceAll("'", "''")}';`));
       }
 
       // Do not depend on an app-supplied nginx.conf. Pass the deployment

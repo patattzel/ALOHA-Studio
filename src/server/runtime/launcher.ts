@@ -1,4 +1,4 @@
-import { detached, killGroup } from "./child-group.js";
+import { detached, killGroup, stopTerminal } from "./child-group.js";
 import { terminalJobsRunning } from "./terminal-activity.js";
 import net from "node:net";
 import { existsSync, mkdirSync } from "node:fs";
@@ -100,6 +100,7 @@ interface LauncherRpcResponse {
   timedOut?: boolean;
   assistantText?: string;
   rawLog?: string;
+  failedWrites?: string[];
   error?: string;
 }
 
@@ -215,7 +216,8 @@ export class SocketLauncherBackend implements RuntimeBackend {
     return {
       exitCode: res.exitCode ?? 1,
       assistantText: res.assistantText ?? "",
-      rawLog: res.rawLog ?? ""
+      rawLog: res.rawLog ?? "",
+      ...(res.failedWrites?.length ? {failedWrites: res.failedWrites} : {})
     };
   }
 
@@ -500,7 +502,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       },
       detached, stdio: ["pipe", "pipe", "pipe"]
     });
-    child.stdin.on("error", () => child.kill("SIGTERM"));
+    child.stdin.on("error", () => stopTerminal(child));
     const terminals = this.terminals;
     terminals.add(child);
     let closed = false;
@@ -523,7 +525,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
           closed = true;
           terminals.delete(child);
           if (child.exitCode === null && !child.killed) {
-            child.kill("SIGTERM");
+            stopTerminal(child);
           }
         }
       };
@@ -559,7 +561,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
   async shutdown(): Promise<void> {
     for (const term of this.terminals) {
       try {
-        term.kill("SIGTERM");
+        stopTerminal(term);
       } catch {
         // ignore
       }

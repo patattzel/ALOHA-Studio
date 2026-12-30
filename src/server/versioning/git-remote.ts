@@ -112,6 +112,9 @@ export class GitRemoteManager {
           "core.hooksPath=/dev/null",
           "-c",
           "core.fsmonitor=false",
+          "-c", "http.followRedirects=false",
+          "-c", "protocol.allow=never",
+          "-c", "protocol.https.allow=always",
           ...args
         ],
         {

@@ -46,9 +46,8 @@ function M.verify_request(self)
   local headers = self and self.req and self.req.headers
 
   local expected_cron = os.getenv("ALOHA_CRON_TOKEN") or ""
-  local expected_bridge = bridge.token()
 
-  if expected_cron == "" and expected_bridge == "" then
+  if expected_cron == "" and not bridge.is_configured() then
     return false, "unauthorized"
   end
 
@@ -66,18 +65,14 @@ function M.verify_request(self)
   if type(bridge_hdr) ~= "string" or bridge_hdr == "" then
     bridge_hdr = util.header_value(headers, "x-aloha-bridge-token")
   end
-  if expected_bridge ~= "" and type(bridge_hdr) == "string" and bridge_hdr ~= "" then
-    if util.constant_time_equals(bridge_hdr, expected_bridge) then
-      return true
-    end
-  end
+  if bridge.verify_token(bridge_hdr) then return true end
 
   local auth_hdr = util.header_value(headers, "authorization")
   if type(auth_hdr) == "string" then
     local bearer = auth_hdr:match("^[Bb]earer%s+(.+)$")
     if type(bearer) == "string" and bearer ~= "" then
       if (expected_cron ~= "" and util.constant_time_equals(bearer, expected_cron))
-        or (expected_bridge ~= "" and util.constant_time_equals(bearer, expected_bridge))
+        or bridge.verify_token(bearer)
       then
         return true
       end

@@ -23,8 +23,8 @@ function projection(columns: Columns) {
 // above existing IDs without rewinding a previously used sequence on reimport.
 export async function advanceSequences(db: Pick<PoolClient, "query">, table: string, keys: string[], schema?: string) {
   if (!keys.length) return;
-  const result = await db.query<{ schema: string; sequence: string; column_name: string; increment: string }>(`
-    SELECT n.nspname AS schema, seq.relname AS sequence, a.attname AS column_name, s.seqincrement AS increment
+  const result = await db.query<{ schema: string; table_schema: string; sequence: string; column_name: string; increment: string }>(`
+    SELECT app.nspname AS table_schema, n.nspname AS schema, seq.relname AS sequence, a.attname AS column_name, s.seqincrement AS increment
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace app ON app.oid=c.relnamespace
     JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum>0
@@ -40,7 +40,7 @@ export async function advanceSequences(db: Pick<PoolClient, "query">, table: str
     const step = BigInt(row.increment);
     const aggregate = step > 0n ? "max" : "min";
     const edge = (await db.query("SELECT " + aggregate + "(" + quoteIdent(row.column_name) +
-      ") AS edge FROM " + quoteIdent(row.schema) + "." + quoteIdent(table))).rows[0].edge;
+      ") AS edge FROM " + quoteIdent(row.table_schema) + "." + quoteIdent(table))).rows[0].edge;
     if (edge === null) continue;
     const state = (await db.query("SELECT last_value, is_called FROM " + seq)).rows[0];
     const next = BigInt(state.last_value) + (state.is_called ? step : 0n);
@@ -74,6 +74,9 @@ export class PostgresInspector {
 
   private async transaction<T>(run: (db: PoolClient) => Promise<T>): Promise<T> {
     const db = await this.pool.connect();
+    let broken = false;
+    const onError = () => { broken = true; };
+    db.on("error", onError);
     try {
       await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
       const result = await run(db);
@@ -83,7 +86,8 @@ export class PostgresInspector {
       await db.query("ROLLBACK").catch(() => undefined);
       throw err;
     } finally {
-      db.release();
+      db.off("error", onError);
+      db.release(broken);
     }
   }
 

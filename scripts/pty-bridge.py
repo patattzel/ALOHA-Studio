@@ -14,6 +14,7 @@ import signal
 import struct
 import sys
 import termios
+import time
 
 
 def set_winsize(fd: int, rows: int, cols: int) -> None:
@@ -46,12 +47,29 @@ def main() -> int:
 
     set_winsize(master_fd, rows, cols)
 
-    def forward_term(_signum, _frame):
+    # pty.fork creates a separate session. The launcher's process group
+    # cannot terminate jobs in it, including the foreground job of bash.
+    stopping = None
+    groups = {pid}
+
+    def signal_jobs(sig):
         try:
-            # Interactive bash ignores SIGTERM. Closing its PTY should hang it up.
-            os.killpg(pid, signal.SIGHUP)
+            foreground = os.tcgetpgrp(master_fd)
+            if foreground > 0 and foreground != os.getpgrp():
+                groups.add(foreground)
         except OSError:
             pass
+        for group in groups:
+            try:
+                os.killpg(group, sig)
+            except OSError:
+                pass
+
+    def forward_term(_signum, _frame):
+        nonlocal stopping
+        if stopping is None:
+            stopping = time.monotonic() + 0.6
+            signal_jobs(signal.SIGHUP)
 
     signal.signal(signal.SIGTERM, forward_term)
     signal.signal(signal.SIGINT, forward_term)
@@ -64,6 +82,9 @@ def main() -> int:
     stdin_open = True
     pending = bytearray()
     while True:
+        if stopping is not None and time.monotonic() >= stopping:
+            signal_jobs(signal.SIGKILL)
+            break
         rlist = [master_fd]
         if stdin_open and len(pending) < 65536:
             rlist.append(stdin_fd)
@@ -100,6 +121,7 @@ def main() -> int:
                 data = os.read(stdin_fd, 4096)
                 if not data:
                     stdin_open = False
+                    forward_term(None, None)
                 else:
                     # Support inline resize control sequence: \x1b]9999;cols;rows\x07
                     while b"\x1b]9999;" in data:
@@ -125,9 +147,12 @@ def main() -> int:
             except OSError as exc:
                 if exc.errno != errno.EAGAIN:
                     stdin_open = False
+                    forward_term(None, None)
 
         wpid, status = os.waitpid(pid, os.WNOHANG)
         if wpid == pid:
+            if stopping is not None:
+                signal_jobs(signal.SIGKILL)
             # Drain remaining master output
             while True:
                 try:
@@ -145,6 +170,8 @@ def main() -> int:
                 return os.WEXITSTATUS(status)
             return 128 + os.WTERMSIG(status)
 
+    if stopping is not None:
+        signal_jobs(signal.SIGKILL)
     _, status = os.waitpid(pid, 0)
     try:
         os.close(master_fd)

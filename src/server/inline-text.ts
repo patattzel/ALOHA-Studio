@@ -10,10 +10,11 @@ const unavailable =
 
 // The frame only supplies a tag and displayed text. Ignore paths, selectors,
 // offsets, HTML and code supplied by the page. Resolve against the saved views.
-export function editLiteral(tm: TimeMachine, tag: string, before: string, after: string) {
+export function editLiteral(tm: TimeMachine, tag: string, before: string, after: string, contextId?: string) {
   if (
     ![tag, before, after].every((v) => typeof v === "string") ||
     !allowed.test(tag) ||
+    (contextId !== undefined && (typeof contextId !== "string" || !contextId || contextId.length > 256)) ||
     !normal(before) ||
     !normal(after) ||
     before.length > 2000 ||
@@ -66,6 +67,16 @@ export function editLiteral(tm: TimeMachine, tag: string, before: string, after:
             !child.value.includes("\ue000") &&
             normal(child.value) === normal(before)
           ) {
+            if (contextId) {
+              let ancestor: DefaultTreeAdapterMap["node"] | null = n;
+              let id: string | undefined;
+              while (ancestor && "tagName" in ancestor) {
+                id = ancestor.attrs.find(a => a.name === "id")?.value;
+                if (id !== undefined) break;
+                ancestor = ancestor.parentNode;
+              }
+              if (id !== contextId) continue;
+            }
             const loc = child.sourceCodeLocation;
             if (match || !loc || !n.sourceCodeLocation?.endTag) throw Error(unavailable);
             const raw = source.slice(loc.startOffset, loc.endOffset);

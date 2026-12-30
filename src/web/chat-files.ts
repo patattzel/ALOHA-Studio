@@ -28,7 +28,7 @@ async function pdfFile(file: File):Promise<Item> {
   try {
     const doc = await task.promise;
     const images:string[] = [];
-    let text = "";
+    let text = "", truncated=false;
     const pages = Math.min(doc.numPages,12);
     for (let i=1;i<=pages;i++) {
       const page = await doc.getPage(i);
@@ -42,12 +42,16 @@ async function pdfFile(file: File):Promise<Item> {
       const content = await page.getTextContent();
       text += content.items.map(item=>"str" in item ? item.str : "").join(" ")+"\n";
       page.cleanup();
-      if (text.length>fileLimits.text) throw Error("Too much text");
+      if (text.length>fileLimits.text) {
+        truncated=true;
+        text=text.slice(0,fileLimits.text-32).replace(/[\ud800-\udbff]$/,"")+"\n[PDF excerpt truncated]";
+        if(i>=3) break;
+      }
     }
     return {file:{name:file.name,kind:"pdf",images,text},size:file.size,
-      detail:images.length+"/"+doc.numPages+" pages as images, text from "+pages+" pages"};
+      detail:images.length+"/"+doc.numPages+" pages as images"+(truncated?", first 20,000 characters only":", text from "+pages+" pages")};
   } catch {
-    throw Error("Use an unlocked PDF with up to 20,000 characters or export selected pages.");
+    throw Error("Use an unlocked PDF or export selected pages.");
   } finally { await task.destroy(); }
 }
 

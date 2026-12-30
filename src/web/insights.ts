@@ -1,3 +1,4 @@
+import { confirmDialog } from "./layers.js";
 import { requestJson } from "./api.js";
 import type { Task } from "./editorial.js";
 import { retentionOptions, shiftDay, type InsightReport } from "../shared/insights.js";
@@ -19,6 +20,9 @@ function preferences(r: InsightReport) {
     <label class="inline"><input type="checkbox" name="breakdowns" ${r.breakdowns ? "checked" : ""}>Group by device and traffic source</label>
     <small>Classifies headers on this server. No raw user agents, referrers, query strings or IP addresses are stored by Insights.</small>
     <label>Funnels (optional)<textarea rows="2" name="funnels" placeholder="/ > /courses > /contact">${esc(r.funnels.map((f) => f.steps.join(" > ")).join("\n"))}</textarea></label>
+    <label>Add a step<input name="next-page" list="iv-pages" placeholder="Find a page"></label>
+    <datalist id="iv-pages">${r.paths.filter(p=>p.startsWith("/")).map(p=>'<option value="'+esc(p)+'"></option>').join("")}</datalist>
+    <button type="button" class="btn" id="iv-append">Append to funnel</button>
     <small>Up to five sequences, one per line. A funnel remembers progress in tab session storage and sends a step number and shared funnel key to this site. No tracking cookie or visitor ID. Check your privacy notice and consent requirements first.</small>
     </div>
     <small>Removing pages, groups or funnels erases their totals. Shortening retention removes older data. Review your privacy notice after changing settings.</small>
@@ -83,7 +87,14 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
       };
       toggle();
       field("coverage").onchange = toggle;
-      form.onsubmit = (e) => {
+      el.querySelector<HTMLButtonElement>("#iv-append")!.onclick=()=>{
+        const step=field("next-page"), list=field("funnels");
+        if (!step.value.startsWith("/")) return step.focus();
+        list.value+=(list.value.split("\n").at(-1)?.trim() ? " > " : "")+step.value.trim();
+        step.value="";
+        list.focus();
+      };
+      form.onsubmit = async (e) => {
         e.preventDefault();
         const lines = (k: string) =>
           field(k)
@@ -103,9 +114,14 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
           breakdowns: enabled && field("breakdowns").checked,
           funnels: enabled ? lines("funnels").map((l) => l.split(">").map((s) => s.trim())) : [],
         };
+        const removesData = !enabled || (r.breakdowns && !config.breakdowns) ||
+          (config.retention>0 && (!r.retention || config.retention<r.retention)) ||
+          r.funnels.some(f=>!config.funnels.some(steps=>steps.join(">")===f.steps.join(">"))) ||
+          r.paths.some(path=>(!whole && !config.paths.includes(path)) ||
+            config.exclusions.some(rule=>rule.endsWith("/*") ? path===rule.slice(0,-2) || path.startsWith(rule.slice(0,-1)):rule===path));
         if (
-          r.enabled &&
-          !confirm(
+          r.enabled && removesData &&
+          !await confirmDialog(
             enabled
               ? "Save these settings? Removed paths, groups and funnels and any expired totals will be erased."
               : "Stop counting and erase all Insights totals?",

@@ -102,7 +102,7 @@ RUN ln -s /app/code/scripts/aloha-ui.mjs /usr/local/bin/aloha-ui \
     && ln -s /app/code/scripts/aloha-agent.mjs /usr/local/bin/aloha-agent \
     && ln -s /app/code/scripts/aloha-context /usr/local/bin/aloha-context \
     && chmod -R a+rX templates lua \
-    && chmod 0755 scripts/aloha-agent.mjs start.sh scripts/aloha-context scripts/aloha-ui.mjs \
+    && chmod 0755 scripts/research-render.mjs scripts/aloha-agent.mjs start.sh scripts/aloha-context scripts/aloha-ui.mjs \
     && mkdir -p /app/data /run/aloha /tmp/node-compile-cache
 
 ENV NODE_ENV="production" \

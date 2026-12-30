@@ -21,17 +21,48 @@ interface Question {
 const escape = (s: string) =>
   s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
-export function migrateSite(config: SiteConfig, finished: (message: string) => void) {
+const sessionKey = "aloha.migration.request";
+let background:AbortController | undefined;
+
+export function resumeMigration(config: SiteConfig, finished:(message:string)=>void, id=tabPrefs.getItem(sessionKey)) {
+  if (!id || document.querySelector(".migration, #migration-banner")) return;
+  const controller = background = new AbortController();
+  const banner = document.createElement("button");
+  banner.className = "btn btn-primary";
+  banner.id="migration-banner";
+  banner.style.cssText="position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:calc(100vw - 32px);white-space:normal;z-index:40";
+  banner.textContent = "Migration in progress · View";
+  banner.onclick=()=>migrateSite(config,finished,id);
+  document.body.append(banner);
+  void migrationStatus(id,job=>{
+    banner.textContent="Migration · "+(job?.progress?.stage ?? "Waiting for agent")+" · View";
+  },controller.signal).then(job=>{
+    if(controller.signal.aborted)return;
+    if(job?.status==="completed"){
+      banner.remove();
+      tabPrefs.removeItem(sessionKey);
+      finished(readyMessage(config));
+    } else banner.textContent=job ? "Migration needs attention · Review" : "Reconnect to migration";
+  });
+}
+function readyMessage(config:SiteConfig) {
+  return "Migration ready. Review the draft and tests before publishing."+
+    (config.accessMode==="only_me" ? " Only you can see Live. Choose Public in Settings when ready." : "");
+}
+export function migrateSite(config: SiteConfig, finished: (message: string) => void, resumeId?:string) {
   if (document.querySelector(".migration")) return;
   const dialog = document.createElement("dialog");
   dialog.className = "guest-dialog migration";
   dialog.setAttribute("aria-labelledby", "migration-heading");
   document.body.append(dialog);
-  const sessionKey = "aloha.migration.request";
+  background?.abort();
+  document.getElementById("migration-banner")?.remove();
+  let running = resumeId;
   const controller = new AbortController();
   dialog.onclose = () => {
     controller.abort();
     dialog.remove();
+    if(running) resumeMigration(config,finished,running);
   };
   let recipient = "", rehearsal = "";
   const canName = defaultProjectName(config.siteName || "");
@@ -41,6 +72,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     report: SourceReport,
     reference = "",
     ai = false,
+    fromZip = false,
     faithful = false,
     index = 0,
     url = "",
@@ -122,7 +154,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
             : { body: JSON.stringify({ url }) }),
         });
         reference = report.reference;
-        faithful = archive;
+        fromZip = faithful = archive;
         chosen.clear();
         recipient = "";
         approved.clear();
@@ -303,7 +335,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   }
   function review(archive: boolean) {
     const assets = selectedMedia();
-    const brief = migrationPrompt(
+    const buildBrief = () => migrationPrompt(
       reference,
       faithful ? (rehearsal ? [rehearsalDecision(rehearsal, report.gatedPath)] : []) : exchanges,
       assets,
@@ -312,6 +344,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       recipient,
       nameProject,
     );
+    let brief = buildBrief();
     const switchMode = config.publishMode !== "safe";
     show(
       "Approve the migration",
@@ -349,8 +382,8 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     );
     if (canName) $<HTMLInputElement>("project-name").onchange = (event) => {
       nameProject = (event.target as HTMLInputElement).checked;
-      review(archive);
-      $("project-name").focus();
+      brief = buildBrief();
+      $<HTMLTextAreaElement>("brief").value=brief;
     };
     $("copy").onclick = async () => {
       try {
@@ -363,6 +396,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
     };
   }
   function forget() {
+    running=undefined;
     try {
       tabPrefs.removeItem(sessionKey);
     } catch {
@@ -372,9 +406,10 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   function complete() {
     forget();
     dialog.close();
-    finished("Migration ready. Check the draft before publishing.");
+    finished(readyMessage(config));
   }
   async function follow(id: string) {
+    running=id;
     show(
       "Migration in progress",
       '<p id="mi-repair" hidden></p><p id="mi-stage" role="status">Waiting for the agent…</p><p id="mi-time"></p><div id="mi-console" hidden></div><small>Keep working while your draft builds. Reopen Import site in this tab to see progress. Visitors still see the published version.</small>',
@@ -413,10 +448,10 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
       if (job.error?.startsWith("Draft kept in preview.")) {
         show("Review your draft", "<p>" + escape(job.error.split("\n")[0]) +
           "</p><p>Continue in chat or the editor and run Test draft again. Visitors still see the previous version.</p>",
-          "Open preview", async () => dialog.close());
+          "Open preview", async () => { dialog.close(); finished("Draft kept in preview. Review the test report before publishing."); });
         return;
       }
-      if (report) review(Boolean(file && chosen.size));
+      if (report) review(fromZip);
       else source();
       $("error").textContent = job.error || "Build stopped. Check History before trying again.";
       return;
@@ -436,7 +471,7 @@ export function migrateSite(config: SiteConfig, finished: (message: string) => v
   }
   let saved;
   try {
-    saved = tabPrefs.getItem(sessionKey);
+    saved = resumeId ?? tabPrefs.getItem(sessionKey);
   } catch {
     /* storage disabled */
   }

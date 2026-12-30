@@ -260,6 +260,6 @@ export class Quality {
       throw new CheckFailure("Protected workflows changed. " + [...regressions].join(". ").slice(0, 500));
   }
   finish(report: Report, passed: boolean, summary: string, repairable = false) {
-    this.db.setSetting("quality.report", { ...report, passed, repairable, summary: summary.slice(0, 3500) });
+    this.db.setSetting("quality.report", { ...report, passed, repairable, summary: summary.slice(0, 8000) });
   }
 }

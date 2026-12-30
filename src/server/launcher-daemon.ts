@@ -4,7 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { chmodSync, chownSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { detached, killGroup } from "./runtime/child-group.js";
+import { detached, killGroup, stopTerminal } from "./runtime/child-group.js";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { runAcpSession } from "./agents/acp-adapter.js";
@@ -33,6 +33,7 @@ export interface LauncherDaemonOptions {
   toolsRoot: string;
 }
 
+const researchScript = fileURLToPath(new URL("../../scripts/research-render.mjs", import.meta.url));
 const uiScript = fileURLToPath(new URL("../../scripts/aloha-ui.mjs", import.meta.url));
 const SAFE_EXACT_COMMANDS = new Set([
   uiScript,
@@ -63,6 +64,7 @@ const ALLOWED_APP_ENV_VARS = new Set([
   "ALOHA_SITE_NAME",
   "ALOHA_UPLOADS_DIR",
   "ALOHA_LIVE_ORIGIN",
+  "ALOHA_TRUST_ROUTER_HEADERS",
   "CLOUDRON_POSTGRESQL_URL",
   "LAPIS_ENVIRONMENT",
 ]);
@@ -290,7 +292,8 @@ export class LauncherDaemon {
     stderr: string;
     timedOut: boolean;
   }> {
-    if (!isAllowedCommand(spec.command, this.options.toolsRoot)) {
+    const research = spec.command === researchScript;
+    if (research ? spec.args.length > 0 : !isAllowedCommand(spec.command, this.options.toolsRoot)) {
       throw new Error(`Command not permitted in app sandbox: ${spec.command}`);
     }
     if (!isAllowedCwd(spec.cwd, this.options.allowedAppRoot)) {
@@ -299,16 +302,17 @@ export class LauncherDaemon {
     const test = spec.command === uiScript;
     // Only the trusted browser runner may receive a plan. Keep it out of
     // OpenResty services, interactive terminals and agent processes.
-    const env = test ? { ...this.sanitizeAppEnv(spec.env), HOME: "/tmp/aloha-test" } : this.sanitizeAppEnv(spec.env, "agent");
+    const env = research ? { ...this.sanitizeAppEnv({}), HOME:"/tmp/aloha-test", PATH:dirname(process.execPath) + ":/usr/bin:/bin" } :
+      test ? { ...this.sanitizeAppEnv(spec.env), HOME: "/tmp/aloha-test" } : this.sanitizeAppEnv(spec.env, "agent");
     if (test && spec.env.ALOHA_REHEARSAL_POSTGRES) env.ALOHA_REHEARSAL_POSTGRES = spec.env.ALOHA_REHEARSAL_POSTGRES;
     if (test && spec.env.ALOHA_IMPORT_CHECKS !== undefined) {
       env.ALOHA_IMPORT_CHECKS = spec.env.ALOHA_IMPORT_CHECKS;
     }
-    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, test ? "test" : "agent");
+    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, test || research ? "test" : "agent");
     return new Promise((resolvePromise) => {
       const timeoutMs = Math.min(300_000, Math.max(1000, spec.timeoutMs ?? 120_000));
       const child = spawn(bin, fullArgs, {
-        cwd: spec.cwd,
+        cwd: research ? "/tmp" : spec.cwd,
         env,
         detached, stdio: ["pipe", "pipe", "pipe"]
       });
@@ -437,7 +441,7 @@ export class LauncherDaemon {
             const r = Math.min(80, Math.max(12, Number(msg.rows) || 28));
             child.stdin.write(`\x1b]9999;${c};${r}\x07`);
           } else if (msg.type === "stop") {
-            child.kill("SIGTERM");
+            stopTerminal(child);
           }
         } catch {
           // ignore malformed input frame
@@ -448,7 +452,7 @@ export class LauncherDaemon {
     socket.on("close", () => {
       ended = true;
       if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
+        stopTerminal(child);
       }
     });
   }
@@ -609,7 +613,7 @@ export class LauncherDaemon {
     }
     for (const term of this.terminals) {
       try {
-        term.kill("SIGTERM");
+        stopTerminal(term);
       } catch {
         // ignore
       }

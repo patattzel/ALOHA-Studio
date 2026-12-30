@@ -90,10 +90,10 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
   const appRoot = resolve(cfg.appRoot);
   const sdkDir = resolve(cfg.luaSdkDir);
   const luaPath = [
-    `${appRoot}/?.lua`,
-    `${appRoot}/?/init.lua`,
     `${sdkDir}/?.lua`,
     `${sdkDir}/?/init.lua`,
+    `${appRoot}/?.lua`,
+    `${appRoot}/?/init.lua`,
     "/usr/local/openresty/site/lualib/?.lua",
     "/usr/local/openresty/site/lualib/?/init.lua",
     "/usr/local/openresty/lualib/?.lua",
@@ -122,6 +122,74 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
       local dbg_setupvalue = orig_debug and orig_debug.setupvalue
       local dbg_upvaluejoin = orig_debug and orig_debug.upvaluejoin
       local orig_require = require
+      local orig_package = package
+      local orig_getenv = os.getenv
+      local orig_open = io.open
+      local orig_error, orig_type = error, type
+      local sdk = ${JSON.stringify("@" + sdkDir + "/aloha/")}
+      local config = ${JSON.stringify("@" + appRoot + "/config.lua")}
+      local function caller_source()
+        local caller = dbg_getinfo(3, "S")
+        return caller and caller.source or ""
+      end
+      local function framework(src)
+        return src:find("^@/usr/local/share/lua/5%.1/") or src:find("^@/usr/local/openresty/")
+      end
+      local function blocked()
+        orig_error("Blocked in ALOHA Safe Mode")
+      end
+      local public_env = { ALOHA_SITE_NAME=true, ALOHA_LIVE_ORIGIN=true, ALOHA_SAFE_MODE=true,
+        ALOHA_TRUST_ROUTER_HEADERS=true, LAPIS_ENVIRONMENT=true, ALOHA_UPLOADS_DIR=true,
+        ALOHA_DB_PATH=true, ALOHA_LOG_QUERIES=true, PORT=true }
+      os.getenv = function(name)
+        local src = caller_source()
+        if public_env[name] or (src == sdk.."bridge.lua" and (name == "ALOHA_BRIDGE_SOCKET" or name == "ALOHA_BRIDGE_TOKEN"))
+          or (src == sdk.."cron.lua" and name == "ALOHA_CRON_TOKEN")
+          or ((src == sdk.."auth.lua" or src == config) and name == "ALOHA_SESSION_SECRET")
+          or ((src == sdk.."db.lua" or src == config) and name == "CLOUDRON_POSTGRESQL_URL") then
+          return orig_getenv(name)
+        end
+        return nil
+      end
+      io.open = function(path, mode)
+        local src = caller_source()
+        if src ~= sdk.."storage.lua" and not framework(src) then return blocked() end
+        if orig_type(path) ~= "string" or path:find("^/proc/") or path:find("^/sys/") or path:find("/%.%./") then return blocked() end
+        return orig_open(path, mode)
+      end
+      io.input, io.output, io.lines, io.tmpfile = blocked, blocked, blocked, blocked
+      os.remove, os.rename, os.exit = blocked, blocked, blocked
+
+      -- Preserve cosocket methods and yielding while preventing callers from
+      -- obtaining the raw socket or changing the connection destination.
+      local bridge = orig_getenv("ALOHA_BRIDGE_SOCKET") or ""
+      local pg_url = orig_getenv("CLOUDRON_POSTGRESQL_URL") or ""
+      local authority = (pg_url:match("^postgres[ql]*://([^/]+)") or ""):gsub("^.*@", "")
+      local pg_host, pg_port = authority:match("^(.-):(%d+)$")
+      pg_host, pg_port = pg_host or authority, tonumber(pg_port) or 5432
+      if ngx and ngx.socket and ngx.socket.tcp then
+        local tcp = ngx.socket.tcp
+        ngx.socket.udp, ngx.socket.connect = blocked, blocked
+        ngx.socket.tcp = function()
+          local real = tcp()
+          local proxy = {}
+          function proxy:connect(host, port, ...)
+            if bridge ~= "" and host == "unix:"..bridge and port == nil then
+              return real:connect(host)
+            end
+            if pg_host ~= "" and host == pg_host and tonumber(port) == pg_port then
+              return real:connect(host, pg_port)
+            end
+            return blocked()
+          end
+          for _, key in ipairs({"send","receive","receiveany","receiveuntil","settimeout","settimeouts",
+            "setkeepalive","getreusedtimes","close","sslhandshake","shutdown"}) do
+            local method = real[key]
+            if method then proxy[key] = function(_, ...) return method(real, ...) end end
+          end
+          return proxy
+        end
+      end
       local orig_loadstring = loadstring
       local orig_load = load
       local cached_ffi = package.loaded.ffi or orig_require("ffi")
@@ -146,6 +214,13 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
       dofile = function() error("Blocked in ALOHA Safe Mode: dofile is disabled") end
       package.loadlib = function() error("Blocked in ALOHA Safe Mode: package.loadlib is disabled") end
       local locked_cpath = package.cpath
+      local locked_path = package.path
+      local lua_loader = package.loaders[2]
+      -- The yielding PostgreSQL bootstrap must load app.lua outside require.
+      _G.__aloha_app_loader = function()
+        orig_package.path = locked_path
+        return lua_loader("app")
+      end
       local backslash = string.char(92)
       if type(package.loaders) == "table" then
         local orig_loader3 = package.loaders[3]
@@ -156,7 +231,7 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
             if m:find("/", 1, true) or m:find(backslash, 1, true) or m:find("..", 1, true) then
               return "\\n\\tBlocked in ALOHA Safe Mode"
             end
-            package.cpath = locked_cpath
+            orig_package.cpath = locked_cpath
             return orig_loader3(m)
           end
         end
@@ -166,7 +241,7 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
             if m:find("/", 1, true) or m:find(backslash, 1, true) or m:find("..", 1, true) then
               return "\\n\\tBlocked in ALOHA Safe Mode"
             end
-            package.cpath = locked_cpath
+            orig_package.cpath = locked_cpath
             return orig_loader4(m)
           end
         end
@@ -203,28 +278,32 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
       end
 
       _G.require = function(mod)
-        local mod_s = tostring(mod or "")
-        if mod_s == "ffi"
+        if orig_type(mod) ~= "string" or mod:find("%c") or mod:find("..",1,true) or mod:find(backslash,1,true)
+           or mod:find("^/") or mod:find("//",1,true) or mod:find("^%.") then return blocked() end
+        local mod_s = mod:gsub("/", ".")
+        if mod_s:find("..",1,true) or mod_s:find("%.$") then return blocked() end
+        if mod_s == "ffi" or mod_s:match("^ffi%.") or mod_s == "socket" or mod_s:match("^socket%.")
+           or mod_s == "posix" or mod_s:match("^posix%.")
            or mod_s == "jit"
            or mod_s:match("^jit%.")
-           or mod_s == "ngx.pipe"
-           or mod_s == "ngx.process"
-           or mod_s == "resty.shell" then
+           or mod_s == "ngx.pipe" or mod_s:match("^ngx%.pipe%.")
+           or mod_s == "ngx.process" or mod_s:match("^ngx%.process%.")
+           or mod_s == "resty.shell" or mod_s:match("^resty%.shell%.") then
           local caller = dbg_getinfo and dbg_getinfo(2, "S")
           local src = caller and tostring(caller.source or "") or ""
           if not src:find("^@/usr/local/openresty/") then
-            error("Blocked in ALOHA Safe Mode: restricted module access is disabled: " .. mod_s)
+            orig_error("Blocked in ALOHA Safe Mode: restricted module access is disabled: " .. mod_s)
           end
           if mod_s == "ffi" then return cached_ffi end
           if mod_s == "jit" then return cached_jit end
         end
-        local res = orig_require(mod)
-        package.loaded.ffi = nil
+        orig_package.path, orig_package.cpath = locked_path, locked_cpath
+        local res = orig_require(mod_s)
+        orig_package.loaded.ffi = nil
         return res
       end
 
-      _G.debug = {
-        traceback = dbg_traceback,
+      local trusted_debug = {
         getinfo = dbg_getinfo,
         getupvalue = dbg_getupvalue and function(...)
           assert_trusted_debug_caller()
@@ -239,6 +318,21 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
           return dbg_upvaluejoin(...)
         end or nil,
       }
+      -- Lapis clones functions internally. Only framework chunks can access
+      -- the debug operations it needs, including through require("debug").
+      _G.debug = setmetatable({traceback=dbg_traceback}, {
+        __index = function(_, key)
+          if framework(caller_source()) then return trusted_debug[key] end
+        end, __metatable=false
+      })
+      orig_package.loaded.debug = _G.debug
+      -- Give application code no reference to the native searchers or path.
+      local safe_package = setmetatable({}, {
+        __index = { loaded=orig_package.loaded, config=orig_package.config, seeall=orig_package.seeall },
+        __newindex = blocked, __metatable=false
+      })
+      orig_package.loaded.package = safe_package
+      _G.package = safe_package
     end
   `;
 
@@ -256,6 +350,7 @@ env ALOHA_SAFE_MODE;
 env ALOHA_SITE_NAME;
 env ALOHA_UPLOADS_DIR;
 env ALOHA_LIVE_ORIGIN;
+${standaloneExport ? "" : "env ALOHA_TRUST_ROUTER_HEADERS;"}
 env CLOUDRON_POSTGRESQL_URL;
 env LAPIS_ENVIRONMENT;
 
@@ -288,6 +383,11 @@ http {
   server {
     listen ${standaloneExport ? "8080" : "unix:" + cfg.socketPath};
     charset utf-8;
+    ${standaloneExport ? `rewrite_by_lua_block {
+      for name in pairs(ngx.req.get_headers(0)) do
+        if name:lower():gsub("_", "-"):find("^x%-aloha%-") then ngx.req.clear_header(name) end
+      end
+    }` : ""}
 
     location /static/ {
       alias ${appRoot}/static/;
@@ -317,15 +417,15 @@ http {
         -- pgmoon uses yielding cosockets. LuaJIT cannot yield from the C
         -- require() frame while app.lua sets up its tables. Invoke the same
         -- Lua loader directly, once per worker, before Lapis builds its router.
-        local pg = os.getenv("CLOUDRON_POSTGRESQL_URL")
-        if pg and pg ~= "" and not package.loaded.app then
+        local pg = ${standaloneExport ? "true" : cfg.postgresUrl ? "true" : "false"}
+        if pg and not package.loaded.app then
           local deadline = ngx.now() + 10
           while package.loaded.__aloha_loading_app do
             if ngx.now() > deadline then error("App initialization timeout") end
             ngx.sleep(0.01)
           end
           if not package.loaded.app then
-            local loader = package.loaders[2]("app")
+            local loader = _G.__aloha_app_loader and _G.__aloha_app_loader() or package.loaders[2]("app")
             if type(loader) ~= "function" then error("Missing app.lua") end
             package.loaded.__aloha_loading_app = true
             local ok, app = pcall(loader, "app")
@@ -344,6 +444,7 @@ http {
 
 export class OpenRestyManager extends EventEmitter {
   private readonly configs = new Map<RuntimeServiceSpec["id"], OpenRestyInstanceConfig>();
+  private readonly resolvedPg = new Map<RuntimeServiceSpec["id"], string>();
   private readonly logOffsets = new Map<string, number>();
   private pollTimer: NodeJS.Timeout | null = null;
   private readonly openrestyBin: string;
@@ -372,10 +473,12 @@ export class OpenRestyManager extends EventEmitter {
       }
     }
     const errLog = join(cfg.runtimeDir, "logs", "error.log");
-    if (existsSync(errLog) && !this.logOffsets.has(errLog)) this.logOffsets.set(errLog, statSync(errLog).size);
-    if (!existsSync(errLog)) {
-      writeFileSync(errLog, "", { encoding: "utf8", mode: 0o660 });
-    }
+    const fd = openSync(errLog, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o660);
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.()) throw Error("Unsafe OpenResty error log");
+      if (!this.logOffsets.has(errLog)) this.logOffsets.set(errLog, st.size);
+    } finally { closeSync(fd); }
   }
 
   private previewOperation?: Promise<void>;
@@ -437,18 +540,6 @@ export class OpenRestyManager extends EventEmitter {
       }
       if (!running) await clearStaleSocket(cfg.socketPath);
     }
-    if (running && prevConf === nextConf && previous &&
-        (Object.keys(cfg) as Array<keyof OpenRestyInstanceConfig>).every(key => previous[key] === cfg[key]) &&
-        (Object.keys(previous) as Array<keyof OpenRestyInstanceConfig>).every(key => previous[key] === cfg[key])) {
-      // With lua_code_cache off, Lapis/Lua changes take effect on the next request without HUP.
-      if (cfg.codeCache === "on") {
-        const oldWorkers = status.pid ? this.listChildPids(status.pid) : [];
-        await this.backend.signalService(cfg.id, "HUP");
-        await this.waitForWorkerRollover(status.pid, oldWorkers, 1500);
-      }
-      return;
-    }
-
     // The Cloudron add-on uses a service name. Nginx cosockets do not
     // consult the container's hosts file or libc resolver on their own.
     let postgresUrl = cfg.postgresUrl ?? "";
@@ -460,7 +551,20 @@ export class OpenRestyManager extends EventEmitter {
         postgresUrl = address.href;
       }
     }
+    if (running && this.resolvedPg.get(cfg.id) === postgresUrl && prevConf === nextConf && previous &&
+        (Object.keys(cfg) as Array<keyof OpenRestyInstanceConfig>).every(key => previous[key] === cfg[key]) &&
+        (Object.keys(previous) as Array<keyof OpenRestyInstanceConfig>).every(key => previous[key] === cfg[key])) {
+      // With lua_code_cache off, Lapis/Lua changes take effect on the next request without HUP.
+      if (cfg.codeCache === "on") {
+        const oldWorkers = status.pid ? this.listChildPids(status.pid) : [];
+        await this.backend.signalService(cfg.id, "HUP");
+        await this.waitForWorkerRollover(status.pid, oldWorkers, 1500);
+      }
+      return;
+    }
+
     const env: Record<string, string> = {
+      ALOHA_TRUST_ROUTER_HEADERS: "1",
       ALOHA_DB_PATH: cfg.dbPath,
       ALOHA_BRIDGE_SOCKET: cfg.bridgeSocketPath,
       ALOHA_BRIDGE_TOKEN: cfg.bridgeToken,
@@ -482,6 +586,7 @@ export class OpenRestyManager extends EventEmitter {
       env
     });
 
+    this.resolvedPg.set(cfg.id, postgresUrl);
     await this.waitForSocket(cfg.socketPath, 5000);
     this.startErrorLogTailer();
   }
@@ -504,11 +609,13 @@ export class OpenRestyManager extends EventEmitter {
     const cfg = this.configs.get(id);
     if (cfg) this.logOffsets.delete(join(cfg.runtimeDir, "logs", "error.log"));
     this.configs.delete(id);
+    this.resolvedPg.delete(id);
   }
 
   async stopAll(): Promise<void> {
     await this.previewOperation?.catch(() => undefined);
     this.configs.clear();
+    this.resolvedPg.clear();
     this.logOffsets.clear();
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
@@ -535,14 +642,18 @@ export class OpenRestyManager extends EventEmitter {
     let errDetail = "";
     if (anyCfg) {
       const errLog = join(anyCfg.runtimeDir, "logs", "error.log");
-      if (existsSync(errLog)) {
-        const fd = openSync(errLog, "r");
+      try {
+        const fd = openSync(errLog, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
-          const tail = Buffer.alloc(800);
-          const n = readSync(fd, tail, 0, tail.length, Math.max(0, statSync(errLog).size - tail.length));
-          errDetail = tail.toString("utf8", 0, n);
+          const stat = fstatSync(fd);
+          if (stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid?.()) {
+            const tail = Buffer.alloc(4096);
+            const n = readSync(fd, tail, 0, tail.length, Math.max(0, stat.size - tail.length));
+            errDetail = tail.toString("utf8", 0, n).split("\n")
+              .map(line => parseOpenRestyErrorLine(line)?.message).filter(Boolean).slice(-1).join("");
+          }
         } finally { closeSync(fd); }
-      }
+      } catch { /* Untrusted log unavailable. Preserve the original timeout. */ }
     }
     throw new Error(`OpenResty socket ${socketPath} did not answer within ${timeoutMs}ms. ${errDetail}`);
   }

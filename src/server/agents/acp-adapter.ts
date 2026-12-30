@@ -38,6 +38,7 @@ export interface AcpRunResult {
   exitCode: number;
   assistantText: string;
   rawLog: string;
+  failedWrites?: string[];
 }
 
 // The Cloudron launcher wraps the executable in setpriv. Do not change the
@@ -104,7 +105,7 @@ export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boole
         diff.oldText !== args.Target || diff.newText !== args.Replacement) return false;
     if (candidates.some(other => other !== path)) return false;
     candidates.push(path);
-  } else if (!collect(call.locations) || !collect(call.rawInput) || !candidates.length) {
+  } else if (!collect(call.locations) || !collect(call.args) || !collect(call.rawInput) || !candidates.length) {
     return false;
   }
   // A diff may name another target. It cannot by itself authorize a call.
@@ -153,6 +154,30 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     let shutdown: NodeJS.Timeout | undefined;
     let nextId = 1;
     let buffer = "";
+    let failure = "";
+    const failed = new Map<string,string>();
+    const edits = new Map<string,string>();
+    function observeWrite(update: Record<string, unknown>, denied = false) {
+      if (opts.images) return;
+      const id = typeof update.toolCallId === "string" ? update.toolCallId.slice(0,128) : "";
+      const args = (update.rawInput ?? update.args) as Record<string,unknown> | undefined;
+      const target = (Array.isArray(update.locations) ? update.locations[0]?.path : undefined) ?? args?.Path ?? args?.TargetFile;
+      let file = id ? edits.get(id) : undefined;
+      if (update.kind === "edit" && typeof target === "string") {
+        const name = relative(opts.cwd, resolve(opts.cwd, target));
+        if (!/^[\w/-][\w./-]{0,160}$/.test(name) || name.startsWith("..")) return;
+        file = name;
+        if (id && edits.size < 512) edits.set(id,file);
+      }
+      if (!file) return;
+      if (update.status === "completed") failed.delete(file);
+      else if ((denied || update.status === "failed") && failed.size < 32) {
+        // Record an allow-listed cause, never provider file contents or tool arguments.
+        const code = JSON.stringify(update.rawOutput ?? update.content ?? "").match(/\b(EACCES|EPERM|ENOSPC|ENOENT|EEXIST|EROFS|EISDIR|ETIMEDOUT)\b/)?.[1];
+        const reason = denied ? "permission rejected" : code ?? failed.get(file) ?? "provider reported failure";
+        failed.set(file, reason);
+      }
+    }
     let rawLog = "";
     const keep = (text:string) => {
       if (!opts.images && !opts.referenceImages) rawLog = (rawLog + text.slice(-32768)).slice(-32768);
@@ -181,6 +206,16 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       stalled = true;
       killGroup(child);
     }, opts.idleMs ?? opts.timeoutMs ?? 120_000);
+    const hardStop = setTimeout(() => {
+      if (closed) return;
+      stalled = true;
+      failure = "ACP wall time exceeded";
+      killGroup(child);
+    }, 20 * 60_000);
+    const overflow = () => {
+      failure = "ACP output exceeded size limit";
+      killGroup(child);
+    };
     function activity(event: AcpActivity) {
       if (!opts.idleMs || stalled || shutdown) return;
       timer.refresh();
@@ -193,9 +228,10 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (s: string) => {
-      if (closed || shutdown) return;
+      if (closed || shutdown || failure) return;
       keep(s);
       buffer += s;
+      if (buffer.length > 2 * 1024 * 1024) return overflow();
       let idx: number;
       while ((idx = buffer.indexOf("\n")) !== -1) {
         const line = buffer.slice(0, idx).trim();
@@ -216,6 +252,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
             const content = update.content as { type?: string; text?: unknown } | undefined;
             const text = content?.type && content.type !== "text" ? undefined : content?.text ?? update.text;
             if (kind === "tool_call" || kind === "tool_call_update") {
+              observeWrite(update);
               activity(toolActivity(update));
               const title = typeof update.title === "string" ? update.title : text;
               if (typeof title === "string") opts.onUpdate?.({ kind: "tool", text: title });
@@ -227,6 +264,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
                 opts.onUpdate?.({ kind: "thought", text });
               } else if (kind === "agent_message_chunk" || (!opts.images && (kind === "message" || kind === "agent_message"))) {
                 if (text.trim()) activity({kind:"message"});
+                if (assistantText.length + text.length > 256 * 1024) return overflow();
                 assistantText += text;
                 opts.onUpdate?.({ kind: "message", text });
               }
@@ -245,6 +283,8 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
               !/unsandboxed|bypass|always/i.test(o.optionId + " " + (typeof o.name === "string" ? o.name : "")));
             const reject = offered.find(o => o?.kind === "reject_once" && uniqueId(o.optionId));
             const choice = !opts.images && once && isAcpPermissionAllowed(msg.params, opts.cwd) ? once : reject;
+            const call = (msg.params as {toolCall?: Record<string,unknown>})?.toolCall;
+            if (call) observeWrite(call, !choice || choice !== once);
             child.stdin.write(
               JSON.stringify({
                 jsonrpc: "2.0",
@@ -262,16 +302,19 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     });
 
     child.on("close", (code) => {
+      clearTimeout(hardStop);
       clearTimeout(timer);
       clearTimeout(shutdown);
       if (!closed) {
         closed = true;
-        if (stalled) return resolvePromise({exitCode:124,assistantText:"ACP session timed out",rawLog});
-        resolvePromise({ exitCode: turnComplete ? (code ?? (shutdown ? 0 : 1)) : 1, assistantText, rawLog });
+        if (failure || stalled) return resolvePromise({exitCode:stalled ? 124 : 1,assistantText:failure || "ACP session timed out",rawLog});
+        const failedWrites = [...failed].map(([file,reason]) => file + " (" + reason + ")");
+        resolvePromise({ ...(failedWrites.length ? {failedWrites} : {}), exitCode: turnComplete ? (code ?? (shutdown ? 0 : 1)) : 1, assistantText, rawLog });
       }
     });
 
     child.on("error", (err) => {
+      clearTimeout(hardStop);
       clearTimeout(timer);
       clearTimeout(shutdown);
       if (!closed) {

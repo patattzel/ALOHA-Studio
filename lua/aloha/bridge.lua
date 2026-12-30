@@ -25,12 +25,8 @@ function M.is_configured()
   return get_socket_path() ~= nil
 end
 
-function M.token()
-  return os.getenv("ALOHA_BRIDGE_TOKEN") or ""
-end
-
 function M.verify_token(provided)
-  local expected = M.token()
+  local expected = get_bridge_token()
   if expected == "" or type(provided) ~= "string" or provided == "" then
     return false
   end

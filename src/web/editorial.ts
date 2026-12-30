@@ -1,10 +1,11 @@
+import { confirmDialog } from "./layers.js";
 import { requestJson } from "./api.js";
 import { inferResearch, type Research, type Schedule } from "../shared/research.js";
 import { showInsights } from "./insights.js";
 import type { InsightRange } from "../shared/insights.js";
 export type Task = { research?: Research; insights?: "suggest" | "edit"; insightRange?: InsightRange };
 type Start = (text: string, task: Task) => string | undefined;
-export function showEditorial(initial: string, start: Start, tab: "research" | "insights" = "research") {
+export function showEditorial(initial: string, start: Start, tab: "research" | "insights" = "research", inferred=false) {
   const d = document.createElement("dialog");
   d.className = "guest-dialog page-details editorial";
   d.setAttribute("aria-label", "Editorial tools");
@@ -56,6 +57,14 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
       '<small id="scope"></small><button class="btn btn-primary" type="submit">Start research</button></form><div id="tasks"></div>';
     const guessed = inferResearch(initial);
     input("brief").value = initial;
+    if (inferred) {
+      const direct=document.createElement("button");
+      direct.type="button";
+      direct.className="btn";
+      direct.textContent="Send directly to Chat";
+      direct.onclick=()=>submit(input("brief").value.trim(),{});
+      input("brief").closest("label")?.after(direct);
+    }
     input("query").value = guessed?.query ?? "";
     input("mode").value = guessed?.mode ?? "report";
     input("language").value = guessed?.language ?? "en";
@@ -179,10 +188,12 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
         ". Next run " +
         new Date(job.next).toLocaleString() +
         " ";
-      button.onclick = () =>
+      button.onclick = async () => {
+        if (!await confirmDialog("Remove this recurring research task?")) return;
         void requestJson("/api/research/" + job.id, { method: "DELETE" })
           .then(() => row.remove())
           .catch(fail);
+      };
       row.append(button);
       section.querySelector("#tasks")!.append(row);
     }

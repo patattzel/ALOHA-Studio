@@ -177,6 +177,15 @@ function device(ua: string) {
         ? "Mobile"
         : "Desktop or other";
 }
+const policies = new WeakMap<EventsDb,{revision:number;day:string;cfg:Settings;paths:Set<string>}>();
+function countingPolicy(db:EventsDb,day:string) {
+  const cached = policies.get(db);
+  if (cached && cached.day===day && cached.revision===db.countingRevision) return cached;
+  const cfg=settings(db,day);
+  const value={revision:db.countingRevision,day,cfg,paths:new Set(cfg.paths)};
+  policies.set(db,value);
+  return value;
+}
 export function countPage(
   db: EventsDb,
   method: string,
@@ -195,14 +204,13 @@ export function countPage(
     return "";
   let path = target.split("?")[0];
   const today = utcDay(now);
-  const cfg = settings(db, today);
+  const {cfg,paths} = countingPolicy(db,today);
   if (!cfg.enabled || !publicPage(path) || excluded(path, cfg.exclusions)) return "";
-  if (!cfg.paths.includes(path)) {
+  if (!paths.has(path)) {
     if (!cfg.whole) return "";
     if (cfg.paths.length >= 512 || !index?.().has(path)) path = remainder;
-    if (!cfg.paths.includes(path)) {
-      cfg.paths.push(path);
-      db.setSetting(key, { ...cfg, counts: {} });
+    if (!paths.has(path)) {
+      db.setSetting(key, { ...cfg,paths:[...cfg.paths,path],counts:{} });
     }
   }
   const buckets = ["views"];
@@ -226,7 +234,6 @@ export function insights(db: EventsDb, now = Date.now(), range: Partial<InsightR
   const cfg = settings(db, today);
   const { paths, retention, goal, breakdowns } = cfg;
   const earliest = [cfg.since, cutoff(today, retention)].sort()[1];
-  if (retention) db.trimViews(earliest);
   const page = range.page ?? "";
   const from = range.from === undefined ? [earliest, shiftDay(today, -29)].sort()[1] : readDay(range.from);
   const to = range.to === undefined ? today : readDay(range.to);
@@ -393,11 +400,11 @@ export function exampleInsights(range:Partial<InsightRange>={}, now=Date.now()) 
       const base=32+Math.floor(i/5)+(i*17)%26;
       paths.forEach((path,k)=>{
         const n=Math.floor(base*[1,.63,.28][k]), mobile=Math.round(n*.57), direct=Math.floor(n*.62);
-        db.addViews(date,path,["views","step:"+id],n);
-        db.addViews(date,path,["source:Direct or unknown"], direct);
-        db.addViews(date,path,["source:Search"],n-direct);
-        db.addViews(date,path,["device:Mobile"],mobile);
-        db.addViews(date,path,["device:Desktop"],n-mobile);
+        db.recordView(date,path,["views","step:"+id],n);
+        db.recordView(date,path,["source:Direct or unknown"], direct);
+        db.recordView(date,path,["source:Search"],n-direct);
+        db.recordView(date,path,["device:Mobile"],mobile);
+        db.recordView(date,path,["device:Desktop"],n-mobile);
       });
     }
     return insights(db,now,range);

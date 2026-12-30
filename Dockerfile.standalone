@@ -48,7 +48,7 @@ RUN ln -s ../scripts/aloha-ui.mjs bin/aloha-ui \
     && ln -s ../scripts/aloha-agent.mjs bin/aloha-agent \
     && ln -s ../scripts/aloha-context bin/aloha-context \
     && chmod -R a+rX templates lua \
-    && chmod 0755 scripts/aloha-agent.mjs scripts/start-standalone.sh scripts/aloha-context scripts/aloha-ui.mjs
+    && chmod 0755 scripts/research-render.mjs scripts/aloha-agent.mjs scripts/start-standalone.sh scripts/aloha-context scripts/aloha-ui.mjs
 ENV HOST=0.0.0.0 PORT=3000
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=8s --start-period=60s --retries=3 CMD curl -fsS http://127.0.0.1:3000/health | grep -q '"ok":true'

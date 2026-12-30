@@ -556,7 +556,7 @@ function report(pages: Page[], fallback: string, notes: string[]): SourceReport 
       const shape = blocks.flatMap(b=>b.split(" | ").filter(v=>/^(?:headline=page title|image=URL string|makesOffer=array|about=)/.test(v))).slice(0,20);
       if (shape.some(v=>v.startsWith("about=")) && blocks.some(b=>b.startsWith("JSON-LD block @graph WebPage") && b.includes("areaServed=")))
         shape.push("WebPage.areaServed");
-      if (schemas.length || robots || trap || (menu && route === "/") || p.scrollTable || player || (footerSpacing && footerSpacing.length) || p.inheritHeading.length)
+      if (!checks.some(c=>c.path===route))
         checks.push({path: route, schemas, robots, trap, menu: menu && route === "/",
           ...(trapLabel ? {trapLabel}:{}), ...(trapSource?.trapTiming ? {trapTiming:true}:{}), ...(p.scrollTable ? {scrollTable:true}:{}),
           ...(player ? {player,playerUrls:p.externalLinks.filter(l=>l.kind==="player").map(l=>l.url)}:{}), ...(footerSpacing && footerSpacing.length ? {footerSpacing}:{}),
@@ -884,27 +884,44 @@ export async function inspectSite(input: string, fetchPage = ssrfSafeFetch): Pro
 // Only the approved build sends the archive again. No server-side source store,
 // cross-user cache or writable path supplied by the browser.
 export async function readMigrationBuild(bytes: Buffer, contentType: string, privateDraft = false) {
-  const form = await new Response(new Uint8Array(bytes), {
-    headers: { "content-type": contentType },
-  }).formData();
-  const archive = form.get("archive");
-  const manifest = form.get("manifest");
-  if (!archive || typeof archive === "string" || typeof manifest !== "string" || manifest.length > 300_000)
+  // The Studio sends exactly two FormData parts. Keep the ZIP as a bounded
+  // view of the request buffer rather than re-encoding it via Blob and Response.
+  const boundary = /^multipart\/form-data;\s*boundary=(?:"([A-Za-z0-9'()+_,./:=?-]{1,70})"|([A-Za-z0-9'()+_,./:=?-]{1,70}))$/i.exec(contentType);
+  if (!boundary) throw Error("Invalid form boundary");
+  const delimiter = Buffer.from("--"+(boundary[1] ?? boundary[2]));
+  const separator = Buffer.concat([Buffer.from("\r\n"),delimiter]);
+  let pos=0, archive:Buffer|undefined, manifest:string|undefined;
+  for (let i=0;i<2;i++) {
+    if (!bytes.subarray(pos,pos+delimiter.length).equals(delimiter)) throw Error("Invalid form");
+    pos+=delimiter.length;
+    const headEnd=bytes.indexOf("\r\n\r\n",pos);
+    if (headEnd<pos || headEnd-pos>2048) throw Error("Invalid part headers");
+    const header=bytes.toString("latin1",pos,headEnd);
+    const name=/^\r\nContent-Disposition: form-data; name="(archive|manifest)"(?:; filename="site\.zip")?(?:\r\nContent-Type: [^\r\n]+)?$/i.exec(header)?.[1];
+    const end=bytes.indexOf(separator,headEnd+4);
+    if (end<0) throw Error("Incomplete part");
+    const part=bytes.subarray(headEnd+4,end);
+    if (name==="archive" && part.length<=32*1024*1024) archive=part;
+    else if (name==="manifest" && part.length<=900_000) manifest=part.toString("utf8");
+    else throw Error("Invalid migration part");
+    pos=end+2;
+  }
+  if (!archive || !manifest || manifest.length>300_000 || bytes.length-pos>delimiter.length+4 ||
+      !bytes.subarray(pos,pos+delimiter.length).equals(delimiter) || !/^--(?:\r\n)?$/.test(bytes.toString("latin1",pos+delimiter.length)))
     throw Error("Invalid migration upload.");
   const { message, requestId, selected, nameProject, rehearsal } = JSON.parse(manifest);
   if (
     !Array.isArray(selected) ||
-    !selected.length ||
     selected.length > 96 ||
     selected.some((id) => typeof id !== "string")
   )
     throw Error("Select media from the reviewed ZIP.");
   const ids = new Set(selected);
   const files: MediaFile[] = [];
-  const report = await inspectArchive(Buffer.from(await archive.arrayBuffer()), (items) => {
+  const report = await inspectArchive(archive, (items) => {
     for (const item of items) if (ids.delete(item.url)) files.push(item);
   });
-  if (ids.size || !files.length) throw Error("The ZIP changed. Inspect the source again.");
+  if (ids.size) throw Error("The ZIP changed. Inspect the source again.");
   // Apply only to an unedited faithful reference. Never trust client-supplied paths.
   const checks = typeof message === "string" && message.includes("Faithful migration.") &&
     message.includes(JSON.stringify({reference:report.reference.trim().split("\n")},null,2))

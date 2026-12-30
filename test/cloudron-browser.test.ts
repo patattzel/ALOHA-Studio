@@ -50,7 +50,11 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
     <script>
       const f = document.querySelector("iframe");
       f.onload = () => f.contentWindow.postMessage({type:"aloha:init",channel:"a".repeat(32)}, "*");
-      onmessage = e => {if (e.source===f.contentWindow && e.data.type==="aloha:ready") document.title=e.origin+e.data.route};
+      onmessage = e => {
+        if (e.source!==f.contentWindow || e.data.channel !== "a".repeat(32)) return;
+        if (e.data.type==="aloha:ready") document.title=e.origin+e.data.route;
+        if (e.data.type==="aloha:expired" || e.data.type==="aloha:route-changed") document.title=e.data.type;
+      };
     </script></body></html>`);
   const control = new StudioServer({host:"127.0.0.1",port:0,webDistDir:dir,toolsDir:dir,
     eventsDb:db,studioAuth:auth,getSiteConfig:()=>cfg,getStudioOriginUrl:()=>studio,getLiveOriginUrl:()=>live,
@@ -60,6 +64,17 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   for (const name of ["draft","live"]) {
     const worker = http.createServer((req,res)=>{
       res.setHeader("Content-Type","text/html");
+      if (req.url === "/api/read") {
+        res.setHeader("Content-Type","text/plain");
+        res.end(name);
+        return;
+      }
+      if (req.url === "/auth/read") {
+        res.setHeader("HX-Redirect","/auth/profile");
+        res.setHeader("HX-Push-Url","/api/done");
+        res.end('<p hx-get="/api/read">' + name + '</p>');
+        return;
+      }
       if (req.method === "POST") {
         const ok = name === "draft" && req.url === "/send" && req.headers.cookie === "csrf=example";
         res.statusCode = ok ? 200 : 403;
@@ -67,7 +82,9 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
         return;
       }
       res.setHeader("Set-Cookie","csrf=example; Secure; HttpOnly; Path=/; SameSite=Lax");
-      res.end(`<!doctype html><html><head></head><body><h1>${name}</h1>
+      res.end(`<!doctype html><html><head>
+        <script>window.early=fetch("/api/read").then(r=>r.text()).catch(()=>"failed")</script>
+        </head><body><h1>${name}</h1>
         <form method="post" action="/send"><button>Save</button></form></body></html>`);
     });
     worker.listen(join(dir,name));
@@ -104,6 +121,22 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   assert.equal(await frame.locator("h1").evaluate(() => {
     try { return parent.document.title; } catch { return "isolated"; }
   }), "isolated");
+  const heading = frame.locator("h1");
+  assert.equal(await heading.evaluate(() => (window as any).early), "draft");
+  assert.equal(await heading.evaluate(async () => (await fetch(new Request("/api/read"))).text()), "draft");
+  const fragment = await heading.evaluate(() => new Promise<string[]>((resolve,reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", "/auth/read");
+    xhr.setRequestHeader("HX-Request","true");
+    xhr.onload=()=>resolve([xhr.responseText, xhr.getResponseHeader("HX-Redirect")!, xhr.getResponseHeader("HX-Push-Url")!]);
+    xhr.onerror=()=>reject(Error("Preview XHR failed"));
+    xhr.send();
+  }));
+  assert.match(fragment[0],/^<p hx-get="https:.*\/api\/read\?__aloha_draft=[0-9a-f]+">draft<\/p>$/);
+  assert.ok(fragment[1].startsWith(live + "/auth/profile?__aloha_draft="));
+  assert.ok(fragment[2].startsWith(live + "/api/done?__aloha_draft="));
+  await heading.evaluate(() => history.replaceState({}, ""));
+  await page.waitForFunction(()=>document.title==="aloha:route-changed");
   await frame.getByRole("button",{name:"Save"}).click();
   await frame.getByRole("heading",{name:"Draft saved"}).waitFor();
   assert.equal((await page.request.get(live+"/_studio/")).status(),404);
@@ -111,11 +144,14 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   const visitor = await context.newPage();
   await visitor.goto(live);
   assert.equal(await visitor.title(),"Coming soon · ALOHA");
-  // Completing setup can retain the original SHA if the same starter was chosen.
+  // Completing setup is not publication. No fallback path can expose the starter.
   cfg.onboarded = true;
-  await visitor.reload();
-  assert.equal(await visitor.locator("h1").innerText(),"live");
-  cfg.onboarded = false;
+  for (const path of ["/", "/about", "/login", "/static/css/app.css"]) {
+    const response = await visitor.request.get(live + path);
+    assert.match(await response.text(), /<title>Coming soon/);
+  }
+  assert.equal((await visitor.request.post(live + "/login")).status(),404);
+  db.setSetting(initialBlankKey,null);
   cfg.publishedCommitSha = "published";
   await visitor.reload();
   assert.equal(await visitor.locator("h1").innerText(),"live");
@@ -131,4 +167,6 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   }),200);
   assert.equal((await visitor.reload())?.status(),403);
   assert.equal((await visitor.request.get(live+"/?__aloha_preview_token="+token)).status(),403);
+  assert.equal(await heading.evaluate(async () => (await fetch("/api/read")).status),403);
+  await page.waitForFunction(()=>document.title==="aloha:expired");
 });

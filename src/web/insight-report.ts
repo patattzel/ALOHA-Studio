@@ -27,9 +27,9 @@ function graph(r: InsightReport) {
       .map(
         (b, i) =>
           '<button type="button" aria-label="' +
-          detail[i] +
+          esc(detail[i]) +
           '" title="' +
-          detail[i] +
+          esc(detail[i]) +
           '" tabindex="' +
           (i === 0 ? 0 : -1) +
           '">' +

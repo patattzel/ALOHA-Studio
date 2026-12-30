@@ -13,3 +13,14 @@ export function killGroup(child: ChildProcess): void {
       console.warn("Could not terminate a runtime process group");
   }
 }
+
+// The bridge first hangs up the foreground PTY session. Escalate even when
+// the bridge stopped servicing input or the terminal ignores SIGHUP.
+const stopping = new WeakSet<ChildProcess>();
+export function stopTerminal(child: ChildProcess) {
+  if (stopping.has(child) || child.exitCode !== null || child.signalCode !== null) return;
+  stopping.add(child);
+  const force = setTimeout(() => killGroup(child), 1500).unref();
+  child.once("close", () => clearTimeout(force));
+  child.kill("SIGTERM");
+}

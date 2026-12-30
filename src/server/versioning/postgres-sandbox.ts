@@ -51,6 +51,39 @@ function binary(name: string) {
   return name;
 }
 
+// Only this module has access to the owner socket. Never derive a privileged
+// connection from an externally supplied URL.
+const owners = new Map<string, { host: string; port: number }>();
+async function asOwner<T>(url: string, run: (db: pg.Client) => Promise<T>, database = "rehearsal") {
+  const settings = owners.get(url);
+  if (!settings) throw Error("Rehearsal database unavailable.");
+  const db = new pg.Client({ ...settings, user: "studio", database, connectionTimeoutMillis: 5000,
+    statement_timeout: 15000, lock_timeout: 3000, options: "-c search_path=pg_catalog" });
+  db.on("error", () => { /* a disconnected server rejects all queries */ });
+  try {
+    await db.connect();
+    return await run(db);
+  } finally {
+    await db.end().catch(() => {});
+  }
+}
+
+// Called with the rehearsal worker stopped. Keep selected rows out of browser
+// checks, screenshots and test transcripts. Reuse only this private cluster.
+export async function testOnRehearsalCopy(url: string, test: (copy: string) => Promise<void>) {
+  await asOwner(url, async db => {
+    const name = "selection_" + randomBytes(12).toString("hex");
+    const copy = new URL(url);
+    copy.pathname = "/" + name;
+    await db.query("CREATE DATABASE " + name + " TEMPLATE rehearsal OWNER rehearsal");
+    try {
+      await test(copy.href);
+    } finally {
+      await db.query("DROP DATABASE " + name + " WITH (FORCE)");
+    }
+  }, "postgres");
+}
+
 // Separate process and cluster. The app only knows the disposable non-superuser.
 // A schema in the live cluster would not isolate arbitrary application queries.
 export async function withPostgresSandbox<T>(
@@ -60,11 +93,12 @@ export async function withPostgresSandbox<T>(
 ) {
   const root = mkdtempSync(join(parent, "pg-"));
   const data = join(root, "db");
-  const port = randomInt(32000, 59000);
+  let port = 0;
   const password = randomBytes(24).toString("hex");
-  const url = "postgresql://rehearsal:" + password + "@127.0.0.1:" + port + "/rehearsal";
+  let url = "";
   const opts = { timeout: 30000, env: { PATH: process.env.PATH, LC_ALL: "C" } };
-  let started = false,
+  let result!: T;
+  let failed = false, cleanupFailed = false, started = false,
     stage = "initialization";
   try {
     await execute(
@@ -85,23 +119,23 @@ export async function withPostgresSandbox<T>(
     );
     stage = "startup";
     // Keep the trusted Unix socket in a 0700 directory. No app code can access it.
-    await execute(
-      binary("pg_ctl"),
-      [
-        "start",
-        "-w",
-        "-t",
-        "12",
-        "-D",
-        data,
-        "-l",
-        join(root, "pg.log"),
-        "-o",
-        "-h 127.0.0.1 -p " + port + " -k . -F -c shared_buffers=12MB -c max_connections=12 -c jit=off",
-      ],
-      opts,
-    );
-    started = true;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      port = randomInt(32000, 59000);
+      try {
+        await execute(binary("pg_ctl"), [
+          "start", "-w", "-t", "12", "-D", data, "-l", join(root, "pg.log"),
+          "-o", "-h 127.0.0.1 -p " + port + " -k . -F -c shared_buffers=12MB -c max_connections=12 -c jit=off"
+        ], opts);
+        started = true;
+        break;
+      } catch (err) {
+        // Another local process may already be listening on this port. Don't
+        // start a second server while a previous attempt might still be alive.
+        if (attempt === 3 || existsSync(join(data, "postmaster.pid"))) throw err;
+      }
+    }
+    url = "postgresql://rehearsal:" + password + "@127.0.0.1:" + port + "/rehearsal";
+    owners.set(url, { host: data, port });
     stage = "role setup";
     const client = new pg.Client({
       host: data,
@@ -110,12 +144,13 @@ export async function withPostgresSandbox<T>(
       database: "postgres",
       connectionTimeoutMillis: 5000,
     });
+    client.on("error", () => { /* connection loss rejects startup */ });
     try {
       await client.connect();
       await client.query("CREATE ROLE rehearsal LOGIN PASSWORD '" + password + "'");
       await client.query("CREATE DATABASE rehearsal OWNER rehearsal");
     } finally {
-      await client.end();
+      await client.end().catch(() => {});
     }
     if (live) {
       // The table browser follows the active schema. Never approve a migration
@@ -142,29 +177,40 @@ export async function withPostgresSandbox<T>(
       await withClient(url, async (db) => {
         if (!(await db.query("SELECT to_regclass('public._aloha_migrations') AS name")).rows[0].name) return;
         const ids = await withClient(live, (c) =>
-          c.query("SELECT id, applied_at FROM public._aloha_migrations LIMIT 10001"),
+          c.query("SELECT id, applied_at::text AS applied_at FROM public._aloha_migrations LIMIT 10001"),
         );
         if (ids.rows.length > 10000) throw Error();
-        for (const row of ids.rows)
-          await db.query("INSERT INTO public._aloha_migrations(id, applied_at) VALUES ($1,$2)", [
-            row.id,
-            row.applied_at,
-          ]);
+        if (ids.rows.length) {
+          const tuples = ids.rows.map((_, i) => "($" + (2*i + 1) + ",$" + (2*i + 2) + ")");
+          await db.query("INSERT INTO public._aloha_migrations(id, applied_at) VALUES " + tuples.join(","),
+            ids.rows.flatMap(row => [row.id, row.applied_at]));
+        }
       });
     }
     stage = "check";
-    return await work(url);
+    result = await work(url);
   } catch (error) {
+    failed = true;
     if (stage === "check") throw error;
     throw Error("PostgreSQL rehearsal failed during " + stage + ". Check server tools and database access.");
   } finally {
-    if (started || existsSync(join(data, "postmaster.pid"))) {
-      await execute(binary("pg_ctl"), ["stop", "-D", data, "-m", "immediate", "-w", "-t", "10"], opts).catch(() => {
-        throw Error("Could not stop the temporary PostgreSQL server.");
-      });
+    owners.delete(url);
+
+    const pid = join(data, "postmaster.pid");
+    if (started || existsSync(pid)) {
+      try {
+        await execute(binary("pg_ctl"), ["stop", "-D", data, "-m", "immediate", "-w", "-t", "10"], opts);
+      } catch { cleanupFailed = existsSync(pid); }
     }
-    rmSync(root, { recursive: true, force: true });
+    // Never erase a running cluster, even if pg_ctl itself failed.
+    if (!existsSync(pid)) {
+      try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
+      catch { cleanupFailed = true; }
+    } else cleanupFailed = true;
+    if (cleanupFailed && failed) console.warn("Could not safely clean up the temporary PostgreSQL server.");
   }
+  if (cleanupFailed) throw Error("Could not safely clean up the temporary PostgreSQL server.");
+  return result;
 }
 
 // A schema-only copy has no visitor rows to count. A statement trigger still
@@ -172,30 +218,44 @@ export async function withPostgresSandbox<T>(
 // drop-and-recreate separately because the column names can remain identical.
 export async function watchRehearsalDeletes(url: string) {
   const id = "guard_" + randomBytes(10).toString("hex");
-  const tables = await withClient(url, async (db) => {
+  const tables = await asOwner(url, async (db) => {
     const { rows } = await db.query<{ name: string; oid: number }>(`SELECT c.relname AS name,c.oid FROM pg_class c
       WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relname !~* '^_?aloha_'`);
     if (!rows.length) return rows;
     await db.query(`CREATE SCHEMA ${id};
       CREATE TABLE ${id}.observed (name text PRIMARY KEY);
-      CREATE FUNCTION ${id}.observe() RETURNS trigger LANGUAGE plpgsql AS $$
+      CREATE TABLE ${id}.guards (rel oid, trigger_id oid PRIMARY KEY);
+      CREATE FUNCTION ${id}.observe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         BEGIN INSERT INTO ${id}.observed VALUES (TG_TABLE_NAME) ON CONFLICT DO NOTHING; RETURN NULL; END;
       $$`);
     for (const { name } of rows)
       await db.query(`CREATE TRIGGER ${id} BEFORE DELETE OR TRUNCATE ON public."${name.replaceAll('"', '""')}"
       FOR EACH STATEMENT EXECUTE FUNCTION ${id}.observe()`);
+    // The rehearsal role owns its own application tables. Record any attempt to
+    // alter, remove or temporarily disable our triggers, even if re-enabled.
+    await db.query(`INSERT INTO ${id}.guards SELECT tgrelid,oid FROM pg_trigger WHERE tgname='${id}';
+      CREATE FUNCTION ${id}.verify_guard() RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+      BEGIN
+        IF EXISTS (
+          SELECT FROM ${id}.guards g JOIN pg_class c ON c.oid=g.rel
+          LEFT JOIN pg_trigger t ON t.oid=g.trigger_id
+          WHERE t.oid IS NULL OR t.tgenabled <> 'O'
+        ) THEN RAISE EXCEPTION 'Rehearsal guard cannot be disabled'; END IF;
+      END;
+      $$;
+      CREATE EVENT TRIGGER ${id} ON ddl_command_end EXECUTE FUNCTION ${id}.verify_guard()`);
     return rows;
   });
   return async () => {
     if (!tables.length) return [];
-    return withClient(url, async (db) => {
+    return asOwner(url, async (db) => {
       const observed = await db.query<{ name: string }>(`SELECT name FROM ${id}.observed`);
       const current = await db.query("SELECT oid,relname FROM pg_class WHERE relnamespace='public'::regnamespace");
       const risks = observed.rows.map((r) => "Delete or truncate on " + r.name);
       for (const { name, oid } of tables)
         if (!current.rows.some((r) => r.oid === oid && r.relname === name))
           risks.push("Existing table replaced: " + name);
-      await db.query("DROP SCHEMA " + id + " CASCADE");
+      await db.query("DROP EVENT TRIGGER " + id + "; DROP SCHEMA " + id + " CASCADE");
       return risks;
     });
   };

@@ -1,4 +1,6 @@
 import { STUDIO_VERSION } from "../version.js";
+import type { RuntimeBackend } from "../runtime/launcher.js";
+import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { parse, type DefaultTreeAdapterMap } from "parse5";
@@ -148,44 +150,46 @@ export function htmlText(html: string) {
   }
   return { title, date, text: parts.join(" ") };
 }
-// Optional rendering uses an empty browser with offline subrequests. No visitor
-// cookies, script downloads, workers, DNS or model tools are needed for inline JS.
-async function launchRenderer() {
-  const { firefox } = await import("playwright-core");
-  return firefox.launch({
-    firefoxUserPrefs: {
-      "media.peerconnection.enabled": false,
-      "network.dns.disablePrefetch": true,
-      "network.prefetch-next": false,
-    },
-    env: { PATH: process.env.PATH ?? "", HOME: "/tmp", LANG: "C.UTF-8" },
-  });
-}
-async function renderShell(html: string, shared?:()=>ReturnType<typeof launchRenderer>) {
-  const browser = await (shared ? shared() : launchRenderer());
-  let context: import("playwright-core").BrowserContext | undefined;
-  try {
-    context = await browser.newContext({
-      offline: true,
-      serviceWorkers: "block",
-      acceptDownloads: false,
-    });
-    await context.route("**/*", (route) => route.abort());
-    await context.routeWebSocket("**/*", (ws) => ws.close());
-    const page = await context.newPage();
-    await page.setContent(
-      '<meta http-equiv="Content-Security-Policy" content="default-src ' +
-        "'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" +
-        '">' +
-        html,
-      { timeout: 4500 },
-    );
-    return await page.locator("body").innerText({ timeout: 2000 });
-  } finally {
-    await context?.close().catch(()=>{});
-    if (!shared) await browser.close();
+type Renderer = { runtime: RuntimeBackend; cwd: string };
+type Page = { url: string; title: string; date: string; text: string; shell?: string };
+
+// Batch small shells in one browser while keeping the launcher message
+// bounded. A failed isolated run never retries in the Studio process.
+async function renderPages(pages: Page[], renderer?: Renderer) {
+  const pending = pages.filter(page => page.shell);
+  if (!pending.length) return;
+  const command = fileURLToPath(new URL("../../../scripts/research-render.mjs", import.meta.url));
+  while (pending.length) {
+    const batch = pending.splice(0, 6);
+    const encode = () => JSON.stringify(batch.map(page => page.shell));
+    while (batch.length > 1 && Buffer.byteLength(JSON.stringify(encode())) > 1_450_000) pending.unshift(batch.pop()!);
+    const stdin = encode();
+    try {
+      let stdout: string;
+      if (renderer) {
+        const result = await renderer.runtime.runShortTask({ command, args: [], cwd: renderer.cwd, env: {}, stdin, timeoutMs: 50000 });
+        if (result.exitCode || result.timedOut) continue;
+        stdout = result.stdout;
+      } else {
+        // Local development utilities have no launcher. Production must
+        // always have the test-UID backend, even if a caller omits it.
+        if (process.env.CLOUDRON_APP_ORIGIN || process.env.ALOHA_STANDALONE) continue;
+        stdout = await new Promise<string>((resolve, reject) => {
+          const child = execFile(process.execPath, [command], { timeout: 50000, maxBuffer: 1_000_000,
+            env: { PATH: process.env.PATH, HOME: process.env.HOME, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH }
+          }, (err, text) => err ? reject(err) : resolve(text));
+          child.stdin?.on("error", reject);
+          child.stdin?.end(stdin);
+        });
+      }
+      const values = JSON.parse(stdout);
+      if (Array.isArray(values)) batch.forEach((page, i) => {
+        if (typeof values[i] === "string") page.text = values[i];
+      });
+    } catch { /* A broken renderer only affects pages requiring scripts. */ }
   }
 }
+
 function excerpt(input: string, query: string) {
   const full = clean(input.normalize("NFKC"));
   if (full.length < 3600) return full;
@@ -206,7 +210,7 @@ function excerpt(input: string, query: string) {
     .map((t) => t.s)
     .join(" […] ");
 }
-export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeFetch, renderer?:()=>ReturnType<typeof launchRenderer>): Promise<Source> {
+async function readPage(url: string, r: Research, fetchPage = ssrfSafeFetch): Promise<Page> {
   let final = publicURL(url);
   const response = await fetchPage(final, {
     binary: true,
@@ -231,9 +235,13 @@ export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeF
     if (type.startsWith("text/plain")) text = html;
     else {
       ({ title, date, text } = htmlText(html));
-      if (r.render && text.length < 200 && html.length < 400000) text = await renderShell(html,renderer);
+      if (r.render && text.length < 200 && html.length < 400000) return {url: final, title, date, text: "", shell: html};
     }
   }
+  return {url: final, title, date, text};
+}
+
+function source({url: final, title, date, text}: Page, r: Research): Source {
   if (clean(text).length < 90) throw Error("Too little readable text");
   return {
     title: title || new URL(final).hostname,
@@ -244,7 +252,13 @@ export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeF
     hash: createHash("sha256").update(clean(text)).digest("hex"),
   };
 }
-export async function gather(r: Research, notify: (label: string) => void, fetchPage = ssrfSafeFetch) {
+export async function readPublic(url: string, r: Research, fetchPage = ssrfSafeFetch): Promise<Source> {
+  const page = await readPage(url, r, fetchPage);
+  await renderPages([page]);
+  return source(page,r);
+}
+
+export async function gather(r: Research, notify: (label: string) => void, fetchPage = ssrfSafeFetch, renderer?: Renderer) {
   const found: Source[] = [],
     failures: string[] = [];
   let urls = [...r.urls],
@@ -258,24 +272,22 @@ export async function gather(r: Research, notify: (label: string) => void, fetch
     }
   }
   urls = [...new Set(urls)].slice(0, 6);
-  let shared:ReturnType<typeof launchRenderer>|undefined;
-  const renderer = () => shared ??= launchRenderer();
-  try {
-    for (let i = 0; i < urls.length; i += r.render ? 1 : 2) {
-      const batch = urls.slice(i, i + (r.render ? 1 : 2));
-      notify("Reading sources " + Math.min(i + batch.length, urls.length) + " of " + urls.length);
-      const items = await Promise.all(
-        batch.map((u) =>
-          readPublic(u, r, fetchPage, renderer).catch(() => {
-            failures.push(u);
-            return null;
-          }),
-        ),
-      );
-      for (const s of items) if (s && !found.some((f) => f.hash === s.hash || f.url === s.url)) found.push(s);
-    }
-  } finally {
-    await shared?.then(browser=>browser.close()).catch(()=>{});
+  const pages: Page[] = [];
+  for (let i = 0; i < urls.length; i += 2) {
+    const batch = urls.slice(i,i+2);
+    notify("Reading sources " + Math.min(i + batch.length, urls.length) + " of " + urls.length);
+    const items = await Promise.all(batch.map(u => readPage(u,r,fetchPage).catch(() => {
+      failures.push(u);
+      return null;
+    })));
+    for (const page of items) if (page) pages.push(page);
+  }
+  await renderPages(pages, renderer);
+  for (const page of pages) {
+    try {
+      const item = source(page,r);
+      if (!found.some(f => f.hash === item.hash || f.url === item.url)) found.push(item);
+    } catch { failures.push(page.url); }
   }
   if (!found.length)
     throw Error(

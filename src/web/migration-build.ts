@@ -16,11 +16,11 @@ export async function startMigration(
   nameProject = false,
   rehearsal = "",
 ) {
-  const fields = { message, requestId, ...(nameProject ? { nameProject } : {}) };
-  const upload = archive && selected.length ? new FormData() : undefined;
+  const fields = { message, requestId, ...(rehearsal ? {rehearsal} : {}), ...(nameProject ? { nameProject } : {}) };
+  const upload = archive ? new FormData() : undefined;
   if (upload && archive) {
     upload.set("archive", archive, "site.zip");
-    upload.set("manifest", JSON.stringify({ ...fields, selected, ...(rehearsal ? {rehearsal} : {}) }));
+    upload.set("manifest", JSON.stringify({ ...fields, selected }));
   }
   try {
     const result = await requestJson<{ ok?: boolean; requestId?: string }>(endpoint, {

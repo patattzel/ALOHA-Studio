@@ -1,3 +1,4 @@
+import { confirmDialog } from "./layers.js";
 import type { TableSchemaInfo } from "../shared/types.js";
 import { requestJson, studioApi, type TableSource } from "./api.js";
 import { escapeHtml, triggerBlobDownload } from "./html.js";
@@ -25,7 +26,7 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
     tableRows: [] as Record<string, unknown>[],
     tableTotal: 0,
     editingRowPk: null as string | null,
-    editingRowDraft: new Map<string, string>(),
+    editingRowDraft: new Map<string, string|null>(),
   };
   let liveEngine = "";
   let liveUnavailable = false;
@@ -152,7 +153,7 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
 
   function renderTablesSubtabHtml(): string {
     const preview = tableSource === "preview";
-    const writable = preview ? isStudioAdmin() : canEdit();
+    const writable = isStudioAdmin() && (preview || canEdit());
     const tables = currentTables();
     const reviewAvailable = !preview && liveEngine === "SQLite";
     const schema = getSelectedTableSchema();
@@ -190,7 +191,7 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
         state.dataLoading
           ? ""
           : `
-      ${preview && isStudioAdmin() && isPrivate() ? previewTransfer : ""}
+      ${preview && isStudioAdmin() ? previewTransfer : ""}
       ${preview && transferReport ? `<p class="transfer-report" role="status">${escapeHtml(transferReport)}</p>` : ""}
       ${
         !reviewAvailable || !isStudioAdmin()
@@ -284,7 +285,7 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
                         (c) => `
                       <th scope="col">
                         <span>${escapeHtml(c.name)}</span> <span class="column-type">${escapeHtml(c.type)}</span>
-                        ${c.pk ? '<span class="pk-tag">PK</span>' : ""}
+                        ${c.pk ? '<span class="pk-tag">Key</span>' : ""}
                       </th>
                     `,
                       )
@@ -305,10 +306,11 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
                             const rawVal = row[c.name];
                             const strVal = rawVal === null || rawVal === undefined ? "" : String(rawVal);
                             if (isEditing && !c.pk && !c.protected && !c.generated) {
-                              const draftVal = state.editingRowDraft.get(c.name) ?? strVal;
-                              return `<td><input class="inline-cell-input" aria-label="${escapeHtml(c.name)}" data-edit-col="${escapeHtml(c.name)}" value="${escapeHtml(draftVal)}" /></td>`;
+                              const draftVal = state.editingRowDraft.has(c.name) ? state.editingRowDraft.get(c.name) : rawVal;
+                              const empty=draftVal===null && !c.notnull;
+                              return `<td><input class="inline-cell-input" aria-label="${escapeHtml(c.name)}" data-edit-col="${escapeHtml(c.name)}" value="${escapeHtml(draftVal)}" ${empty?"disabled":""}/>${c.notnull?"":`<label><input type="checkbox" data-clear-cell ${empty?"checked":""}/> No value</label>`}</td>`;
                             }
-                            return `<td title="${escapeHtml(strVal)}">${rawVal === null || rawVal === undefined ? '<span style="color:var(--ink-faint);">NULL</span>' : escapeHtml(strVal)}</td>`;
+                            return `<td title="${escapeHtml(strVal)}">${rawVal === null || rawVal === undefined ? '<span style="color:var(--ink-faint);">No value</span>' : escapeHtml(strVal)}</td>`;
                           })
                           .join("")}
                         ${
@@ -428,11 +430,11 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
       try {
         const url = "/api/data/cleanup";
         const plan = await requestJson<TableReview & { revision: string }>(url, post({ name }));
-        const confirm = window.prompt(
-          `Remove the live table “${name}” and ALL ${plan.rows} rows, including hidden or filtered rows? Studio will take a database snapshot first. Type the exact table name to confirm.`,
+        const confirmed = await confirmDialog(
+          `Remove the live table “${name}” and ALL ${plan.rows} rows, including hidden or filtered rows? Studio will take a database snapshot first. Type the exact table name to confirm.`, name
         );
-        if (confirm !== name || tableSource !== "live" || name !== state.selectedTable) return;
-        const result = await requestJson<{ snapshot: string }>(url, post({ name, revision: plan.revision, confirm }));
+        if (!confirmed || tableSource !== "live" || name !== state.selectedTable) return;
+        const result = await requestJson<{ snapshot: string }>(url, post({ name, revision: plan.revision, confirm:name }));
         if (source === tableSource && name === state.selectedTable) await reload();
         addToast("Removed table. Backup saved as " + result.snapshot, "success");
       } catch (err) {
@@ -450,7 +452,7 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
       try {
         if (
           (state.filterColumn || state.tableSearch) &&
-          !window.confirm("Export the entire table, including rows outside your search?")
+          !await confirmDialog("Export the entire table, including rows outside your search?")
         )
           return;
         const { blob, filename } = await studioApi.exportTableCsv(source, schema.name);
@@ -474,6 +476,17 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
     });
 
     main.querySelectorAll<HTMLInputElement>("[data-edit-col]").forEach((inp) => {
+      const clear=inp.parentElement!.querySelector<HTMLInputElement>("[data-clear-cell]");
+      if(clear) clear.onchange=()=>{
+        inp.disabled=clear.checked;
+        state.editingRowDraft.set(inp.dataset.editCol!,clear.checked?null:inp.value);
+        if(!clear.checked) inp.focus();
+      };
+      inp.onkeydown=e=>{
+        if(e.isComposing || !["Enter","Escape"].includes(e.key))return;
+        e.preventDefault();
+        inp.closest("tr")?.querySelector<HTMLButtonElement>(e.key==="Enter"?"[data-save-row]":"[data-cancel-row-edit]")?.click();
+      };
       inp.addEventListener("input", () => {
         const col = inp.dataset.editCol;
         if (col) state.editingRowDraft.set(col, inp.value);
@@ -516,7 +529,7 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
     main.querySelectorAll<HTMLButtonElement>("[data-delete-row]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pk = getRowPk(schema, state.tableRows[Number(btn.dataset.deleteRow)]);
-        if (!pk || !window.confirm(`Delete the ${source} row ${pk.pkCol} = ${pk.pkVal} from ${schema.name}?`)) return;
+        if (!pk || !await confirmDialog(`Delete the ${source} row ${pk.pkCol} = ${pk.pkVal} from ${schema.name}?`)) return;
         btn.disabled = true;
         const revision = tableRequest;
         try {
@@ -560,7 +573,11 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
                   return `<label class="field">
               <span class="field-label">${escapeHtml(col.name)} (${escapeHtml(col.type)}${required ? ", required" : ""})</span>
               <input class="input" data-add-col="${escapeHtml(col.name)}" ${required ? "required" : ""} />
-            </label>`;
+            </label><select class="select" data-value-mode aria-label="${escapeHtml(col.name)} value">
+              <option value="auto">Use entered value${required ? "" : " or default"}</option>
+              <option value="empty">Empty text</option>
+              ${col.notnull || col.pk ? "" : '<option value="null">No value</option>'}
+            </select>`;
                 })
                 .join("")
         }
@@ -571,6 +588,10 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
       <button class="btn" type="button">Cancel</button>
       <button class="btn btn-primary" type="submit" form="${importing ? "import-csv-form" : "add-row-form"}">${action}</button>
     </footer>`;
+    popup.querySelectorAll<HTMLSelectElement>("[data-value-mode]").forEach(mode=>{
+      const field=mode.previousElementSibling!.querySelector("input")!;
+      mode.onchange=()=>{field.disabled=mode.value!=="auto";};
+    });
     const error = popup.querySelector<HTMLElement>("[role=alert]")!;
     const file = popup.querySelector<HTMLInputElement>("#csv-file-input");
     const cancel = popup.querySelector<HTMLButtonElement>("button[type=button]")!;
@@ -609,7 +630,10 @@ export function createTableBrowser({ isStudioAdmin, canEdit, isPrivate, active, 
         } else {
           const fields = Array.from(form.querySelectorAll<HTMLInputElement>("[data-add-col]"));
           const values = Object.fromEntries(
-            fields.filter((el) => el.value !== "").map((el) => [el.dataset.addCol!, el.value]),
+            fields.filter(el=>el.disabled || el.value!=="").map(el=>{
+              const mode=(el.closest("label")!.nextElementSibling as HTMLSelectElement).value;
+              return [el.dataset.addCol!,mode==="null"?null:mode==="empty"?"":el.value];
+            }),
           );
           await studioApi.createTableRow(source, schema.name, values);
           message = `Added row to ${source}.`;

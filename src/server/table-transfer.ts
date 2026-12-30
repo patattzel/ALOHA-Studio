@@ -1,5 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
-import { lstatSync } from "node:fs";
+import { openSqlite } from "./db/safe-sqlite.js";
 
 type Value = number | string | null;
 type Column = {
@@ -131,15 +130,10 @@ export function schemaReference(raw: unknown) {
 // A single preview-only transaction. No input SQL, upsert, data in errors or implicit coercion.
 export function transferPreview(file: string, raw: unknown, apply: boolean) {
   const tables = transferTables(raw);
-  for (const suffix of ["", "-shm", "-wal", "-journal"]) {
-    const f = lstatSync(file + suffix, { throwIfNoEntry: false });
-    if ((!suffix && !f) || (f && (!f.isFile() || f.nlink !== 1)))
-      throw Error("Open a safe preview first.");
-  }
-  const db = new DatabaseSync(file);
+  const db = openSqlite(file, false);
   try {
     db.exec(
-      "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1500; BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON;",
+      "BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON;",
     );
     const report = [];
     const created = new Set<string>();

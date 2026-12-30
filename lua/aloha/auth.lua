@@ -415,6 +415,7 @@ function M.revoke_user_sessions(user_id)
 end
 
 local function resolve_cloudron_sso(self, opts)
+  if os.getenv("ALOHA_TRUST_ROUTER_HEADERS") ~= "1" then return nil end
   local headers = self.req and self.req.headers
   local sso_email = util.header_value(headers, "x-aloha-cloudron-email")
   if type(sso_email) ~= "string" or util.trim(sso_email) == "" then
@@ -712,7 +713,8 @@ function M.install(app, opts)
 
   app.cookie_attributes = function(req, name, value)
     local headers = req and req.req and req.req.headers
-    local proto = util.header_value(headers, "x-aloha-external-proto")
+    local proto = (os.getenv("ALOHA_TRUST_ROUTER_HEADERS") == "1" and util.header_value(headers, "x-aloha-external-proto"))
+      or ((os.getenv("ALOHA_LIVE_ORIGIN") or ""):match("^(https?)://"))
       or (req and req.req and req.req.scheme)
       or (ngx and ngx.var and ngx.var.scheme)
     local first_proto = type(proto) == "string" and proto:lower():match("^%s*([^,%s]+)") or ""

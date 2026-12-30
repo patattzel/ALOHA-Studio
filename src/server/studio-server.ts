@@ -13,12 +13,14 @@ import { mountMcp } from "./mcp.js";
 import { CliManager } from "./agents/cli-manager.js";
 import { STUDIO_VERSION } from "./version.js";
 import crypto from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import type { Duplex } from "node:stream";
-import { DatabaseSync } from "node:sqlite";
+import { initialBlankKey } from "./coming-soon.js";
+import { openSqlite } from "./db/safe-sqlite.js";
+import { withRepoEntry, writeRepoEntry } from "./security/repo-files.js";
 import express from "express";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -191,6 +193,7 @@ export class StudioServer {
   private readonly app = express();
   private server: http.Server | null = null;
   private closeInspector?: () => Promise<void>;
+  private closeReleases?: () => Promise<void>;
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WebSocket>();
   private readonly wsUsers = new WeakMap<WebSocket, string>();
@@ -210,7 +213,8 @@ export class StudioServer {
     this.app.disable("x-powered-by");
     this.app.use((req, res, next) => {
       const p = req.path.toLowerCase() || "/";
-      if (this.options.studioAuth.cloudron) {
+      const standalone = this.options.studioAuth.standalone;
+      if (this.options.studioAuth.cloudron || standalone) {
         // Cloudron checks the internal port directly, without the external Host.
         const probe = req.path === "/health" && (req.method === "GET" || req.method === "HEAD");
         if (!/^\/(?![\/\\])/.test(req.originalUrl)) {
@@ -221,7 +225,7 @@ export class StudioServer {
           res.sendStatus(421);
           return;
         }
-        if (req.headers.origin !== undefined && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+        if ((!standalone || /^\/(?:api|auth|_studio)(?:\/|$)/.test(p)) && req.headers.origin !== undefined && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
           res.sendStatus(403);
           return;
         }
@@ -250,7 +254,7 @@ export class StudioServer {
     });
     this.app.use(["/api","/auth"],(req,res,next)=>{
       const split = this.options.studioAuth.cloudron;
-      if (split && req.method !== "GET" && req.method !== "HEAD" && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+      if ((split || this.options.studioAuth.standalone) && req.method !== "GET" && req.method !== "HEAD" && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
         res.status(403).json({ error: "Studio origin required" });
         return;
       }
@@ -272,7 +276,7 @@ export class StudioServer {
     const studio = new URL(this.options.getStudioOriginUrl());
     const host = req.headers.host?.toLowerCase();
     return req.headersDistinct.host?.length === 1 &&
-      (host === studio.host || (!studio.port && host === studio.host + ":443"));
+      (host === studio.host || (!studio.port && host === studio.host + (studio.protocol === "https:" ? ":443" : ":80")));
   }
 
   private isTrustedStudioOrigin(originHeader: string | undefined, req: http.IncomingMessage): boolean {
@@ -385,12 +389,10 @@ export class StudioServer {
       path === "/settings" ||
       path === "/secrets" ||
       path === "/app-secrets" ||
-      path === "/publish" || path.startsWith("/publish/") || path === "/data/sync-preview" ||
-      path === "/restore" ||
+      /^\/(publish|restore|data|mail|observability|self-heal|errors)(\/|$)/.test(path) ||
+      (/^\/(skills|quality)(\/|$)/.test(path) && m !== "GET" && m !== "HEAD") ||
       path === "/export" ||
       path === "/terminals" ||
-      path === "/data/cleanup" || path.startsWith("/data/preview/") ||
-      path === "/quality/mcp" ||
       path === "/alerts/test" ||
       path.startsWith("/cli/") ||
       path.startsWith("/ai-profile/") ||
@@ -485,7 +487,7 @@ export class StudioServer {
     const secrets = role === "admin"
       ? this.options.vault.listSecrets().filter((s) => !s.name.startsWith("APP_SECRET_") && s.name !== "GIT_REMOTE_TOKEN")
       : [];
-    const appSecrets = this.listAppSecrets();
+    const appSecrets = role === "admin" ? this.listAppSecrets() : [];
     const pendingApprovals = this.options.eventsDb.listPendingApprovals(false);
     const originIsolation = this.getOriginIsolationStatus(config.studioOriginUrl, config.liveOriginUrl);
     const cliTools = listCliToolStatuses(this.options.toolsDir);
@@ -665,8 +667,8 @@ export class StudioServer {
       const isHttps = this.options.studioAuth.detectHttps(req);
       res.append("Set-Cookie", this.options.studioAuth.buildClearSessionCookieHeader(isHttps));
       if(isHttps)res.append("Set-Cookie",this.options.studioAuth.buildClearSessionCookieHeader(false));
-      if (split) {
-        const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie, true);
+      if (split || this.options.studioAuth.standalone) {
+        const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie, isHttps);
         if (user) {
           this.options.studioAuth.invalidateLiveSessions(user.id);
           for (const ws of this.wsClients) {
@@ -773,6 +775,8 @@ export class StudioServer {
     const getReqUser = (req: express.Request): StudioBootstrapPayload["user"] =>
       (req as express.Request & { studioUser: StudioBootstrapPayload["user"] }).studioUser;
 
+    const editMode = (req: express.Request) => getReqUser(req).role === "admin"
+      ? this.options.getSiteConfig().publishMode : "safe";
     // 4. Studio API endpoints
     this.app.get("/api/bootstrap", async (req, res) => {
       const payload = await this.buildBootstrapPayload(getReqUser(req));
@@ -869,6 +873,7 @@ export class StudioServer {
           })
         );
 
+        this.options.eventsDb.setSetting(initialBlankKey, starterId === "blank" ? cp.sha : null);
         nextConfig.publishedCommitSha = cp.sha;
         nextConfig.lastGoodCommitSha = cp.sha;
         this.options.saveSiteConfig(nextConfig);
@@ -1116,7 +1121,7 @@ export class StudioServer {
             relPath: "static/css/theme.css",
             content: css,
             safeMode: config.safeMode,
-            publishMode: config.publishMode,
+            publishMode: editMode(req),
             trigger: "appearance",
             subject: `style: Apply "${theme.preset}" appearance (${theme.accent})`
           })
@@ -1197,7 +1202,7 @@ export class StudioServer {
 
     this.app.post("/api/tests/run", async (req, res) => {
       try {
-        const summary = await this.options.orchestrator.testDraft(req.body?.repair === true, false, req.body?.expectedReport);
+        const summary = await this.options.orchestrator.testDraft(req.body?.repair === true, false, req.body?.expectedReport, getReqUser(req).role !== "admin");
         res.json({ ok: true, summary });
       } catch (err) {
         res.status(422).json({ error: err instanceof Error ? err.message : "Release checks failed" });
@@ -1216,7 +1221,8 @@ export class StudioServer {
       }
     });
 
-    const publish = async (input: { sha?: string; hold?: boolean; expectedLiveSha?: string; migration?: unknown }) => {
+    type Progress = (phase: string) => void;
+    const publish = async (input: { sha?: string; hold?: boolean; expectedLiveSha?: string; migration?: unknown }, progress: Progress) => {
       const { sha, hold, expectedLiveSha, migration } = input;
       if (sha !== undefined && (typeof sha !== "string" || !/^[a-f0-9]{7,40}$/i.test(sha))) {
         throw Error("Invalid checkpoint");
@@ -1234,12 +1240,14 @@ export class StudioServer {
           return cfg.publishedCommitSha!;
         }
         if (hold === false || (cfg.liveHeld && !hold)) throw Error("Live version held. Choose a version in History.");
-        const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold, migration);
+        progress("Checking the selected version");
+        const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold, migration, progress);
         this.options.eventsDb.resetTrippedCircuits();
         return selected;
       });
       const config = this.options.getSiteConfig();
 
+      progress("Refreshing release history");
       const card = this.options.eventsDb.addActivityCard({
         runId: publishedSha.slice(0, 7),
         kind: "checkpoint",
@@ -1258,102 +1266,113 @@ export class StudioServer {
       return { ok: true, publishedCommitSha: publishedSha, config, health, checkpoints };
     };
 
-    // A proxy timeout must never cause the editor to submit the same release again.
-    // The job retains only its final response, not the request or the selected rows.
-    type Publication = { owner: string; expiry?: NodeJS.Timeout; result?: Awaited<ReturnType<typeof publish>> | { error: string } };
-    const publications = new Map<string, Publication>();
+    const restore = async (input: { sha?: string; mode?: string }, progress: Progress) => {
+      const { sha, mode = "code_only" } = input;
+      if (typeof sha !== "string" || !/^[a-f0-9]{7,40}$/i.test(sha)) throw Error("Invalid checkpoint");
+      if (mode !== "code_and_data" && mode !== "code_only") throw Error("Invalid restore mode");
+      const cp = await this.options.orchestrator.withWorkspaceLock(async () => {
+        const config = this.options.getSiteConfig();
+        if (mode === "code_and_data" && (config.publishMode !== "turbo" || config.liveHeld)) {
+          throw Error("Full restore requires Turbo mode and a released live version. Restore code only to keep a draft.");
+        }
+        let stopped = false;
+        try {
+          progress("Checking the restored version");
+          return await this.options.timeMachine.restoreCheckpoint({
+            sha, mode, safeMode: config.safeMode, publishMode: config.publishMode,
+            forcePublish: config.publishMode === "turbo",
+            beforeDatabaseSwap: async () => {
+              progress("Restoring live data and uploads");
+              stopped = true;
+              await this.options.runtimeBackend.stopService("openresty-live");
+              await this.options.runtimeBackend.stopService("openresty-next");
+            }
+          });
+        } finally {
+          if (stopped) {
+            progress("Restarting live services");
+            await this.options.onSyncRuntimeConfig();
+          }
+        }
+      });
+      progress("Refreshing release history");
+      const config = this.options.getSiteConfig();
+      const theme = this.readCurrentTheme();
+      const health = await this.options.selfHeal.getHealthStatus();
+      const checkpoints = await this.options.timeMachine.listCheckpoints(50, config.publishedCommitSha, config.lastGoodCommitSha);
+      this.broadcast({ type: "theme", theme });
+      this.broadcast({ type: "config", config });
+      this.broadcast({ type: "health", health });
+      this.broadcast({ type: "checkpoint", checkpoint: cp });
+      this.broadcast({ type: "preview_reload" });
+      return { ok: true, sha: cp.sha, mode, config, health, theme, checkpoints };
+    };
+
+    // A proxy timeout must never cause a second release. Both operations share
+    // one queue. Keep only final responses, never the request or selected rows.
+    type Job = {
+      owner: string; action: string; phase: string; expiry?: NodeJS.Timeout;
+      result?: Awaited<ReturnType<typeof publish | typeof restore>> | { error: string };
+    };
+    const releases = new Map<string, Job>();
+    let running: Promise<void> | undefined;
+    this.closeReleases = async () => {
+      await running;
+      for (const job of releases.values()) clearTimeout(job.expiry);
+      releases.clear();
+    };
     const owner = (req: express.Request) => {
       const user = getReqUser(req);
       return user.authMode + ":" + user.id;
     };
     const failure = (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) });
-
-    this.app.post("/api/publish", async (req, res) => {
-      res.set("Cache-Control", "no-store");
-      if (req.get("Prefer") !== "respond-async") {
-        try { res.json(await publish(req.body ?? {})); }
-        catch (err) { res.status(400).json(failure(err)); }
-        return;
-      }
-      const publishId = req.get("X-Aloha-Publish-Id") ?? crypto.randomBytes(16).toString("hex");
-      if (!/^[a-f0-9]{32}$/.test(publishId)) {
-        res.status(400).json({ error: "Invalid publication ID." });
-        return;
-      }
-      if (publications.has(publishId) || [...publications.values()].some(p => !p.result)) {
-        res.status(409).json({ error: "Publication already submitted. Check History for the live version." });
-        return;
-      }
-      if (publications.size >= 8) {
-        const oldest = publications.keys().next().value!;
-        clearTimeout(publications.get(oldest)?.expiry);
-        publications.delete(oldest);
-      }
-      const job: Publication = { owner: owner(req) };
-      publications.set(publishId, job);
-      void publish(req.body ?? {}).catch(failure).then(result => {
-        job.result = result;
-        job.expiry = setTimeout(() => publications.delete(publishId), 5 * 60_000).unref();
-      });
-      res.status(202).set("Preference-Applied", "respond-async").json({ publishId });
-    });
-
-    this.app.get("/api/publish/status/:id", (req, res) => {
-      res.set("Cache-Control", "no-store");
-      const job = publications.get(req.params.id);
-      if (!job || job.owner !== owner(req)) {
-        res.status(404).json({ error: "Publication status unavailable. Check History before trying again." });
-        return;
-      }
-      if (!job.result) res.status(202).json({ publishId: req.params.id });
-      else res.status("error" in job.result ? 400 : 200).json(job.result);
-    });
-
-    this.app.post("/api/restore", async (req, res) => {
-      try {
-        const sha = typeof req.body?.sha === "string" ? req.body.sha : "";
-        const mode = req.body?.mode === "code_and_data" ? "code_and_data" : "code_only";
-        if (!sha) {
-          res.status(400).json({ error: "sha is required" });
+    for (const [action, run] of Object.entries({ publish, restore })) {
+      const field = action + "Id";
+      this.app.post("/api/" + action, async (req, res) => {
+        res.set("Cache-Control", "no-store");
+        const deferred = req.get("Prefer") === "respond-async";
+        const key = (deferred ? req.get("X-Aloha-" + action + "-Id") : undefined) ?? crypto.randomBytes(16).toString("hex");
+        if (!/^[a-f0-9]{32}$/.test(key)) {
+          res.status(400).json({ error: "Invalid request ID." });
           return;
         }
-        const config = this.options.getSiteConfig();
-        const cp = await this.options.orchestrator.withWorkspaceLock(async () => {
-          let stopped = false;
-          try {
-            return await this.options.timeMachine.restoreCheckpoint({
-              sha, mode, safeMode: config.safeMode, publishMode: config.publishMode,
-              forcePublish: config.publishMode === "turbo",
-              beforeDatabaseSwap: async () => {
-                stopped = true;
-                await this.options.runtimeBackend.stopService("openresty-live");
-                await this.options.runtimeBackend.stopService("openresty-next");
-              }
-            });
-          } finally {
-            if (stopped) await this.options.onSyncRuntimeConfig();
-          }
+        if (releases.has(key) || running) {
+          res.status(409).json({ error: "A release was already submitted. Check History before trying again." });
+          return;
+        }
+        if (releases.size >= 8) {
+          const oldest = releases.keys().next().value!;
+          clearTimeout(releases.get(oldest)?.expiry);
+          releases.delete(oldest);
+        }
+        const job: Job = { owner: owner(req), action, phase: "Waiting for the workspace" };
+        releases.set(key, job);
+        running = run(req.body ?? {}, phase => { job.phase = phase; }).catch(failure).then(result => {
+          job.result = result;
+          if (deferred) job.expiry = setTimeout(() => releases.delete(key), 5 * 60_000).unref();
+          else releases.delete(key);
+          running = undefined;
         });
-        Object.assign(config, this.options.getSiteConfig());
+        if (deferred) {
+          res.status(202).set("Preference-Applied", "respond-async").json({ [field]: key });
+          return;
+        }
+        await running;
+        res.status("error" in job.result! ? 400 : 200).json(job.result);
+      });
 
-        const theme = this.readCurrentTheme();
-        const health = await this.options.selfHeal.getHealthStatus();
-        const checkpoints = await this.options.timeMachine.listCheckpoints(
-          50,
-          config.publishedCommitSha,
-          config.lastGoodCommitSha
-        );
-        this.broadcast({ type: "theme", theme });
-        this.broadcast({ type: "config", config });
-        this.broadcast({ type: "health", health });
-        this.broadcast({ type: "checkpoint", checkpoint: cp });
-        this.broadcast({ type: "preview_reload" });
-
-        res.json({ ok: true, sha: cp.sha, mode, config, health, theme, checkpoints });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
+      this.app.get("/api/" + action + "/status/:id", (req, res) => {
+        res.set("Cache-Control", "no-store");
+        const id = String(req.params.id);
+        const job = releases.get(id);
+        if (!job || job.owner !== owner(req) || job.action !== action) {
+          res.status(404).json({ error: "Status unavailable. Check History before trying again." });
+          return;
+        }
+        if (!job.result) res.status(202).json({ [field]: id, phase: job.phase });
+        else res.status("error" in job.result ? 400 : 200).json(job.result);
+      });
+    }
 
     // 5. Data & Users Inspector
     this.app.get("/api/data/review", (_req,res) => {
@@ -1379,13 +1398,12 @@ export class StudioServer {
     this.app.post("/api/migration/tables", async (req,res)=>{
       res.set("Cache-Control","no-store");
       const file=this.options.previewDbPath;
-      if(!file || this.options.orchestrator.isBusy() || this.options.getSiteConfig().accessMode!=="only_me") {
-        res.status(409).json({error:"Use Only me access, open the preview and wait for edits to finish."});
+      if(!file || this.options.orchestrator.isBusy()) {
+        res.status(409).json({error:"Open the preview and wait for edits to finish."});
         return;
       }
       try {
         const report=await this.options.orchestrator.withWorkspaceLock(async()=>{
-          if(this.options.getSiteConfig().accessMode!=="only_me") throw Error("Private preview required.");
           return transferPreview(file,req.body?.data,req.body?.apply===true);
         });
         res.json({report});
@@ -1908,20 +1926,24 @@ export class StudioServer {
     });
 
     this.app.put("/api/preview/text", async (req,res) => {
-      const {sha,tag,before,after}=req.body ?? {};
+      const {sha,tag,before,after,contextId}=req.body ?? {};
       try {
         const checkpoint = await this.options.orchestrator.withWorkspaceLock(async () => {
           const tm=this.options.timeMachine;
           if(typeof sha!=="string" || !/^[a-f0-9]{40}$/.test(sha) || !await tm.isCleanCheckpoint(sha))
             throw Error("The draft has changed. Reload the preview and select the text again.");
-          const change=editLiteral(tm,tag,before,after);
+          const change=editLiteral(tm,tag,before,after,contextId);
           const config=this.options.getSiteConfig();
-          return tm.writeRepoFileChecked({...change,safeMode:config.safeMode,publishMode:"safe",
+          return tm.writeRepoFileChecked({...change,safeMode:config.safeMode,publishMode:editMode(req),
             subject:"Edit text in "+change.relPath, trigger:"manual-edit"});
         });
         this.broadcast({type:"checkpoint",checkpoint});
         this.broadcast({type:"preview_reload"});
-        res.json({ok:true,checkpoint});
+        const health = await this.options.selfHeal.getHealthStatus();
+        this.broadcast({type:"health",health});
+        const config = this.options.getSiteConfig();
+        if (checkpoint.isPublished) this.broadcast({type:"config",config});
+        res.json({ok:true,checkpoint,health,config});
       } catch(err) {
         res.status(409).json({error:err instanceof Error ? err.message:"Text could not be saved."});
       }
@@ -1930,6 +1952,12 @@ export class StudioServer {
     this.app.put("/api/files/content", async (req, res) => {
       const relPath = typeof req.body?.path === "string" ? req.body.path : "";
       const content = typeof req.body?.content === "string" ? req.body.content : "";
+      const path = posix.normalize("/" + relPath.replaceAll("\\", "/"));
+      if (getReqUser(req).role !== "admin" &&
+        /\/(?:AGENTS\.md|CLAUDE\.md|GEMINI\.md|SKILL\.md|\.[^/]+)(?:\/|$)/i.test(path)) {
+        res.status(403).json({ error: "Only an administrator can edit agent instructions or hidden files." });
+        return;
+      }
       const config = this.options.getSiteConfig();
 
       try {
@@ -1949,7 +1977,7 @@ export class StudioServer {
             relPath,
             content,
             safeMode: config.safeMode,
-            publishMode: config.publishMode
+            publishMode: editMode(req)
           })
         );
 
@@ -1957,7 +1985,7 @@ export class StudioServer {
 
         this.broadcast({ type: "checkpoint", checkpoint });
         this.broadcast({ type: "preview_reload" });
-        void this.options.selfHeal.runPostCommitAutoReview(checkpoint).catch(() => undefined);
+        if (getReqUser(req).role === "admin") void this.options.selfHeal.runPostCommitAutoReview(checkpoint).catch(() => undefined);
         res.json({ ok: true, path: relPath, gate, checkpoint });
       } catch (err) {
         if (err instanceof LuaGateBlockedError) {
@@ -2059,12 +2087,10 @@ export class StudioServer {
             .replace(/[^a-z0-9_-]+/g, "-")
             .replace(/^-+|-+$/g, "")
             .slice(0, 40) || "image";
-        const fileName = `${Date.now()}-${baseSlug}.${ext}`;
-        const uploadsRoot = join(this.options.timeMachine.options.appRepoDir, ".aloha-context", "uploads");
-        mkdirSync(uploadsRoot, { recursive: true, mode: 0o2770 });
-        const absPath = join(uploadsRoot, fileName);
-        writeFileSync(absPath, buf, { mode: 0o660 });
+        const fileName = `${crypto.randomUUID()}-${baseSlug}.${ext}`;
         const relativePath = `.aloha-context/uploads/${fileName}`;
+        const tm = this.options.timeMachine;
+        writeRepoEntry(tm.options.appRepoDir, tm.resolveSafeRepoPath(relativePath), buf);
         res.json({ ok: true, relativePath, bytes: buf.length });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2073,15 +2099,15 @@ export class StudioServer {
 
     this.app.get("/api/skills", (_req, res) => {
       try {
-        const repoDir = this.options.timeMachine.options.appRepoDir;
-        const skillsRoot = join(repoDir, ".agents", "skills");
+        const tm = this.options.timeMachine;
+        const skillsRoot = tm.resolveSafeRepoPath(".agents/skills");
         const skills: Array<{ slug: string; name: string; description: string; path: string }> = [];
         if (existsSync(skillsRoot)) {
           for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
-            if (!entry.isDirectory()) continue;
-            const skillMd = join(skillsRoot, entry.name, "SKILL.md");
+            if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9_-]{0,48}$/.test(entry.name)) continue;
+            const skillMd = tm.resolveSafeRepoPath(`.agents/skills/${entry.name}/SKILL.md`);
             if (!existsSync(skillMd)) continue;
-            const content = readFileSync(skillMd, "utf8");
+            const content = tm.readRepoFile(`.agents/skills/${entry.name}/SKILL.md`);
             const nameMatch = content.match(/^name:\s*(.+)$/m);
             const descMatch = content.match(/^description:\s*(.+)$/m);
             skills.push({
@@ -2092,7 +2118,7 @@ export class StudioServer {
             });
           }
         }
-        const agentsMdPath = join(repoDir, "AGENTS.md");
+        const agentsMdPath = tm.resolveSafeRepoPath("AGENTS.md");
         const hasAgentsMd = existsSync(agentsMdPath);
         res.json({ ok: true, skills, hasAgentsMd });
       } catch (err) {
@@ -2103,22 +2129,22 @@ export class StudioServer {
     this.app.get("/api/skills/content", (req, res) => {
       try {
         const slug = typeof req.query.slug === "string" ? req.query.slug.trim() : "";
-        const repoDir = this.options.timeMachine.options.appRepoDir;
+        const tm = this.options.timeMachine;
         if (slug === "__agents__") {
-          const p = join(repoDir, "AGENTS.md");
-          res.json({ slug, path: "AGENTS.md", content: existsSync(p) ? readFileSync(p, "utf8") : "" });
+          const p = tm.resolveSafeRepoPath("AGENTS.md");
+          res.json({ slug, path: "AGENTS.md", content: existsSync(p) ? tm.readRepoFile("AGENTS.md") : "" });
           return;
         }
         if (!/^[a-z0-9][a-z0-9_-]{0,48}$/.test(slug)) {
           res.status(400).json({ error: "Invalid skill slug" });
           return;
         }
-        const p = join(repoDir, ".agents", "skills", slug, "SKILL.md");
+        const p = tm.resolveSafeRepoPath(`.agents/skills/${slug}/SKILL.md`);
         if (!existsSync(p)) {
           res.status(404).json({ error: "Skill not found" });
           return;
         }
-        res.json({ slug, path: `.agents/skills/${slug}/SKILL.md`, content: readFileSync(p, "utf8") });
+        res.json({ slug, path: `.agents/skills/${slug}/SKILL.md`, content: tm.readRepoFile(`.agents/skills/${slug}/SKILL.md`) });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }
@@ -2128,9 +2154,9 @@ export class StudioServer {
       try {
         const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
         const content = typeof req.body?.content === "string" ? req.body.content : "";
-        const repoDir = this.options.timeMachine.options.appRepoDir;
+        const tm = this.options.timeMachine;
         if (slug === "__agents__") {
-          writeFileSync(join(repoDir, "AGENTS.md"), content, { encoding: "utf8", mode: 0o660 });
+          writeRepoEntry(tm.options.appRepoDir, tm.resolveSafeRepoPath("AGENTS.md"), content);
           res.json({ ok: true, slug, path: "AGENTS.md" });
           return;
         }
@@ -2138,9 +2164,7 @@ export class StudioServer {
           res.status(400).json({ error: "Skill slug must be lowercase letters, numbers, dashes, or underscores." });
           return;
         }
-        const dir = join(repoDir, ".agents", "skills", slug);
-        mkdirSync(dir, { recursive: true, mode: 0o2770 });
-        writeFileSync(join(dir, "SKILL.md"), content, { encoding: "utf8", mode: 0o660 });
+        writeRepoEntry(tm.options.appRepoDir, tm.resolveSafeRepoPath(`.agents/skills/${slug}/SKILL.md`), content);
         res.json({ ok: true, slug, path: `.agents/skills/${slug}/SKILL.md` });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2154,10 +2178,10 @@ export class StudioServer {
           res.status(400).json({ error: "Invalid skill slug" });
           return;
         }
-        const dir = join(this.options.timeMachine.options.appRepoDir, ".agents", "skills", slug);
-        if (existsSync(dir)) {
-          rmSync(dir, { recursive: true, force: true });
-        }
+        const tm = this.options.timeMachine;
+        const dir = tm.resolveSafeRepoPath(`.agents/skills/${slug}`);
+        if (existsSync(dir)) withRepoEntry(tm.options.appRepoDir, dir, false,
+          path => rmSync(path, { recursive: true, force: true }));
         res.json({ ok: true });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2425,7 +2449,7 @@ export class StudioServer {
 
         if (persona !== "guest" && previewDbPath && existsSync(previewDbPath)) {
           const personaPassword=await hashScryptPassword(crypto.randomBytes(16).toString("hex"));
-          const db = new DatabaseSync(previewDbPath);
+          const db = openSqlite(previewDbPath, false);
           try {
             const hasUsers = db
               .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='_aloha_users'")
@@ -2748,7 +2772,7 @@ export class StudioServer {
     this.server.on("upgrade", (req, socket, head) => {
       const pathname = (req.url ?? "/").split("?")[0];
       const split = this.options.studioAuth.cloudron;
-      if (split && (pathname !== "/ws" || !this.isStudioHost(req))) {
+      if ((split && pathname !== "/ws") || ((split || this.options.studioAuth.standalone) && !this.isStudioHost(req))) {
         socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
       }
@@ -3230,7 +3254,7 @@ export class StudioServer {
     }
     this.agyLoginSessions.clear();
     for (const client of this.wsClients) {
-      client.close();
+      client.terminate();
     }
     this.wsClients.clear();
     if (this.wss) {
@@ -3243,8 +3267,10 @@ export class StudioServer {
       this.boundPort = 0;
       await new Promise<void>((resolvePromise, rejectPromise) => {
         srv.close((err) => (err ? rejectPromise(err) : resolvePromise()));
+        srv.closeAllConnections();
       });
     }
+    await this.closeReleases?.();
     await this.closeInspector?.();
   }
 }

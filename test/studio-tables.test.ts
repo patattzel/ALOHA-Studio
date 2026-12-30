@@ -227,8 +227,8 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
       const download = page.waitForEvent("download");
       await page.click("#btn-export-csv");
       assert.equal((await download).suggestedFilename(),source+"-events.csv");
-      page.once("dialog", d => d.accept());
       await page.locator("[data-delete-row]").first().click();
+      await page.click('.studio-confirm [value="confirm"]');
       await page.getByText("Row deleted from "+source+".",{exact:true}).waitFor();
       assert.deepEqual(writes.splice(0),[
         {path:base+"/rows",method:"PATCH",body:{pkColumn:"id",pkValue:1,values:{venue:"Changed "+source}}},
@@ -291,9 +291,10 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
     assert.equal(await preview.getAttribute("aria-pressed"),"true");
     reads.length=0;
     bootstrap.user.role="viewer";
-    await open();
-    await tableView.getByText("Published").waitFor();
-    assert.ok(!reads.some(path=>path.includes("/preview/")));
+    await page.goto(origin+"/_studio/");
+    await page.locator("[data-nav-tab]").first().waitFor();
+    assert.equal(await page.locator('[data-nav-tab="data"]').count(),0);
+    assert.ok(!reads.some(path=>path.includes("/data/")));
     assert.equal(await page.locator("[data-table-source], #btn-add-table-row, #transfer-file, [data-delete-row]").count(),0);
     assert.deepEqual(errors,[]);
   } finally {

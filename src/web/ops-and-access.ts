@@ -1,3 +1,4 @@
+import { confirmDialog } from "./layers.js";
 import type {
   AgentJobSummary,
   AppSecretSummary,
@@ -199,7 +200,7 @@ export async function mountOpsSubtab(
       });
 
       host.querySelector("#btn-sync-preview-full")?.addEventListener("click", async () => {
-        if (!window.confirm("Replace Preview with live SQLite records? Draft code and tools could read personal data. All current preview rows will be lost.")) return;
+        if (!await confirmDialog("Replace Preview with live SQLite records? Draft code and tools could read personal data. All current preview rows will be lost.")) return;
         try {
           const res = await api.syncLiveToPreview("full");
           callbacks.notify(`Copied live data (${res.tablesCopied} table(s)) into Preview.`, "success");
@@ -228,6 +229,7 @@ export async function mountOpsSubtab(
         btn.addEventListener("click", async () => {
           const name = btn.dataset.cronDel!;
           try {
+            if (!await confirmDialog("Delete the scheduled job “"+name+"”? It will stop running.")) return;
             await api.deleteCronJob(name);
             callbacks.notify(`Removed cron job '${name}'.`, "info");
             await render();
@@ -341,7 +343,7 @@ export function mountSiteOperationsCards(
       </details>
 
       <details class="card card-pad ops-accordion" id="app-secrets-panel">
-        <summary class="card-title">Host-Scoped App API Secrets (<code class="mono">aloha.http</code>)</summary>
+        <summary class="card-title">Website connections by destination</summary>
         <p class="card-desc">Inject external API keys in the Control Plane using <code class="mono">{{SECRET:NAME}}</code> headers. Keys never enter app code and are strictly bound to allowed target hosts.</p>
         <div id="app-secrets-body" class="ops-accordion-body"></div>
       </details>
@@ -388,6 +390,13 @@ export function mountSiteOperationsCards(
   // --- Owner Alerts ---
   host.querySelector<HTMLFormElement>("#owner-alerts-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const form=e.currentTarget as HTMLFormElement;
+    const button=form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    if(button.disabled) return;
+    button.disabled=true;
+    const error=form.querySelector<HTMLElement>('[role="alert"]') ?? form.appendChild(document.createElement("p"));
+    error.setAttribute("role","alert");
+    error.textContent="";
     try {
       const res = await api.saveSettings({
         ownerAlerts: {
@@ -402,8 +411,9 @@ export function mountSiteOperationsCards(
       callbacks.onConfigUpdated?.(res.config);
       callbacks.notify("Owner alert settings saved.", "success");
     } catch (err) {
+      error.textContent=err instanceof Error?err.message:"Could not save. Please retry.";
       callbacks.notify(err instanceof Error ? err.message : "Failed to save alerts", "error");
-    }
+    } finally { button.disabled=false; }
   });
 
   host.querySelector("#btn-send-test-alert")?.addEventListener("click", async () => {
@@ -480,6 +490,13 @@ export function mountSiteOperationsCards(
 
     body.querySelector<HTMLFormElement>("#app-secret-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const form=e.currentTarget as HTMLFormElement;
+      const button=form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      if(button.disabled) return;
+      button.disabled=true;
+      const error=form.querySelector<HTMLElement>('[role="alert"]') ?? form.appendChild(document.createElement("p"));
+      error.setAttribute("role","alert");
+      error.textContent="";
       try {
         const name = (body.querySelector("#app-secret-name") as HTMLInputElement).value.trim().toUpperCase();
         const hostsRaw = (body.querySelector("#app-secret-hosts") as HTMLInputElement).value;
@@ -491,13 +508,15 @@ export function mountSiteOperationsCards(
         renderAppSecrets();
         callbacks.notify(`Saved app secret ${name}.`, "success");
       } catch (err) {
+        error.textContent=err instanceof Error?err.message:"Could not save. Please retry.";
         callbacks.notify(err instanceof Error ? err.message : "Could not save app secret", "error");
-      }
+      } finally { button.disabled=false; }
     });
 
     body.querySelectorAll<HTMLButtonElement>("[data-del-app-secret]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
+          if (!await confirmDialog("Delete “"+btn.dataset.delAppSecret+"”? Website connections using this key may stop working.")) return;
           const res = await api.deleteAppSecret(btn.dataset.delAppSecret!);
           currentAppSecrets = res.appSecrets;
           renderAppSecrets();
@@ -625,29 +644,44 @@ export function mountSiteOperationsCards(
 
       body.querySelector<HTMLFormElement>("#invite-create-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const form=e.currentTarget as HTMLFormElement;
+        const button=form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+        if(button.disabled) return;
+        button.disabled=true;
+        const error=form.querySelector<HTMLElement>('[role="alert"]') ?? form.appendChild(document.createElement("p"));
+        error.setAttribute("role","alert");
+        error.textContent="";
         try {
           const scope = (body.querySelector("#invite-scope") as HTMLSelectElement).value as "studio" | "live";
           const role = (body.querySelector("#invite-role") as HTMLSelectElement).value;
           const label = (body.querySelector("#invite-label") as HTMLInputElement).value.trim();
           const maxUses = Number.parseInt((body.querySelector("#invite-max-uses") as HTMLInputElement).value, 10) || 1;
           const ttlSeconds = Number.parseInt((body.querySelector("#invite-ttl") as HTMLSelectElement).value, 10) || 604800;
+          if (scope==="live" && opts.config.accessMode!=="invite" && !await confirmDialog("Live is not using invite access. This link will only grant access after you switch Live to Invite. Create it now?")) return;
           const created = await api.createInvite({ scope, role, label, maxUses, ttlSeconds });
           lastCreatedUrl = created.url;
           callbacks.notify("Invite link created.", "success");
           await loadInvites();
         } catch (err) {
+          error.textContent=err instanceof Error?err.message:"Could not save. Please retry.";
           callbacks.notify(err instanceof Error ? err.message : "Could not create invite", "error");
-        }
+        } finally { button.disabled=false; }
       });
 
-      body.querySelector("#btn-copy-invite-url")?.addEventListener("click", () => {
-        if (navigator.clipboard) void navigator.clipboard.writeText(lastCreatedUrl).catch(() => undefined);
-        callbacks.notify("Invite URL copied.", "success");
+      body.querySelector("#btn-copy-invite-url")?.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(lastCreatedUrl);
+          callbacks.notify("Invite URL copied.", "success");
+        } catch {
+          body.querySelector<HTMLInputElement>("#invite-created-url")?.select();
+          callbacks.notify("Copy the selected invite link manually.","info");
+        }
       });
 
       body.querySelectorAll<HTMLButtonElement>("[data-revoke-invite]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           try {
+            if (!await confirmDialog("Revoke this invite? The link will stop working immediately.")) return;
             await api.revokeInvite(btn.dataset.revokeInvite!);
             callbacks.notify("Invite revoked.", "info");
             await loadInvites();
@@ -736,6 +770,13 @@ export function mountSiteOperationsCards(
 
       body.querySelector<HTMLFormElement>("#studio-role-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const form=e.currentTarget as HTMLFormElement;
+        const button=form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+        if(button.disabled) return;
+        button.disabled=true;
+        const error=form.querySelector<HTMLElement>('[role="alert"]') ?? form.appendChild(document.createElement("p"));
+        error.setAttribute("role","alert");
+        error.textContent="";
         try {
           const subject = (body.querySelector("#role-subject") as HTMLInputElement).value.trim();
           const kind = (body.querySelector("#role-kind") as HTMLSelectElement).value as "user" | "group";
@@ -744,13 +785,15 @@ export function mountSiteOperationsCards(
           callbacks.notify(`Assigned ${role} to ${subject}.`, "success");
           await loadRoles();
         } catch (err) {
+          error.textContent=err instanceof Error?err.message:"Could not save. Please retry.";
           callbacks.notify(err instanceof Error ? err.message : "Could not save role", "error");
-        }
+        } finally { button.disabled=false; }
       });
 
       body.querySelectorAll<HTMLButtonElement>("[data-del-role]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           try {
+            if (!await confirmDialog("Remove the Studio role for “"+btn.dataset.delRole+"”?")) return;
             await api.deleteRole(btn.dataset.delRole!, btn.dataset.delRoleKind as "user" | "group");
             callbacks.notify("Role removed.", "info");
             await loadRoles();
@@ -813,6 +856,13 @@ export function mountSiteOperationsCards(
 
       body.querySelector<HTMLFormElement>("#git-remote-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const form=e.currentTarget as HTMLFormElement;
+        const button=form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+        if(button.disabled) return;
+        button.disabled=true;
+        const error=form.querySelector<HTMLElement>('[role="alert"]') ?? form.appendChild(document.createElement("p"));
+        error.setAttribute("role","alert");
+        error.textContent="";
         try {
           const url = (body.querySelector("#git-remote-url") as HTMLInputElement).value.trim();
           const branch = (body.querySelector("#git-remote-branch") as HTMLInputElement).value.trim() || "main";
@@ -821,8 +871,9 @@ export function mountSiteOperationsCards(
           callbacks.notify("Git remote saved.", "success");
           await loadGitRemote();
         } catch (err) {
+          error.textContent=err instanceof Error?err.message:"Could not save. Please retry.";
           callbacks.notify(err instanceof Error ? err.message : "Failed to save Git remote", "error");
-        }
+        } finally { button.disabled=false; }
       });
 
       body.querySelector("#btn-git-push")?.addEventListener("click", async () => {

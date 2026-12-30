@@ -14,5 +14,11 @@ export function studioFetch(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   const key = tabKey();
   if (key) headers.set("X-Aloha-Tab", key);
-  return fetch(path, {...init, headers, redirect: "error", credentials: "same-origin", mode: "same-origin"});
+  return fetch(path, {...init, headers, redirect: "error", credentials: "same-origin", mode: "same-origin"}).then(response => {
+    if (typeof window !== "undefined" && (response.status === 401 ||
+        (response.status === 403 && url.pathname === "/api/guard/status"))) {
+      window.dispatchEvent(new Event("studio-session-expired"));
+    }
+    return response;
+  });
 }

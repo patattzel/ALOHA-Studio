@@ -6,7 +6,7 @@ interface PublishPlan {
   revision: string;
   changes: string[];
   risks: string[];
-  tables: Array<{ name: string; rows: number; keys: string[]; reason?: string }>;
+  tables: Array<{ name: string; rows: number; keys: string[]; labels?:Record<string,string>; reason?: string }>;
 }
 
 function messages(items: string[]) {
@@ -28,7 +28,7 @@ export async function reviewPublish(sha?: string): Promise<PublishMigration | nu
     throw Error("Could not verify the live database. Refresh Studio and try again.");
   }
   const { revision, risks, changes, tables } = plan;
-  if (!risks.length && !changes.length && !tables.length) return { revision, selections: [] };
+  if (!sha && !risks.length && !changes.length && !tables.length) return { revision, selections: [] };
 
   const blocked = risks.length > 0;
   const selectable = !blocked && tables.some((t) => t.keys.length);
@@ -37,16 +37,17 @@ export async function reviewPublish(sha?: string): Promise<PublishMigration | nu
   dialog.setAttribute("aria-labelledby", "publish-title");
   dialog.innerHTML = `
     <header>
-      <h2 id="publish-title">${blocked ? "Publishing blocked" : "Review database changes"}</h2>
+      <h2 id="publish-title">${blocked ? "Publishing blocked" : sha ? "Publish and hold this version?" : "Review database changes"}</h2>
       <p class="card-desc">Live ${plan.engine === "postgres" ? "PostgreSQL" : "SQLite"}${sha ? " · Version " + escapeHtml(sha.slice(0, 7)) : ""}</p>
     </header>
     <section>
+      ${sha && !blocked ? "<p>This version will replace the live site. New edits stay in Preview until you release the hold.</p>" : ""}
       ${blocked ? `<div class="guest-warning"><strong>Resolve these risks before publishing.</strong>${messages(risks)}</div>` : ""}
       ${changes.length ? `<strong>Schema changes</strong>${messages(changes)}` : ""}
       ${
         selectable
           ? `<strong>Copy preview rows to Live</strong>
-        <p>Choose rows by primary key. Leave test data unchecked. Inspect the rows in Data &amp; Mail before copying them.</p>`
+        <p>Select the rows to keep. Leave test data unchecked. Inspect the rows in Data &amp; Mail before copying them.</p>`
           : ""
       }
       ${
@@ -65,7 +66,7 @@ export async function reviewPublish(sha?: string): Promise<PublishMigration | nu
             <div class="copy-keys">${table.keys
               .map(
                 (key, i) =>
-                  `<label><input type="checkbox" data-copy-key="${i}" /> <code>${escapeHtml(key)}</code></label>`,
+                  `<label><input type="checkbox" data-copy-key="${i}" /> ${table.labels && Object.hasOwn(table.labels,key) ? escapeHtml(table.labels[key])+" · " : ""}<code>${escapeHtml(key)}</code></label>`,
               )
               .join("")}
             </div>`

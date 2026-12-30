@@ -32,7 +32,7 @@ export function pathIndex() {
       const s = lstatSync(file);
       if (s.isFile() && s.size <= 1024 * 1024) {
         for (const match of readFileSync(file, "utf8").matchAll(
-          /\bapp:(?:get|match)\s*\(\s*["']([^"'\n]{1,120})["']/g,
+          /\bapp:(?:get|match)\s*\(\s*(?:["'][\w.-]{1,120}["']\s*,\s*)?["']([^"'\n]{1,120})["']/g,
         )) {
           if (next.size >= 512) break;
           if (publicPage(match[1])) next.add(match[1]);

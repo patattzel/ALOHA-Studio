@@ -64,7 +64,7 @@ async function verifyScryptPassword(password: string, storedHash: string): Promi
   return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
 }
 
-function buildPreviewScript(studioOrigin: string): string {
+function buildPreviewScript(studioOrigin: string, split = false, expired = false): string {
   const safeStudioOrigin = JSON.stringify(studioOrigin);
   return `
 <script data-aloha-runtime>
@@ -86,6 +86,83 @@ function buildPreviewScript(studioOrigin: string): string {
       }
     } catch (_) {}
     return false;
+  }
+
+  var expired = ${expired}, parentOrigin = STUDIO_ORIGIN;
+  function notifyStudio(type) {
+    if (channel) window.parent.postMessage({type:type, channel:channel, route:window.location.pathname},parentOrigin);
+  }
+  function expiredDraft() {
+    if (expired) return;
+    expired = true;
+    notifyStudio("aloha:expired");
+  }
+  // Resolve against the real document URL. The sandbox's security origin
+  // is opaque and must never authorize an external destination.
+  function draftUrl(input, ws) {
+    if (!draft) return null;
+    try {
+      var url = new URL(input, document.baseURI);
+      if (ws && (url.protocol === "ws:" || url.protocol === "wss:")) url.protocol = url.protocol === "ws:" ? "http:" : "https:";
+      if (url.origin !== location.origin || url.username || url.password ||
+          /^\\/(?:_studio|__aloha_access)(?:\\/|$)/i.test(url.pathname) ||
+          (!${split} && /^\\/(?:api|auth|ws)(?:\\/|$)/i.test(url.pathname))) return null;
+      url.searchParams.delete("__aloha_preview_token");
+      url.searchParams.set("__aloha_draft", draft);
+      if (ws) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      return url.href;
+    } catch (_) { return null; }
+  }
+  if (draft && !expired) {
+    var nativeFetch = window.fetch;
+    window.fetch = function(input, init) {
+      var isRequest = input instanceof Request;
+      var url = draftUrl(isRequest ? input.url : input);
+      if (!url) return nativeFetch.apply(this, arguments);
+      var req = isRequest ? new Request(url, input) : url;
+      return nativeFetch.call(window, req, init).then(function(response) {
+        if (response.status === 403 && response.headers.get("x-aloha-draft-expired") === "1") expiredDraft();
+        return response;
+      });
+    };
+    var open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, input) {
+      var args = Array.from(arguments), url = draftUrl(input);
+      if (url) {
+        args[1] = url;
+        this.addEventListener("load", function() {
+          if (this.status === 403 && this.getResponseHeader("x-aloha-draft-expired") === "1") expiredDraft();
+        }, {once:true});
+      }
+      return open.apply(this,args);
+    };
+    ["WebSocket","EventSource"].forEach(function(name) {
+      if (!window[name]) return;
+      window[name] = new Proxy(window[name], {construct:function(target,args,newTarget) {
+        args[0] = draftUrl(args[0], name === "WebSocket") || args[0];
+        return Reflect.construct(target,args,newTarget);
+      }});
+    });
+    ["pushState","replaceState"].forEach(function(name) {
+      var original = history[name];
+      history[name] = function(state,title,input) {
+        var args = Array.from(arguments);
+        if (input != null) args[2] = draftUrl(input) || input;
+        var result = original.apply(this,args);
+        notifyStudio("aloha:route-changed");
+        return result;
+      };
+    });
+    ["popstate","hashchange","htmx:pushedIntoHistory","htmx:replacedInHistory"].forEach(function(name) {
+      window.addEventListener(name, function(){ notifyStudio("aloha:route-changed"); });
+    });
+    document.addEventListener("click", function(event) {
+      var link = event.target.closest && event.target.closest("a[href]");
+      if (link && link.getAttribute("href").charAt(0) !== "#") {
+        var url = draftUrl(link.href);
+        if (url) link.href = url;
+      }
+    }, true);
   }
 
   function reportClientError(errorClass, message, status) {
@@ -127,6 +204,9 @@ function buildPreviewScript(studioOrigin: string): string {
   if (draft) document.addEventListener("submit", function(ev) {
     var form = ev.target, button = ev.submitter;
     var method = button && button.hasAttribute("formmethod") ? button.formMethod : form.method;
+    var target = button && button.hasAttribute("formaction") ? button : form;
+    var action = draftUrl(target === form ? form.action : target.formAction);
+    if (action) target.setAttribute(target === form ? "action" : "formaction", action);
     if (method !== "get") return;
     var attach = function(data) {
       var action = button && button.hasAttribute("formaction") ? button.formAction : form.action;
@@ -223,7 +303,7 @@ function buildPreviewScript(studioOrigin: string): string {
       ev.stopImmediatePropagation();
       var t=ev.target, r=t.getBoundingClientRect();
       window.parent.postMessage({type:"aloha:text",channel:channel, selection:editable(t)?{
-        before:t.textContent.trim(), tag:t.tagName.toLowerCase(), x:r.left, y:r.top, width:r.width,
+        before:t.textContent.trim(), tag:t.tagName.toLowerCase(), contextId:t.closest("[id]")?.id, x:r.left, y:r.top, width:r.width,
         font:parseFloat(getComputedStyle(t).fontSize)
       }:null}, STUDIO_ORIGIN);
       return;
@@ -260,7 +340,8 @@ function buildPreviewScript(studioOrigin: string): string {
     if(ev.source !== window.parent || window === window.parent)return;
     if(data.type === "aloha:init" && /^[a-f0-9]{32}$/.test(data.channel)){
       channel=data.channel;
-      window.parent.postMessage({type:"aloha:ready",channel:channel,route:window.location.pathname},ev.origin);
+      parentOrigin=ev.origin;
+      notifyStudio(expired ? "aloha:expired" : "aloha:ready");
       return;
     }
     if(!channel || channel!==data.channel)return;
@@ -369,6 +450,7 @@ export class AppRouterServer {
   private server: http.Server | null = null;
   private boundPort = 0;
   private readonly requests = new Map<string, number>();
+  private readonly upgrades = new Set<net.Socket>();
 
   async waitUntilIdle(socket: string): Promise<void> {
     const deadline = Date.now() + 5000;
@@ -380,10 +462,12 @@ export class AppRouterServer {
 
   private readonly ipWindows = new Map<string, number[]>();
 
-  private readonly initialBlankSha: string | null;
+  private comingSoon(config: SiteConfig): boolean {
+    if (config.accessMode !== "public") return false;
+    return Boolean(this.options.eventsDb?.getSetting<string>(initialBlankKey));
+  }
 
   constructor(private readonly options: AppRouterOptions) {
-    this.initialBlankSha = options.eventsDb?.getSetting<string>(initialBlankKey) ?? null;
     this.app.disable("x-powered-by");
     this.setupRoutes();
   }
@@ -461,19 +545,29 @@ export class AppRouterServer {
   }
 
   private setupRoutes(): void {
-    if (this.options.studioAuth.cloudron) this.app.use((req, res, next) => {
+    this.app.use((req, res, next) => {
       if (!this.acceptsHost(req)) return res.sendStatus(421);
       if (/^\/_studio(?:\/|$)/i.test(req.path)) return res.sendStatus(404);
       if (req.get("service-worker") || req.get("sec-fetch-dest") === "serviceworker") return res.sendStatus(403);
       if (!/^\/(?![\/\\])/.test(req.originalUrl)) return res.sendStatus(400);
       // Multiple grants must never turn an intended draft write into a Live write.
       const { __aloha_preview_token: token, __aloha_draft: grant } = req.query;
-      if (token !== undefined || grant !== undefined) {
+      const query = new URL(req.originalUrl, "http://localhost").searchParams;
+      if (query.has("__aloha_preview_token") || query.has("__aloha_draft")) {
+        if (query.getAll("__aloha_preview_token").length + query.getAll("__aloha_draft").length !== 1 ||
+            (token === undefined && grant === undefined)) return res.sendStatus(403);
         res.set("Referrer-Policy", "no-referrer").set("Cache-Control", "private, no-store");
         if (token !== undefined && (typeof token !== "string" || !token || req.method !== "GET" || grant !== undefined)) {
           return res.sendStatus(403);
         }
         if (grant !== undefined && (typeof grant !== "string" || !grant)) return res.sendStatus(403);
+      }
+      if (!this.options.studioAuth.cloudron) {
+        if (this.options.studioAuth.standalone && /^\/__aloha_access(?:\/|$)/i.test(req.path)) {
+          res.set("Referrer-Policy", "no-referrer").set("Cache-Control", "private, no-store")
+            .set("Content-Security-Policy", "frame-ancestors 'none'");
+        }
+        return next();
       }
       // Ignore all legacy preview and Studio credentials even if copied or
       // shadowed by a parent-domain cookie. Live sessions are host-only.
@@ -703,7 +797,15 @@ export class AppRouterServer {
         res.set("X-Robots-Tag", "noindex, nofollow");
         if (this.options.studioAuth.cloudron) res.set("Cache-Control", "private, no-store");
       }
-      if((queryToken || incoming) && !previewClaims){res.status(403).set("Cache-Control","no-store").send("Reload the draft in Studio.");return}
+      if ((queryToken || incoming) && !previewClaims) {
+        if (req.headers.origin === "null") {
+          res.set("Access-Control-Allow-Origin","null").set("Access-Control-Expose-Headers","X-Aloha-Draft-Expired").vary("Origin");
+        }
+        res.status(403).set("Cache-Control","no-store").set("X-Aloha-Draft-Expired","1")
+          .set("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors " + new URL(config.studioOriginUrl).origin)
+          .type("html").send("Reload the draft in Studio." + buildPreviewScript(config.studioOriginUrl, false, true));
+        return;
+      }
       const grant = previewClaims && incoming ? incoming : "";
       const cloudron = this.options.studioAuth.cloudron;
       if (queryToken && previewClaims && !cloudron) {
@@ -735,10 +837,11 @@ export class AppRouterServer {
         return;
       }
       if(grant && req.headers.origin==="null"){
-        res.set("Access-Control-Allow-Origin","null").set("Vary","Origin");
+        res.set("Access-Control-Allow-Origin","null").set("Vary","Origin")
+          .set("Access-Control-Expose-Headers", "HX-Redirect, HX-Location, HX-Push-Url, HX-Replace-Url, HX-Trigger, HX-Trigger-After-Settle, HX-Trigger-After-Swap, HX-Retarget, HX-Reswap, HX-Reselect, HX-Refresh");
         if(req.method==="OPTIONS"){
-          res.set("Access-Control-Allow-Methods","GET,POST,PUT,DELETE,PATCH");
-          res.set("Access-Control-Allow-Headers","Content-Type, HX-Request, HX-Target, HX-Trigger, HX-Trigger-Name, HX-Current-URL");
+          res.set("Access-Control-Allow-Methods","GET,HEAD,POST,PUT,DELETE,PATCH");
+          res.set("Access-Control-Allow-Headers","Content-Type, HX-Request, HX-Target, HX-Trigger, HX-Trigger-Name, HX-Current-URL, HX-Boosted, HX-Prompt, HX-History-Restore-Request, X-Requested-With, X-CSRF-Token");
           res.sendStatus(204); return;
         }
       }
@@ -751,9 +854,8 @@ export class AppRouterServer {
       if (!trustedUserHeaders) return;
       // A draft can change without the published revision changing. Existing sites
       // have no initial marker and must always keep serving their own home page.
-      if (!previewAuthorized && !config.onboarded && config.accessMode === "public" && req.path === "/" &&
-          (req.method === "GET" || req.method === "HEAD") && config.publishedCommitSha &&
-          config.publishedCommitSha === this.initialBlankSha) {
+      if (!previewAuthorized && this.comingSoon(config)) {
+        if (req.method !== "GET" && req.method !== "HEAD") { res.sendStatus(404); return; }
         res.set("Cache-Control", "no-store").set("X-Robots-Tag", "noindex, nofollow")
           .set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
           .type("html").send(comingSoon);
@@ -939,7 +1041,11 @@ export class AppRouterServer {
             delete upstreamRes.headers["content-security-policy"];
             res.set("Content-Security-Policy","sandbox allow-scripts allow-forms allow-same-site-none-cookies; frame-ancestors "+new URL(opts.studioOrigin).origin);
           }
-          if (this.options.studioAuth.cloudron) {
+          if (opts.previewAuthorized || opts.site.accessMode !== "public" || status >= 400 || sensitivePage.test(targetPath)) {
+            delete upstreamRes.headers["x-robots-tag"];
+            res.setHeader("X-Robots-Tag","noindex, nofollow");
+          }
+          if (this.options.studioAuth.cloudron || this.options.studioAuth.standalone || opts.previewAuthorized) {
             delete upstreamRes.headers["clear-site-data"];
             if (opts.previewAuthorized) {
               delete upstreamRes.headers["cross-origin-resource-policy"];
@@ -948,7 +1054,7 @@ export class AppRouterServer {
               }
             }
           }
-          if (opts.grant || (this.options.studioAuth.cloudron &&
+          if (opts.grant || ((this.options.studioAuth.cloudron || this.options.studioAuth.standalone) &&
               (opts.previewAuthorized || opts.site.accessMode !== "public" || sensitivePage.test(targetPath)))) {
             delete upstreamRes.headers["cache-control"];
             delete upstreamRes.headers.etag;
@@ -987,11 +1093,24 @@ export class AppRouterServer {
               // OpenResty can generate absolute HTTP redirects behind TLS.
               // Normalize first, then apply the same origin check as draft links.
               const target = secure && loc.startsWith("http://" + host + "/") ? "https:" + loc.slice(5) : loc;
-              return opts.grant ? localLink(target,draftBase,opts.grant) : target;
+              return opts.grant ? localLink(target,draftBase,opts.grant,this.options.studioAuth.cloudron) : target;
             };
             return Array.isArray(value) ? value.map(fix) : fix(value);
           };
 
+          if (opts.grant) {
+            for (const name of ["hx-redirect","hx-location","hx-push-url","hx-replace-url"]) {
+              const value = upstreamRes.headers[name];
+              if (typeof value !== "string" || value === "false" || value === "true") continue;
+              if (name === "hx-location" && value.trim().startsWith("{")) {
+                try {
+                  const details = JSON.parse(value);
+                  if (typeof details.path === "string") details.path = rewriteLocation(details.path);
+                  upstreamRes.headers[name] = JSON.stringify(details);
+                } catch { delete upstreamRes.headers[name]; }
+              } else upstreamRes.headers[name] = rewriteLocation(value);
+            }
+          }
           const isSse = ct.includes("text/event-stream");
           const css=Boolean(opts.grant && ct.includes("text/css") && !disp.includes("attachment"));
           if (!isHtml && !css) {
@@ -1030,7 +1149,7 @@ export class AppRouterServer {
               });
               return;
             }
-            upstreamRes.on("error", done);
+            upstreamRes.on("error", () => { if (!res.writableEnded) res.destroy(); done(); });
             upstreamRes.once("end", done);
             upstreamRes.pipe(res);
             return;
@@ -1051,7 +1170,7 @@ export class AppRouterServer {
             if(settled)return;
             const rawHtml = Buffer.concat(htmlChunks).toString("utf8");
             if(css){
-              res.status(status).type("text/css").send(draftCss(rawHtml,draftBase,opts.grant));
+              res.status(status).type("text/css").send(draftCss(rawHtml,draftBase,opts.grant,this.options.studioAuth.cloudron));
               done();return;
             }
             const isRawOpenResty500 =
@@ -1135,7 +1254,8 @@ export class AppRouterServer {
               return;
             }
 
-            let script = opts.previewAuthorized ? buildPreviewScript(opts.studioOrigin) : "";
+            const fragment = !!req.headers["hx-request"] && !/<(?:!doctype|html|head|body)\b/i.test(rawHtml);
+            let script = opts.previewAuthorized && !fragment ? buildPreviewScript(opts.studioOrigin, this.options.studioAuth.cloudron) : "";
             if(this.options.eventsDb && status===200 && !opts.previewAuthorized && opts.site.accessMode==="public" &&
               !sensitivePage.test(targetPath) && !/noindex|none/i.test(String(upstreamRes.headers["x-robots-tag"]||"")) &&
               !/<meta\b[^>]*\b(?:noindex|none)\b/i.test(rawHtml)){
@@ -1155,10 +1275,12 @@ export class AppRouterServer {
               catch { /* Malformed page metadata must never interrupt a response. */ }
             }
             if (opts.grant) {
-              try{page=draftPage(page,draftBase,opts.grant)}
+              try{page=draftPage(page,draftBase,opts.grant,this.options.studioAuth.cloudron,fragment)}
               catch{res.status(502).end("Unable to prepare this preview.");done();return;}
             }
-            const injected = !script ? page : page.includes("</body>")
+            const injected = !script ? page : opts.grant && /<head(?:\s[^>]*)?>/i.test(page)
+              ? page.replace(/<head(?:\s[^>]*)?>/i, head => head + script)
+              : page.includes("</body>")
               ? page.replace("</body>", () => `${script}</body>`)
               : `${page}${script}`;
             const outBuf = Buffer.from(injected, "utf8");
@@ -1180,6 +1302,7 @@ export class AppRouterServer {
       );
 
       upstreamReq.on("error", (err) => {
+        if (res.headersSent && !res.writableEnded) res.destroy();
         if (!res.headersSent && !settled) {
           res.status(502).type("html").send(
             `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>App starting or unavailable</h2><p>${err.message.replace(/[<>&"]/g, "")}</p></body></html>`
@@ -1217,8 +1340,10 @@ export class AppRouterServer {
       const queryToken = urlObj.searchParams.get("__aloha_preview_token");
       const grant = urlObj.searchParams.get("__aloha_draft");
       const cloudron = this.options.studioAuth.cloudron;
-      if (cloudron && (queryToken !== null || grant === "" || urlObj.searchParams.getAll("__aloha_draft").length > 1 ||
-          !/^\/(?![\/\\])/.test(req.url || "") || /^\/_studio(?:\/|$)/i.test(urlObj.pathname))) {
+      if ((cloudron && queryToken !== null) || grant === "" || queryToken === "" ||
+          (grant !== null && queryToken !== null) || urlObj.searchParams.getAll("__aloha_preview_token").length > 1 ||
+          urlObj.searchParams.getAll("__aloha_draft").length > 1 ||
+          !/^\/(?![\/\\])/.test(req.url || "") || /^\/_studio(?:\/|$)/i.test(urlObj.pathname)) {
         clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
       }
@@ -1228,7 +1353,7 @@ export class AppRouterServer {
 
       const trusted = await this.accessHeaders(req,config,previewClaims);
       const privateDraft = grant && previewAuthorized && req.headers.origin === "null";
-      if (!trusted || ((grant || queryToken) && !previewAuthorized) ||
+      if (!trusted || (!previewAuthorized && this.comingSoon(config)) || ((grant || queryToken) && !previewAuthorized) ||
           (req.headers.origin && !privateDraft && req.headers.origin !== new URL(config.liveOriginUrl).origin)) {
         clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
@@ -1269,6 +1394,12 @@ export class AppRouterServer {
         upstream.pipe(clientSocket);
         clientSocket.pipe(upstream);
       });
+      this.upgrades.add(upstream);
+      this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
+      upstream.once("close", () => {
+        this.upgrades.delete(upstream);
+        this.requests.set(socketPath, this.requests.get(socketPath)! - 1);
+      });
       upstream.on("error", () => {
         if (!clientSocket.destroyed) {
           clientSocket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
@@ -1307,6 +1438,7 @@ export class AppRouterServer {
   }
 
   async stop(): Promise<void> {
+    for (const upstream of this.upgrades) upstream.destroy();
     if (!this.server) return;
     const srv = this.server;
     this.server = null;

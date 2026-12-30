@@ -68,16 +68,12 @@ test("History holds a live version across Turbo edits, manual selection, restart
     };
     await login();
     await page.tap('[data-restore-sha="' + second.sha + '"]');
-    const prompt = page.waitForEvent("dialog");
-    const click = page.tap("#btn-restore-full");
-    const dialog = await prompt;
-    const warning = dialog.message();
-    await dialog.dismiss();
-    await click;
+    await page.tap("#btn-restore-full");
+    const warning = await page.innerText("#studio-confirm-message");
+    await page.tap('.studio-confirm [value="cancel"]');
     assert.match(warning, /database.*Later changes will be lost/);
     assert.equal(await page.locator("#btn-restore-full").isEnabled(), true);
     await page.tap("#btn-modal-cancel");
-    page.on("dialog", dialog => void dialog.accept());
     await page.tap("#btn-hold");
     await page.waitForSelector("#btn-held");
     assert.equal(cfg().liveHeld, true);
@@ -97,6 +93,7 @@ test("History holds a live version across Turbo edits, manual selection, restart
       db.close();
     }
     await page.tap('[data-live-sha="' + first + '"]');
+    await page.tap(".publish-review [data-confirm]");
     await page.waitForFunction(sha => document.querySelector(".live-control")?.textContent?.includes(sha), first.slice(0, 7));
     assert.equal(cfg().publishedCommitSha, first);
     assert.doesNotMatch(await live(), /Version two|Still a draft/);
