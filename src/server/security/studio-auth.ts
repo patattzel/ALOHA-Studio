@@ -628,7 +628,8 @@ export class StudioAuth {
     payload: PreviewTokenPayload = {},
     expiresInSeconds = DEFAULT_PREVIEW_TTL_SECONDS
   ): Promise<string> {
-    if (this.cloudron && payload.sub) {
+    if (this.cloudron) {
+      if (!payload.sub) throw Error("Cloudron preview requires a Studio user");
       payload = { ...payload, jti: crypto.randomUUID(), sessionVersion: this.liveSessionVersion(payload.sub) };
     }
     return signPreviewToken(payload, this.previewSecret, expiresInSeconds);
@@ -636,7 +637,7 @@ export class StudioAuth {
 
   public async verifyPreviewToken(token: string): Promise<PreviewTokenClaims | null> {
     const claims = await verifyPreviewToken(token, this.previewSecret);
-    if (this.cloudron && claims?.sub && claims.sessionVersion !== this.liveSessionVersion(claims.sub)) return null;
+    if (this.cloudron && (!claims?.sub || claims.sessionVersion !== this.liveSessionVersion(claims.sub))) return null;
     return claims;
   }
 
@@ -668,11 +669,24 @@ export class StudioAuth {
     }
   }
 
+  private validateOidcEndpoints(...urls: Array<string | undefined>): void {
+    if (!this.cloudron) return;
+    for (const endpoint of urls) {
+      if (endpoint === undefined) continue;
+      const url = URL.parse(endpoint);
+      if (!url || url.protocol !== "https:" || url.username || url.password || url.hash) {
+        throw Error("Cloudron OIDC requires valid HTTPS endpoints");
+      }
+    }
+  }
+
   private async getOidcDiscovery(): Promise<OidcDiscoveryMetadata> {
     if (!this.oidcConfig) {
       throw new Error("Cloudron OIDC is not configured");
     }
 
+    this.validateOidcEndpoints(this.oidcConfig.issuer, this.oidcConfig.authorizationEndpoint,
+      this.oidcConfig.tokenEndpoint, this.oidcConfig.userinfoEndpoint, this.oidcConfig.jwksUri);
     if (
       this.oidcConfig.authorizationEndpoint &&
       this.oidcConfig.tokenEndpoint &&
@@ -728,6 +742,7 @@ export class StudioAuth {
       throw new Error("OIDC discovery metadata is missing required endpoints");
     }
 
+    this.validateOidcEndpoints(resolved.authorization_endpoint, resolved.token_endpoint, resolved.userinfo_endpoint, resolved.jwks_uri);
     this.discoveryCache = resolved;
     return resolved;
   }

@@ -102,6 +102,12 @@ test("Cloudron Studio rejects alternate hosts, visitor routes, cross-origin call
 test("Cloudron login pins the OIDC callback and only accepts host-bound state", async t => {
   const { request, auth } = await fixture(t);
   assert.equal(auth.isDevAuthEnabled(), false);
+  const unsafe = new StudioAuth({ env: { CLOUDRON_APP_ORIGIN: studioOrigin },
+    oidc: { issuer: "https://identity.example.org", clientId: "studio", clientSecret: "test",
+      authorizationEndpoint: "https://identity.example.org/login", tokenEndpoint: "http://identity.example.org/token",
+      jwksUri: "https://identity.example.org/keys" } });
+  await assert.rejects(unsafe.createAuthorizationUrl(), /HTTPS/);
+  await assert.rejects(auth.signPreviewToken({ mode: "preview" }), /Studio user/);
   const login = await request("/auth/login");
   const url = new URL(login.headers.location!);
   assert.equal(url.searchParams.get("redirect_uri"), studioOrigin + "/auth/callback");

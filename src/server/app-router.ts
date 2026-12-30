@@ -699,7 +699,10 @@ export class AppRouterServer {
       const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
       const previewAuthorized = Boolean(previewClaims);
 
-      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) res.set("X-Robots-Tag","noindex, nofollow");
+      if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) {
+        res.set("X-Robots-Tag", "noindex, nofollow");
+        if (this.options.studioAuth.cloudron) res.set("Cache-Control", "private, no-store");
+      }
       if((queryToken || incoming) && !previewClaims){res.status(403).set("Cache-Control","no-store").send("Reload the draft in Studio.");return}
       const grant = previewClaims && incoming ? incoming : "";
       const cloudron = this.options.studioAuth.cloudron;
@@ -945,7 +948,8 @@ export class AppRouterServer {
               }
             }
           }
-          if(opts.grant || (this.options.studioAuth.cloudron && opts.previewAuthorized)){
+          if (opts.grant || (this.options.studioAuth.cloudron &&
+              (opts.previewAuthorized || opts.site.accessMode !== "public" || sensitivePage.test(targetPath)))) {
             delete upstreamRes.headers["cache-control"];
             delete upstreamRes.headers.etag;
             delete upstreamRes.headers["last-modified"];

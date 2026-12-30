@@ -562,7 +562,7 @@ export class StudioServer {
         );
         res.redirect(url);
       } catch (err) {
-        res.status(500).send(err instanceof Error ? err.message : "OIDC init failed");
+        res.status(500).type("text").send(err instanceof Error ? err.message : "OIDC init failed");
       }
     });
 
@@ -589,7 +589,7 @@ export class StudioServer {
         );
         res.redirect(sanitizeRelativePath(result.returnTo));
       } catch (err) {
-        res.status(401).send(err instanceof Error ? err.message : "OIDC authentication failed");
+        res.status(401).type("text").send(err instanceof Error ? err.message : "OIDC authentication failed");
       }
     });
 

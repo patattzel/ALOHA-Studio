@@ -28,6 +28,7 @@ async function fixture(t: TestContext) {
     res.setHeader("Set-Cookie", ["siteValue=safe; Domain=test.invalid; Path=/", "__Host-aloha_live_sso=injected",
       "aloha_studio_sid=injected", "__Host-aloha_oidc_state=injected", "__Host-aloha_tab=injected"]);
     res.setHeader("Clear-Site-Data", '"cookies"');
+    res.setHeader("Cache-Control", "public, max-age=3600");
     if (req.url === "/" || req.url === "/next") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("Access-Control-Allow-Origin", "*");
@@ -101,6 +102,7 @@ test("Cloudron Live rejects wrong hosts, Studio credentials and previous handoff
     if (method === "GET") {
       assert.deepEqual(result.headers["set-cookie"], ["siteValue=safe; Path=/"]);
       assert.equal(result.headers["clear-site-data"], undefined);
+      assert.equal(result.headers["cache-control"], "private, no-store");
     }
   }
   auth.invalidateLiveSessions(user.id);

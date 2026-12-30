@@ -58,9 +58,17 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   const app = new AppRouterServer({host:"127.0.0.1",port:0,eventsDb:db,studioAuth:auth,getSiteConfig:()=>cfg,
     isLiveAdmin:control.isLiveAdmin.bind(control),previewSocketPath:join(dir,"draft"),getLiveSocketPath:()=>join(dir,"live")} as never);
   for (const name of ["draft","live"]) {
-    const worker = http.createServer((_req,res)=>{
+    const worker = http.createServer((req,res)=>{
       res.setHeader("Content-Type","text/html");
-      res.end("<!doctype html><html><head></head><body><h1>"+name+"</h1></body></html>");
+      if (req.method === "POST") {
+        const ok = name === "draft" && req.url === "/send" && req.headers.cookie === "csrf=example";
+        res.statusCode = ok ? 200 : 403;
+        res.end("<html><body><h1>" + (ok ? "Draft saved" : "Unexpected submission") + "</h1></body></html>");
+        return;
+      }
+      res.setHeader("Set-Cookie","csrf=example; Secure; HttpOnly; Path=/; SameSite=Lax");
+      res.end(`<!doctype html><html><head></head><body><h1>${name}</h1>
+        <form method="post" action="/send"><button>Save</button></form></body></html>`);
     });
     worker.listen(join(dir,name));
     await once(worker,"listening");
@@ -74,7 +82,7 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   t.after(()=>browser.close());
   const context = await browser.newContext({ignoreHTTPSErrors:true});
   const page = await context.newPage();
-  page.setDefaultTimeout(8000);
+  context.setDefaultTimeout(15000);
   await page.goto(live);
   assert.equal(await page.title(),"Coming soon · ALOHA");
   assert.equal(await page.locator("script, a").count(),0);
@@ -92,6 +100,12 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   assert.equal(page.url(),studio+"/_studio/");
   await page.waitForFunction(()=>document.title==="null/");
   assert.equal(await page.frameLocator("iframe").locator("h1").innerText(),"draft");
+  const frame = page.frameLocator("iframe");
+  assert.equal(await frame.locator("h1").evaluate(() => {
+    try { return parent.document.title; } catch { return "isolated"; }
+  }), "isolated");
+  await frame.getByRole("button",{name:"Save"}).click();
+  await frame.getByRole("heading",{name:"Draft saved"}).waitFor();
   assert.equal((await page.request.get(live+"/_studio/")).status(),404);
   assert.equal((await page.request.get(studio+"/visitor")).status(),404);
   const visitor = await context.newPage();

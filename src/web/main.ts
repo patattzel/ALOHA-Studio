@@ -4280,6 +4280,8 @@ function renderShareAiTab(main: HTMLElement): void {
 
   const live = new URL(safeUrl(config.liveOriginUrl, "/"), location.origin);
   const studio = new URL("/_studio/", location.origin);
+  const visit = new URL(live);
+  visit.searchParams.set("__aloha_live", "1");
   const accessCards: Array<{ id: AccessMode; title: string; desc: string; ic: IconName }> = [
     { id: "only_me", title: "Only Me", desc: "Protected by your Studio owner login", ic: "lock" },
     { id: "cloudron_team", title: "Cloudron Team", desc: "Signed-in users on your Cloudron server", ic: "users" },
@@ -4302,7 +4304,7 @@ function renderShareAiTab(main: HTMLElement): void {
           <div class="site-addresses">
             <div>
               <h2 class="card-title">${icon("globe", 17)} Live site</h2>
-              <a href="${escapeHtml(live.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(live.href)} ${icon("external-link", 13)}</a>
+              <a href="${escapeHtml(visit.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(live.href)} ${icon("external-link", 13)}</a>
             </div>
             <div>
               <h2 class="card-title">${icon("lock", 17)} Studio · ${b.standalone ? "Local sign-in" : "Cloudron OIDC"}</h2>
@@ -4358,7 +4360,6 @@ function renderShareAiTab(main: HTMLElement): void {
               </button>
             </div>
           </div>
-
         </section>
 
         <div class="settings-pair">
@@ -4376,7 +4377,6 @@ function renderShareAiTab(main: HTMLElement): void {
             <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
           </section>
 
-
           <section class="card card-pad studio-tools">
             <h2 class="card-title">Developer tools</h2>
             <details class="card card-pad cli-manager" id="cli-manager">
@@ -4392,48 +4392,48 @@ function renderShareAiTab(main: HTMLElement): void {
         <section class="card card-pad site-defaults">
           <h2 class="card-title">Site settings</h2>
           <div class="settings-pair">
-          <section class="field draft-checks">
-            <h3 class="card-title">Automatic draft checks</h3>
-            <p>The preview refreshes as you edit. Studio groups terminal changes after a pause and checks managed AI edits at the end of each turn. Open Tests for the results.</p>
-            <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "Optional tests/kernbox.lua and tests/kernbox.sql run offline in Unkernel."}</p>
-            <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
-            ${config.liveHeld || config.publishMode === "safe" ? "Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
-            <label><input type="checkbox" id="terminal-auto-repair" form="site-meta-form" ${config.agentConfig.terminalAutoRepair ? "checked" : ""}>
-              Automatically repair failed terminal edits using the selected AI account</label>
-            <p>Optional. Uses your account quota and the repair limit in Project memory. Leave off to choose Fix with AI yourself.</p>
-          </section>
+            <section class="field draft-checks">
+              <h3 class="card-title">Automatic draft checks</h3>
+              <p>The preview refreshes as you edit. Studio groups terminal changes after a pause and checks managed AI edits at the end of each turn. Open Tests for the results.</p>
+              <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "Optional tests/kernbox.lua and tests/kernbox.sql run offline in Unkernel."}</p>
+              <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
+              ${config.liveHeld || config.publishMode === "safe" ? "Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
+              <label><input type="checkbox" id="terminal-auto-repair" form="site-meta-form" ${config.agentConfig.terminalAutoRepair ? "checked" : ""}>
+                Automatically repair failed terminal edits using the selected AI account</label>
+              <p>Optional. Uses your account quota and the repair limit in Project memory. Leave off to choose Fix with AI yourself.</p>
+            </section>
 
-          <form id="site-meta-form" class="site-form">
-            <label class="field">
-              <span class="field-label">Site Name</span>
-              <input id="settings-site-name" class="input" type="text" value="${escapeHtml(config.siteName)}" required />
-            </label>
-            <label class="field">
-              <span class="field-label">Allowed Internal Hosts (Optional)</span>
-              <input id="settings-allowed-hosts" class="input mono" type="text" value="${escapeHtml((config.allowedInternalHosts ?? []).join(", "))}" placeholder="ollama.internal, api.local" />
-            </label>
-            <div class="site-checks">
-              <label class="check-row">
-                <input id="settings-safe-mode" type="checkbox" ${config.safeMode ? "checked" : ""} />
-                <span>Lua Sandbox Safe Mode (blocks <code class="mono">ffi</code> / <code class="mono">os.execute</code>)</span>
+            <form id="site-meta-form" class="site-form">
+              <label class="field">
+                <span class="field-label">Site Name</span>
+                <input id="settings-site-name" class="input" type="text" value="${escapeHtml(config.siteName)}" required />
               </label>
-              <label class="check-row">
-                <input id="settings-agent-review" type="checkbox" ${config.agentConfig.agentReviewEnabled ? "checked" : ""} />
-                <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Turbo publishes fixes automatically.</span>
+              <label class="field">
+                <span class="field-label">Allowed Internal Hosts (Optional)</span>
+                <input id="settings-allowed-hosts" class="input mono" type="text" value="${escapeHtml((config.allowedInternalHosts ?? []).join(", "))}" placeholder="ollama.internal, api.local" />
               </label>
-              <label class="check-row">
-                <input id="settings-auto-heal" type="checkbox" ${config.agentConfig.autoHealEnabled ? "checked" : ""} />
-                <span>Automatically repair runtime errors with AI. This can use the site’s account and change the live site. Leave off for manual intervention.</span>
-              </label>
-              <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
-                <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
-                <span>Enable Cloudron Mail</span>
-              </label>
-            </div>
-            <div style="display:flex;justify-content:flex-end;align-items:center;">
-              <button type="submit" class="btn btn-primary">Save Site Settings</button>
-            </div>
-          </form>
+              <div class="site-checks">
+                <label class="check-row">
+                  <input id="settings-safe-mode" type="checkbox" ${config.safeMode ? "checked" : ""} />
+                  <span>Lua Sandbox Safe Mode (blocks <code class="mono">ffi</code> / <code class="mono">os.execute</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="settings-agent-review" type="checkbox" ${config.agentConfig.agentReviewEnabled ? "checked" : ""} />
+                  <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Turbo publishes fixes automatically.</span>
+                </label>
+                <label class="check-row">
+                  <input id="settings-auto-heal" type="checkbox" ${config.agentConfig.autoHealEnabled ? "checked" : ""} />
+                  <span>Automatically repair runtime errors with AI. This can use the site’s account and change the live site. Leave off for manual intervention.</span>
+                </label>
+                <label class="check-row" ${state.bootstrap?.standalone ? 'style="display:none"' : ""}>
+                  <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
+                  <span>Enable Cloudron Mail</span>
+                </label>
+              </div>
+              <div style="display:flex;justify-content:flex-end;align-items:center;">
+                <button type="submit" class="btn btn-primary">Save Site Settings</button>
+              </div>
+            </form>
           </div>
         </section>
 
