@@ -59,7 +59,7 @@ function sessionPrompt(opts: AcpRunOptions): string {
 
 export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boolean {
   if (!params || typeof params !== "object") return false;
-  const p = params as { path?:unknown; toolCall?:{kind?:unknown; title?:unknown; locations?:unknown; rawInput?:unknown; content?:unknown} };
+  const p = params as { path?:unknown; toolCall?:{name?:unknown; kind?:unknown; title?:unknown; locations?:unknown; args?:unknown; rawInput?:unknown; content?:unknown} };
   const call = p.toolCall;
   if (!call || typeof call !== "object") return false;
   const title = typeof call.title === "string" ? call.title.toLowerCase() : "";
@@ -84,7 +84,29 @@ export function isAcpPermissionAllowed(params: unknown, repoRoot: string): boole
     return true;
   };
   if (p.path !== undefined) candidates.push(p.path);
-  if (!collect(call.locations) || !collect(call.rawInput) || !candidates.length) return false;
+  if (call.name === "edit_file") {
+    // agy 1.6.6 uses Target for the old text. Only treat it as text when
+    // both argument copies and the single-file diff agree exactly.
+    const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+      !!value && typeof value === "object" && !Array.isArray(value) &&
+      Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+    const keys = ["Path", "Target", "Replacement"];
+    const { args, rawInput, locations, content, ...metadata } = call;
+    if (call.kind !== "edit" || !collect(metadata) || !exact(args, keys) || !exact(rawInput, keys) ||
+        keys.some(key => typeof args[key] !== "string" || args[key] !== rawInput[key]) ||
+        !Array.isArray(locations) || locations.length !== 1 || !exact(locations[0], ["path"]) ||
+        !Array.isArray(content) || content.length !== 1 ||
+        !exact(content[0], ["type", "path", "oldText", "newText"])) return false;
+    const path = args.Path, diff = content[0];
+    if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path ||
+        call.title !== "File " + relative(repoRoot, path) || locations[0].path !== path ||
+        diff.type !== "diff" || diff.path !== path ||
+        diff.oldText !== args.Target || diff.newText !== args.Replacement) return false;
+    if (candidates.some(other => other !== path)) return false;
+    candidates.push(path);
+  } else if (!collect(call.locations) || !collect(call.rawInput) || !candidates.length) {
+    return false;
+  }
   // A diff may name another target. It cannot by itself authorize a call.
   if (Array.isArray(call.content)) {
     for (const item of call.content) if (item?.type === "diff") candidates.push(item.path);
