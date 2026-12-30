@@ -19,6 +19,8 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
     const applied: boolean[] = [];
     const writes: unknown[] = [];
     const publishes: unknown[] = [];
+    let publishId = "";
+    let polls = 0;
     const plan = {engine: "postgres", revision:"verified", changes:["Create events"], risks: [] as string[],
       tables: [{name:"events", rows:3, keys:["1","2","<script>"]}]};
     let liveEmpty = false;
@@ -56,6 +58,15 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
       if (path === "/api/publish/plan") return route.fulfill({json:plan});
       if (path === "/api/publish") {
         publishes.push(request.postDataJSON());
+        if (publishes.length === 1) {
+          publishId = request.headers()["x-aloha-publish-id"];
+          return route.fulfill({status:202,json:{publishId}});
+        }
+        return route.fulfill({json:{ok:true}});
+      }
+      if (publishId && path === "/api/publish/status/" + publishId) {
+        if (request.method() !== "GET") errors.push("Unexpected publish retry");
+        if (++polls === 1) return route.fulfill({status:202,json:{publishId}});
         return route.fulfill({json:{ok:true}});
       }
       if (path === "/api/bootstrap") return route.fulfill({json:bootstrap});
@@ -228,8 +239,12 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
     await page.check("[data-copy-all]");
     await page.uncheck('[data-copy-key="1"]');
     await page.getByText("2 rows selected").waitFor();
+    const pending = page.waitForResponse(r => r.url().includes("/api/publish/status/"));
     await page.click(".publish-review [data-confirm]");
+    await pending;
+    assert.equal(await page.isDisabled("#btn-publish"),true);
     await page.getByText("Published latest version to visitors.").waitFor();
+    assert.equal(polls,2);
     assert.deepEqual(publishes,[{migration:{revision:"verified",selections:[{table:"events",keys:["1","<script>"]}]}}]);
     await tableView.getByText("Changed preview").waitFor();
     plan.revision = "no-changes";

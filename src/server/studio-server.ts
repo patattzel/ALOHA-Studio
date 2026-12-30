@@ -351,7 +351,7 @@ export class StudioServer {
       path === "/settings" ||
       path === "/secrets" ||
       path === "/app-secrets" ||
-      path === "/publish" || path === "/publish/plan" || path === "/data/sync-preview" ||
+      path === "/publish" || path.startsWith("/publish/") || path === "/data/sync-preview" ||
       path === "/restore" ||
       path === "/export" ||
       path === "/terminals" ||
@@ -1169,50 +1169,97 @@ export class StudioServer {
       }
     });
 
-    this.app.post("/api/publish", async (req, res) => {
-      try {
-        const { sha, hold, expectedLiveSha } = req.body ?? {};
-        if (sha !== undefined && (typeof sha !== "string" || !/^[a-f0-9]{7,40}$/i.test(sha))) {
-          throw Error("Invalid checkpoint");
-        }
-        if (hold !== undefined && (typeof hold !== "boolean" || !sha || !expectedLiveSha)) {
-          throw Error("Choose a checkpoint and confirm the current live version.");
-        }
-        const publishedSha = await this.options.orchestrator.withWorkspaceLock(async () => {
-          const cfg = this.options.getSiteConfig();
-          if (expectedLiveSha !== undefined && expectedLiveSha !== cfg.publishedCommitSha) {
-            throw Error("Live version changed. Refresh History before continuing.");
-          }
-          if (hold !== undefined && sha === cfg.publishedCommitSha) {
-            this.options.saveSiteConfig({ ...cfg, liveHeld: hold });
-            return cfg.publishedCommitSha!;
-          }
-          if (hold === false || (cfg.liveHeld && !hold)) throw Error("Live version held. Choose a version in History.");
-          const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold, req.body?.migration);
-          this.options.eventsDb.resetTrippedCircuits();
-          return selected;
-        });
-        const config = this.options.getSiteConfig();
-
-        const card = this.options.eventsDb.addActivityCard({
-          runId: publishedSha.slice(0, 7),
-          kind: "checkpoint",
-          title: `Live version ${publishedSha.slice(0, 7)}${config.liveHeld ? " held" : ""}`,
-          detail: config.liveHeld ? "New edits stay in preview." : "Automatic publication follows the configured mode."
-        });
-        const health = await this.options.selfHeal.getHealthStatus();
-        const checkpoints = await this.options.timeMachine.listCheckpoints(
-          50,
-          config.publishedCommitSha,
-          config.lastGoodCommitSha
-        );
-        this.broadcast({ type: "card", card });
-        this.broadcast({ type: "config", config });
-        this.broadcast({ type: "health", health });
-        res.json({ ok: true, publishedCommitSha: publishedSha, config, health, checkpoints });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    const publish = async (input: { sha?: string; hold?: boolean; expectedLiveSha?: string; migration?: unknown }) => {
+      const { sha, hold, expectedLiveSha, migration } = input;
+      if (sha !== undefined && (typeof sha !== "string" || !/^[a-f0-9]{7,40}$/i.test(sha))) {
+        throw Error("Invalid checkpoint");
       }
+      if (hold !== undefined && (typeof hold !== "boolean" || !sha || !expectedLiveSha)) {
+        throw Error("Choose a checkpoint and confirm the current live version.");
+      }
+      const publishedSha = await this.options.orchestrator.withWorkspaceLock(async () => {
+        const cfg = this.options.getSiteConfig();
+        if (expectedLiveSha !== undefined && expectedLiveSha !== cfg.publishedCommitSha) {
+          throw Error("Live version changed. Refresh History before continuing.");
+        }
+        if (hold !== undefined && sha === cfg.publishedCommitSha) {
+          this.options.saveSiteConfig({ ...cfg, liveHeld: hold });
+          return cfg.publishedCommitSha!;
+        }
+        if (hold === false || (cfg.liveHeld && !hold)) throw Error("Live version held. Choose a version in History.");
+        const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold, migration);
+        this.options.eventsDb.resetTrippedCircuits();
+        return selected;
+      });
+      const config = this.options.getSiteConfig();
+
+      const card = this.options.eventsDb.addActivityCard({
+        runId: publishedSha.slice(0, 7),
+        kind: "checkpoint",
+        title: `Live version ${publishedSha.slice(0, 7)}${config.liveHeld ? " held" : ""}`,
+        detail: config.liveHeld ? "New edits stay in preview." : "Automatic publication follows the configured mode."
+      });
+      const health = await this.options.selfHeal.getHealthStatus();
+      const checkpoints = await this.options.timeMachine.listCheckpoints(
+        50,
+        config.publishedCommitSha,
+        config.lastGoodCommitSha
+      );
+      this.broadcast({ type: "card", card });
+      this.broadcast({ type: "config", config });
+      this.broadcast({ type: "health", health });
+      return { ok: true, publishedCommitSha: publishedSha, config, health, checkpoints };
+    };
+
+    // A proxy timeout must never cause the editor to submit the same release again.
+    // The job retains only its final response, not the request or the selected rows.
+    type Publication = { owner: string; expiry?: NodeJS.Timeout; result?: Awaited<ReturnType<typeof publish>> | { error: string } };
+    const publications = new Map<string, Publication>();
+    const owner = (req: express.Request) => {
+      const user = getReqUser(req);
+      return user.authMode + ":" + user.id;
+    };
+    const failure = (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) });
+
+    this.app.post("/api/publish", async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      if (req.get("Prefer") !== "respond-async") {
+        try { res.json(await publish(req.body ?? {})); }
+        catch (err) { res.status(400).json(failure(err)); }
+        return;
+      }
+      const publishId = req.get("X-Aloha-Publish-Id") ?? crypto.randomBytes(16).toString("hex");
+      if (!/^[a-f0-9]{32}$/.test(publishId)) {
+        res.status(400).json({ error: "Invalid publication ID." });
+        return;
+      }
+      if (publications.has(publishId) || [...publications.values()].some(p => !p.result)) {
+        res.status(409).json({ error: "Publication already submitted. Check History for the live version." });
+        return;
+      }
+      if (publications.size >= 8) {
+        const oldest = publications.keys().next().value!;
+        clearTimeout(publications.get(oldest)?.expiry);
+        publications.delete(oldest);
+      }
+      const job: Publication = { owner: owner(req) };
+      publications.set(publishId, job);
+      void publish(req.body ?? {}).catch(failure).then(result => {
+        job.result = result;
+        job.expiry = setTimeout(() => publications.delete(publishId), 5 * 60_000).unref();
+      });
+      res.status(202).set("Preference-Applied", "respond-async").json({ publishId });
+    });
+
+    this.app.get("/api/publish/status/:id", (req, res) => {
+      res.set("Cache-Control", "no-store");
+      const job = publications.get(req.params.id);
+      if (!job || job.owner !== owner(req)) {
+        res.status(404).json({ error: "Publication status unavailable. Check History before trying again." });
+        return;
+      }
+      if (!job.result) res.status(202).json({ publishId: req.params.id });
+      else res.status("error" in job.result ? 400 : 200).json(job.result);
     });
 
     this.app.post("/api/restore", async (req, res) => {

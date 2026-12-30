@@ -426,10 +426,39 @@ export const studioApi = {
   },
 
   async publish(sha?: string, hold?: boolean, expectedLiveSha?: string, migration?: PublishMigration): Promise<PublishResponse> {
-    return requestJson<PublishResponse>("/api/publish", {
-      method: "POST",
-      body: JSON.stringify({ sha, hold, expectedLiveSha, migration })
-    });
+    const body = JSON.stringify({ sha, hold, expectedLiveSha, migration });
+    if (hold !== undefined && sha === expectedLiveSha) {
+      return requestJson<PublishResponse>("/api/publish", { method: "POST", body });
+    }
+    // Choose the ID before sending. Even if the initial response is lost,
+    // only read the status. Never replay the POST or its migration selection.
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    const start = Date.now();
+    let failedSince = 0;
+    let submit = true;
+    while (Date.now() - start < 30 * 60_000) {
+      try {
+        const signal = AbortSignal.timeout(15_000);
+        const reply = await requestJson<PublishResponse & { publishId?: string }>(
+          submit ? "/api/publish" : "/api/publish/status/" + id,
+          submit ? {
+            method: "POST",
+            headers: { Prefer: "respond-async", "X-Aloha-Publish-Id": id },
+            body, signal
+          } : { cache: "no-store", signal }
+        );
+        if (reply.ok === true) return reply;
+        if (reply.publishId !== id) break;
+        failedSince = 0;
+      } catch (err) {
+        if (err instanceof ApiError && err.status < 500 && err.status !== 429) throw err;
+        if (!failedSince) failedSince = Date.now();
+        if (Date.now() - failedSince > 60_000) break;
+      }
+      submit = false;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    throw Error("Publication status unavailable. Check History before trying again.");
   },
 
   async restore(payload: RestoreRequest): Promise<RestoreResponse> {
