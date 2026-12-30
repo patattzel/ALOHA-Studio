@@ -21,6 +21,10 @@ test("Playwright UX Audit: all new features across desktop, tablet, and mobile v
   const browser = await firefox.launch();
   try {
     // Seed a cron job & an agent job so Ops subtab renders realistic populated tables
+    for (const environment of ["live","preview"] as const) {
+      platform.eventsDb.addMailLog({environment, direction:"outbound", status:"logged_local",
+        subject:"[Preview] Same subject", bodyPreview:"Test", fromAddress:"test@example.test", toAddress:"qa@example.test"});
+    }
     platform.eventsDb.upsertCronJob("nightly-cleanup", "0 3 * * *", "/_cron/cleanup");
     platform.eventsDb.enqueueAgentJob({
       requestId: "ux-seed-job-1",
@@ -67,6 +71,15 @@ test("Playwright UX Audit: all new features across desktop, tablet, and mobile v
     // 2. Data & Mail -> Ops subtab: Cron table, Live->Preview sync, Durable Agent Jobs
     await page.click('[data-nav-tab="data"]');
     await page.waitForSelector('[data-data-sub="ops"]');
+    await page.click('[data-data-sub="mail"]');
+    await page.waitForSelector("#mail-filter");
+    for (const environment of ["live","preview"]) {
+      await page.selectOption("#mail-filter",environment);
+      assert.equal(await page.locator(".mail-row:visible").count(),1);
+      assert.equal(await page.locator(".mail-row:visible").getAttribute("data-mail-environment"),environment);
+    }
+    await page.selectOption("#mail-filter","all");
+    assert.equal(await page.locator(".mail-row:visible").count(),2);
     await page.click('[data-data-sub="ops"]');
     await page.waitForSelector("#ops-cron-card");
     await page.waitForSelector("#ops-jobs-card");
@@ -82,7 +95,7 @@ test("Playwright UX Audit: all new features across desktop, tablet, and mobile v
     await page.click('[data-cron-run="nightly-cleanup"]');
     await page.waitForFunction(() => {
       const body = document.getElementById("ops-cron-card")?.innerText ?? "";
-      return body.includes("Recent Cron Runs");
+      return body.includes("Recent runs");
     });
 
     // 3. Site & Access -> Expand ALL new accordions & test interactive flows

@@ -1,11 +1,10 @@
-import { pipeline } from "node:stream/promises";
 import { assertSqlitePath, sqliteCli } from "../db/safe-sqlite.js";
 import { readRepoEntry, withRepoEntry, writeRepoEntry } from "../security/repo-files.js";
 import type { Rehearsal } from "./publish-data.js";
 import { pgEnv } from "./postgres-sandbox.js";
 import { explainCheckpoint, type ChangeNote } from "../agents/history.js";
 import crypto from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
   chmodSync,
   chownSync,
@@ -575,17 +574,19 @@ export class TimeMachine {
     this.checking = true;
     this.options.onCheckChange?.();
     try {
-      const git = spawn("git", ["--git-dir", this.gitDir, "-c", "core.hooksPath=/dev/null", "archive", targetSha],
-        { cwd: this.options.appRepoDir, timeout: 60000, stdio: ["ignore", "pipe", "ignore"] });
-      const tar = spawn("tar", ["-x", "-C", tmpDir], { timeout: 60000, stdio: ["pipe", "ignore", "ignore"] });
-      const completed = (child: ReturnType<typeof spawn>, action: string) => new Promise<void>((ok, fail) => {
-        child.on("error", fail);
-        child.on("close", code => code === 0 ? ok() : fail(Error(action + " failed (" + code + ")")));
-      });
-      const extraction = await Promise.allSettled([
-        completed(git, "git archive"), completed(tar, "tar extract"), pipeline(git.stdout, tar.stdin)
-      ]);
-      for (const result of extraction) if (result.status === "rejected") throw result.reason;
+      // GNU tar may close its input at the end marker before Node finishes
+      // writing the padding. Let Git stream to a private file instead. Both
+      // commands must succeed and the archive never enters the checked tree.
+      const archive = tmpDir + ".tar";
+      try {
+        writeFileSync(archive, "", { mode: 0o600, flag: "wx" });
+        await execFileAsync("git", ["--git-dir", this.gitDir, "-c", "core.hooksPath=/dev/null",
+          "archive", "--format=tar", "--output=" + archive, targetSha],
+          { cwd: this.options.appRepoDir, timeout: 60_000 });
+        await execFileAsync("tar", ["-xf", archive, "-C", tmpDir], {timeout: 60_000});
+      } finally {
+        rmSync(archive, {force:true});
+      }
 
       const gate = await validateAppDirectory(tmpDir, { safeMode });
       if (!gate.passed) {

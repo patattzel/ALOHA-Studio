@@ -196,7 +196,7 @@ export class StudioServer {
   private closeReleases?: () => Promise<void>;
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WebSocket>();
-  private readonly wsUsers = new WeakMap<WebSocket, string>();
+  private readonly wsUsers = new WeakMap<WebSocket, StudioUser>();
   private readonly wsTerminals = new Map<WebSocket, TerminalHandle>();
   private readonly persistentTerminals = new Map<string, PersistentTerminalSession>();
   private readonly agyLoginSessions = new Map<string, AgyLoginSession>();
@@ -448,8 +448,21 @@ export class StudioServer {
     const data = JSON.stringify(event);
     for (const client of this.wsClients) {
       if (client.readyState === WebSocket.OPEN) {
+        if (event.type === "cron_run" || event.type === "mail" || event.type === "error_event") {
+          const user = this.wsUsers.get(client);
+          if (!user || this.resolveStudioRole(user, false) !== "admin") continue;
+        }
         client.send(data);
       }
+    }
+  }
+
+  private disconnectRole(subject: string, kind: string) {
+    for (const client of this.wsClients) {
+      const user = this.wsUsers.get(client);
+      if (!user) continue;
+      const ids = kind === "group" ? user.groups ?? [] : [user.id, user.email, user.username];
+      if (ids.some(id => id?.toLowerCase() === subject.trim().toLowerCase())) client.terminate();
     }
   }
 
@@ -507,7 +520,7 @@ export class StudioServer {
       theme,
       messages,
       cards,
-      errorEvents: this.options.eventsDb.listErrorEvents(100, true),
+      errorEvents: role === "admin" ? this.options.eventsDb.listErrorEvents(100, true) : [],
       checkpoints,
       secrets,
       appSecrets,
@@ -674,7 +687,7 @@ export class StudioServer {
         if (user) {
           this.options.studioAuth.invalidateLiveSessions(user.id);
           for (const ws of this.wsClients) {
-            if (this.wsUsers.get(ws) === user.id) ws.terminate();
+            if (this.wsUsers.get(ws)?.id === user.id) ws.terminate();
           }
         }
       }
@@ -785,11 +798,11 @@ export class StudioServer {
       res.json(payload);
     });
 
-    this.app.get("/api/guard/status", async (_req,res) => {
+    this.app.get("/api/guard/status", async (req,res) => {
       res.set("Cache-Control","no-store").json({
         health: await this.options.selfHeal.getHealthStatus(),
         cards: this.options.eventsDb.listActivityCards(120),
-        errorEvents: this.options.eventsDb.listErrorEvents(100,true)
+        errorEvents: getReqUser(req).role === "admin" ? this.options.eventsDb.listErrorEvents(100,true) : []
       });
     });
 
@@ -2387,6 +2400,7 @@ export class StudioServer {
         const role: StudioRole =
           body.role === "admin" || body.role === "editor" || body.role === "viewer" ? body.role : "viewer";
         this.options.eventsDb.upsertStudioRole(subject, kind, role);
+        this.disconnectRole(subject, kind);
         res.json({ ok: true, roles: this.options.eventsDb.listStudioRoles() });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2397,6 +2411,7 @@ export class StudioServer {
       const subject = typeof req.body?.subject === "string" ? req.body.subject : String(req.query.subject ?? "");
       const kind = (req.body?.kind ?? req.query.kind) === "group" ? "group" : "user";
       const deleted = this.options.eventsDb.deleteStudioRole(subject, kind);
+      if (deleted) this.disconnectRole(subject, kind);
       res.json({ ok: true, deleted, roles: this.options.eventsDb.listStudioRoles() });
     });
 
@@ -2805,7 +2820,7 @@ export class StudioServer {
           }
           this.wss.handleUpgrade(req, socket, head, (ws) => {
             this.wsClients.add(ws);
-            this.wsUsers.set(ws, user.id);
+            this.wsUsers.set(ws, user);
             let attachedSessionId: string | null = null;
             let attachRevision = 0;
             let review: GuestReview | undefined;
@@ -2839,7 +2854,7 @@ export class StudioServer {
                 return;
               }
 
-              if (typeof msg.type === "string" && msg.type.startsWith("terminal:") && wsRole !== "admin") {
+              if (typeof msg.type === "string" && msg.type.startsWith("terminal:") && (wsRole !== "admin" || this.resolveStudioRole(user, false) !== "admin")) {
                 sendWs({ type: "terminal:error", error: "Terminal access requires the Studio admin role." });
                 return;
               }

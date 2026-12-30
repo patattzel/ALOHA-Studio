@@ -1590,6 +1590,7 @@ a:hover {
   flex-direction: column;
 }
 
+.mail-row[hidden], #no-filtered-mail[hidden] { display: none; }
 .mail-row {
   padding: 12px 18px;
   border-bottom: 1px solid var(--border);

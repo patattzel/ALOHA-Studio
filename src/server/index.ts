@@ -323,7 +323,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     const token = crypto.randomBytes(32).toString("hex");
     const socket = join(runDir, sockets, "offline.sock");
     const mail = new MailService({ env: {}, webhookSecret: token,
-      logger: dir === previewData ? record => { eventsDb.addMailLog({...record, subject:"[Preview] "+record.subject}); } : undefined
+      logger: dir === previewData ? record => { eventsDb.addMailLog({...record, environment:"preview"}); } : undefined
     });
     return {
       mail,

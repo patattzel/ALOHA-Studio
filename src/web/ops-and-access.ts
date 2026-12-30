@@ -30,6 +30,53 @@ function shortTime(iso: string | null | undefined): string {
   return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+function renderCronRuns(runs: CronRunSummary[]) {
+  return `            ${
+              runs.length > 0
+                ? `
+              <div class="card-pad" style="border-top:1px solid var(--border);">
+                <div class="field-label" style="margin-bottom:8px;">Recent runs</div>
+                <div class="ops-log-list">
+                  ${runs
+                    .slice(0, 12)
+                    .map(
+                      (r) => `
+                    <div class="ops-log-row" data-run-id="${esc(r.id)}">
+                      <span class="pill ${r.ok ? "pill-success" : "pill-danger"}">${r.ok ? `HTTP ${r.statusCode}` : r.statusCode ? `HTTP ${r.statusCode}` : "Error"}</span>
+                      <span class="mono">${esc(r.jobName)}</span>
+                      <span class="ops-muted">${esc(r.trigger)}, ${r.durationMs}ms, ${esc(shortTime(r.startedAt))}</span>
+                      ${r.errorMessage ? `<span class="ops-err">${esc(r.errorMessage)}</span>` : ""}
+                    </div>
+                  `
+                    )
+                    .join("")}
+                </div>
+              </div>
+            `
+                : ""
+            }
+`;
+}
+
+export function updateCronRun(run: CronRunSummary) {
+  const host = document.getElementById("ops-recent-runs");
+  if (!host) return;
+  const added = document.createElement("div");
+  added.innerHTML = renderCronRuns([run]);
+  const list = host.querySelector(".ops-log-list");
+  if (!list) host.replaceChildren(...added.childNodes);
+  else {
+    for (const row of list.querySelectorAll<HTMLElement>("[data-run-id]")) {
+      if (row.dataset.runId === run.id) row.remove();
+    }
+    list.prepend(added.querySelector(".ops-log-row")!);
+    while (list.childElementCount > 12) list.lastElementChild!.remove();
+  }
+  for (const cell of document.querySelectorAll<HTMLElement>("[data-cron-last]")) {
+    if (cell.dataset.cronLast === run.jobName) cell.textContent = shortTime(run.startedAt);
+  }
+}
+
 export interface OpsPanelCallbacks {
   notify: (msg: string, tone?: "info" | "success" | "error") => void;
   onConfigUpdated?: (cfg: SiteConfig) => void;
@@ -82,14 +129,14 @@ export async function mountOpsSubtab(
           <section class="card" id="ops-cron-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Scheduled Jobs (<code class="mono">aloha.cron</code>)</h2>
+                <h2 class="card-title">Scheduled Jobs</h2>
                 <p class="card-desc">Active jobs registered by your app are executed automatically on schedule against the live worker.</p>
               </div>
               <span class="pill">${jobs.length} job${jobs.length === 1 ? "" : "s"}</span>
             </div>
             ${
               jobs.length === 0
-                ? `<div class="empty-state">No scheduled jobs registered yet. Ask the AI to register one with <code class="mono">aloha.cron.register(name, schedule, path)</code>.</div>`
+                ? `<div class="empty-state">No scheduled jobs registered yet. Ask in Chat to schedule a task.</div>`
                 : `
               <div class="data-table-wrap">
                 <table class="data-table">
@@ -110,7 +157,7 @@ export async function mountOpsSubtab(
                         <td class="mono">${esc(j.name)}</td>
                         <td><span class="pill mono">${esc(j.schedule)}</span></td>
                         <td class="mono">${esc(j.path)}</td>
-                        <td>${esc(shortTime(j.lastRunAt))}</td>
+                        <td data-cron-last="${esc(j.name)}">${esc(shortTime(j.lastRunAt))}</td>
                         ${
                           isAdmin
                             ? `
@@ -130,37 +177,14 @@ export async function mountOpsSubtab(
               </div>
             `
             }
-            ${
-              runs.length > 0
-                ? `
-              <div class="card-pad" style="border-top:1px solid var(--border);">
-                <div class="field-label" style="margin-bottom:8px;">Recent Cron Runs</div>
-                <div class="ops-log-list">
-                  ${runs
-                    .slice(0, 12)
-                    .map(
-                      (r) => `
-                    <div class="ops-log-row">
-                      <span class="pill ${r.ok ? "pill-success" : "pill-danger"}">${r.ok ? `HTTP ${r.statusCode}` : r.statusCode ? `HTTP ${r.statusCode}` : "Error"}</span>
-                      <span class="mono">${esc(r.jobName)}</span>
-                      <span class="ops-muted">${esc(r.trigger)}, ${r.durationMs}ms, ${esc(shortTime(r.startedAt))}</span>
-                      ${r.errorMessage ? `<span class="ops-err">${esc(r.errorMessage)}</span>` : ""}
-                    </div>
-                  `
-                    )
-                    .join("")}
-                </div>
-              </div>
-            `
-                : ""
-            }
+            <div id="ops-recent-runs">${renderCronRuns(runs)}</div>
           </section>
 
           <section class="card" id="ops-jobs-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Durable Agent Jobs</h2>
-                <p class="card-desc">Persisted agent runs survive restarts with crash recovery and idempotent request IDs.</p>
+                <h2 class="card-title">Agent tasks</h2>
+                <p class="card-desc">Check the progress of tasks, including those interrupted by a restart.</p>
               </div>
               <span class="pill">${agentJobs.length} recorded</span>
             </div>

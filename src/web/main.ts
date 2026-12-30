@@ -21,6 +21,7 @@ import { mountCliManager } from "./cli-manager.js";
 import {
   bindApprovalBanner,
   mountOpsSubtab,
+  updateCronRun,
   mountSiteOperationsCards,
   renderApprovalBannerHtml
 } from "./ops-and-access.js";
@@ -711,7 +712,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       renderApprovalBanner();
       break;
     case "cron_run":
-      // Ops refreshes its own data. Leave unsaved controls intact.
+      updateCronRun(event.run);
       break;
     case "checkpoint": {
       if (event.checkpoint.isPublished && b.config.publishedCommitSha !== event.checkpoint.sha) {
@@ -2486,7 +2487,6 @@ function renderChatFeed(): void {
             ? `<div class="msg-footer">
                 <button type="button" class="btn btn-sm" data-inspect-sha="${escapeHtml(msg.commitSha)}">
                   ${icon("code", 12)}
-                  <span class="sha-badge">${escapeHtml(msg.commitSha.slice(0, 7))}</span>
                   <span>Inspect change</span>
                 </button>
               </div>`
@@ -3487,8 +3487,8 @@ function renderAppearanceDrawer(): void {
       <aside class="drawer-panel" aria-label="Appearance Settings">
         <div class="drawer-head">
           <div>
-            <h2 class="card-title">Appearance (Aussehen)</h2>
-            <div class="card-desc">Updates CSS tokens directly — <strong class="tabular">€0.00</strong> AI cost</div>
+            <h2 class="card-title">Appearance</h2>
+            <div class="card-desc">Adjust the design without using AI credit.</div>
           </div>
           <button id="btn-close-appearance" type="button" class="btn btn-ghost btn-icon" aria-label="Close appearance drawer">
             ${icon("x", 16)}
@@ -3738,7 +3738,7 @@ function renderAppearanceDrawer(): void {
       renderPreviewChrome();
       renderSideDrawer();
       reloadPreviewIframe();
-      addToast("Appearance saved (€0.00) and recorded in Time Machine.", "success");
+      addToast("Appearance saved in History. No AI credit used.", "success");
     } catch (err) {
       state.appearanceSaving = false;
       renderSideDrawer();
@@ -4121,18 +4121,20 @@ function bindUsersEvents(main: HTMLElement): void {
   });
 }
 
+let mailFilter = "all";
+
 function renderMailSubtabHtml(config: SiteConfig): string {
   return `
     <div style="display:flex;flex-direction:column;gap:14px;">
       <div class="card card-pad" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
         <div style="display:flex;flex-direction:column;gap:4px;">
           <div style="display:flex;align-items:center;gap:8px;">
-            <span class="card-title">Cloudron Mail Bridge</span>
+            <span class="card-title">Site mail</span>
             <span class="pill ${config.mailEnabled ? "pill-success" : ""}">${config.mailEnabled ? "Active" : "Local Log Only"}</span>
           </div>
           <div style="font-size:12px;color:var(--ink-muted);">
             From: <code class="mono">${escapeHtml(config.mailFrom || "not configured")}</code>,
-            Inbox webhook: <code class="mono">/_hooks/mail</code> (${escapeHtml(config.mailTo || config.mailFrom || "site inbox")})
+            Inbox (${escapeHtml(config.mailTo || config.mailFrom || "site inbox")})
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -4151,13 +4153,19 @@ function renderMailSubtabHtml(config: SiteConfig): string {
         <div class="card-header">
           <div>
             <h2 class="card-title">Mail Activity Log</h2>
-            <p class="card-desc">Outbound messages sent via <code class="mono">aloha.mail</code> and inbound messages routed to <code class="mono">/_hooks/mail</code>.</p>
+            <p class="card-desc">Preview messages stay here. Live delivery depends on your mail settings.</p>
           </div>
+          <select id="mail-filter" aria-label="Filter mail by environment">
+            <option value="all">All mail</option>
+            <option value="preview">Preview</option>
+            <option value="live">Live</option>
+          </select>
         </div>
         ${
           state.mailLogs.length === 0
             ? `<div class="empty-state">No email activity recorded yet. Send a test email or simulate an incoming email above.</div>`
             : `
+          <div class="empty-state" id="no-filtered-mail" hidden>No messages in this view.</div>
           <div class="mail-list">
             ${state.mailLogs
               .map((m) => {
@@ -4168,11 +4176,12 @@ function renderMailSubtabHtml(config: SiteConfig): string {
                       ? "pill-success"
                       : "pill-accent";
                 return `
-                <div class="mail-row">
+                <div class="mail-row" data-mail-environment="${m.environment === "preview" ? "preview" : "live"}">
                   <div class="mail-row-main">
                     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;">
+                      <span class="pill">${m.environment === "preview" ? "Preview" : "Live"}</span>
                       <span class="pill">${m.direction === "outbound" ? icon("send", 11) : icon("mail", 11)} ${escapeHtml(m.direction)}</span>
-                      <span class="pill ${statusClass}">${escapeHtml(m.status)}</span>
+                      <span class="pill ${statusClass}">${escapeHtml(({hook_dispatched:"Delivered to app",logged_local:"Saved locally",received:"Received",sent:"Sent",failed:"Failed"})[m.status])}</span>
                       <span class="mail-subject">${escapeHtml(m.subject)}</span>
                     </div>
                     <div class="mail-addrs">${escapeHtml(m.fromAddress)} &rarr; ${escapeHtml(m.toAddress)}</div>
@@ -4193,6 +4202,22 @@ function renderMailSubtabHtml(config: SiteConfig): string {
 }
 
 function bindMailEvents(): void {
+  const filter = document.querySelector<HTMLSelectElement>("#mail-filter");
+  if (filter) {
+    filter.value = mailFilter;
+    const apply = () => {
+      mailFilter = filter.value;
+      let visible = 0;
+      for (const row of document.querySelectorAll<HTMLElement>("[data-mail-environment]")) {
+        row.hidden = mailFilter !== "all" && row.dataset.mailEnvironment !== mailFilter;
+        if (!row.hidden) visible++;
+      }
+      const empty = document.getElementById("no-filtered-mail");
+      if (empty) empty.hidden = visible > 0;
+    };
+    filter.onchange = apply;
+    apply();
+  }
   document.getElementById("btn-open-test-mail")?.addEventListener("click", () => {
     state.modal = { kind: "test_mail" };
     renderModal();
@@ -4252,7 +4277,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
 
         <section class="card card-pad live-control" aria-label="Live version">
           <div>
-            <h2 class="card-title">${icon(held ? "lock" : "globe", 15)} ${held ? "Live version held" : "Live for visitors"} <code class="sha-badge">${escapeHtml(live?.slice(0, 7) ?? "—")}</code></h2>
+            <h2 class="card-title">${icon(held ? "lock" : "globe", 15)} ${held ? "Live version held" : "Live for visitors"}</h2>
             <p class="card-desc">${held
               ? "Edits stay in preview. Releasing the hold leaves this version live until the next publication."
               : "Hold the live version to pause automatic publishing and rollbacks. Your draft stays editable."}</p>
@@ -4288,20 +4313,19 @@ function renderTimeMachineTab(main: HTMLElement): void {
                           ${cp.fileCount === 1 && cp.files?.length ? `<div class="checkpoint-files">1 file, ${escapeHtml(cp.files[0])}</div>` : cp.files?.length ? `<details class="checkpoint-files" data-checkpoint="${escapeHtml(cp.sha)}" ${expanded.has(cp.sha) ? "open" : ""}>
                             <summary>${escapeHtml(cp.fileCount ?? cp.files.length)} ${cp.fileCount === 1 ? "file" : "files"}, ${escapeHtml(cp.files.slice(0,2).join(", "))}${(cp.fileCount ?? 0)>2 ? " …" : ""}</summary>
                             ${cp.files.map(path=>`<code>${escapeHtml(path)}</code>`).join("")}
-                            ${(cp.fileCount ?? 0)>cp.files.length ? "Open Diff to see all changes." : ""}
+                            ${(cp.fileCount ?? 0)>cp.files.length ? "Select Changes to see all files." : ""}
                           </details>` : ""}
                           <div class="checkpoint-meta">
-                            <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span>
                             <span>${escapeHtml([cp.agent, cp.model].filter(v => v && !["unknown","terminal","default"].includes(v)).join(", "))}</span>
                             ${cp.costUsd > 0 ? `<span class="cost-badge">${escapeHtml(formatUsd(cp.costUsd))}</span>` : ""}
-                            ${cp.snapshotDb ? `<span class="tabular">DB snapshot${snapSize ? ` (${escapeHtml(snapSize)})` : ""}</span>` : `<span>Code only</span>`}
+                            ${cp.snapshotDb ? `<span class="tabular">Database copy${snapSize ? ` (${escapeHtml(snapSize)})` : ""}</span>` : `<span>Code only</span>`}
                           </div>
                         </div>
                         <div class="version-actions">
                           ${cp.isPublished ? "" : `<button type="button" class="btn btn-sm btn-primary" data-live-sha="${escapeHtml(cp.sha)}">${icon("rocket", 13)} Publish &amp; hold</button>`}
                           <button type="button" class="btn btn-sm" data-diff-sha="${escapeHtml(cp.sha)}">
                             ${icon("code", 13)}
-                            <span>Diff</span>
+                            <span>Changes</span>
                           </button>
                           <button type="button" class="btn btn-sm" data-restore-sha="${escapeHtml(cp.sha)}">
                             ${icon("undo", 13)}
@@ -4340,7 +4364,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
       if (res.config) b.config = res.config;
       if (res.health) b.health = res.health;
       if (res.checkpoints) b.checkpoints = res.checkpoints;
-      addToast(hold ? `Live version ${sha.slice(0, 7)} held.` : "Hold released. Live code unchanged.", "success");
+      addToast(hold ? "Live version held." : "Hold released. Live code unchanged.", "success");
     } catch (err) {
       addToast(err instanceof Error ? err.message : "Could not switch live version.", "danger");
     } finally {
@@ -5577,6 +5601,7 @@ function buildModal(): void {
       const subject = (document.getElementById("tm-subject") as HTMLInputElement).value.trim();
       const text = (document.getElementById("tm-text") as HTMLTextAreaElement).value;
       const res = await studioApi.sendTestMail({ to, subject, text });
+      mailFilter = "live";
       if (res.logs) state.mailLogs = res.logs;
       else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
       state.modal = { kind: "none" };
@@ -5629,6 +5654,7 @@ function buildModal(): void {
       const subject = (document.getElementById("sim-subject") as HTMLInputElement).value.trim();
       const text = (document.getElementById("sim-text") as HTMLTextAreaElement).value;
       const res = await studioApi.simulateInboundMail({ from, to, subject, text });
+      mailFilter = "preview";
       if (res.logs) state.mailLogs = res.logs;
       else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
       state.modal = { kind: "none" };

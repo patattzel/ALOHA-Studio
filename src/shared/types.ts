@@ -173,6 +173,7 @@ export interface ErrorEventRecord {
 }
 
 export interface MailLogRecord {
+  environment?: "preview" | "live";
   id: string;
   direction: MailDirection;
   fromAddress: string;

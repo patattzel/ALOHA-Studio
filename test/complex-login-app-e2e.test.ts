@@ -397,6 +397,9 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
       })
     });
     assert.equal(inboundSim.status, 200);
+    const captured = JSON.parse(inboundSim.text).log;
+    assert.equal(captured.environment, "preview");
+    assert.equal(captured.subject, "Soundcheck Time Confirmed");
     const adminAfterMail = await reqWithJar(`${platform.liveUrl}/admin`, adminJar);
     assert.doesNotMatch(adminAfterMail.text, /Soundcheck Time Confirmed/);
     const previewDb = new DatabaseSync(join(dataDir, "app", "preview", "test.db"), { readOnly: true });

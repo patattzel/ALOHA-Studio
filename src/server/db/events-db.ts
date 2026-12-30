@@ -220,6 +220,10 @@ export class EventsDb {
       CREATE INDEX IF NOT EXISTS idx_mail_logs ON mail_logs(created_at);
       CREATE INDEX IF NOT EXISTS idx_cron_runs ON cron_runs(started_at);
     `);
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('mail_logs') WHERE name='environment'").get()) {
+      // Before separate preview logging, only live messages were persisted.
+      this.db.exec("ALTER TABLE mail_logs ADD COLUMN environment TEXT NOT NULL DEFAULT 'live'");
+    }
     this.maintain();
   }
 
@@ -822,6 +826,7 @@ export class EventsDb {
 
   addMailLog(entry: Omit<MailLogRecord, "id" | "createdAt"> & { id?: string }): MailLogRecord {
     const record: MailLogRecord = {
+      environment: entry.environment ?? "live",
       id: entry.id ?? randomUUID(),
       direction: entry.direction,
       fromAddress: entry.fromAddress,
@@ -834,11 +839,12 @@ export class EventsDb {
     };
     this.db
       .prepare(
-        `INSERT INTO mail_logs (id, direction, from_address, to_address, subject, body_preview, status, error_message, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO mail_logs (id, environment, direction, from_address, to_address, subject, body_preview, status, error_message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         record.id,
+        record.environment!,
         record.direction,
         record.fromAddress,
         record.toAddress,
@@ -854,13 +860,14 @@ export class EventsDb {
   listMailLogs(limit = 100): MailLogRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, direction, from_address, to_address, subject, body_preview, status, error_message, created_at
+        `SELECT id, environment, direction, from_address, to_address, subject, body_preview, status, error_message, created_at
          FROM mail_logs
          ORDER BY created_at DESC
          LIMIT ?`
       )
       .all(limit) as Array<{
       id: string;
+      environment: "preview" | "live";
       direction: MailLogRecord["direction"];
       from_address: string;
       to_address: string;
@@ -873,6 +880,7 @@ export class EventsDb {
 
     return rows.map((row) => ({
       id: row.id,
+      environment: row.environment,
       direction: row.direction,
       fromAddress: row.from_address,
       toAddress: row.to_address,
