@@ -785,7 +785,7 @@ export class AppRouterServer {
             delete upstreamRes.headers.etag;
             delete upstreamRes.headers["last-modified"];
             res.set("Cache-Control","private, no-store");
-            if(upstreamRes.headers.location)upstreamRes.headers.location=localLink(upstreamRes.headers.location,draftBase,opts.grant);
+
           }
           const cookies = upstreamRes.headers["set-cookie"];
           if (cookies) {
@@ -811,12 +811,15 @@ export class AppRouterServer {
           }
 
           const rewriteLocation = (value: string | string[] | undefined): string | string[] | undefined => {
-            if (!value || !this.options.studioAuth.detectHttps(req) || typeof req.headers.host !== "string") {
-              return value;
-            }
-            const httpPrefix = `http://${req.headers.host}/`;
-            const httpsPrefix = `https://${req.headers.host}/`;
-            const fix = (loc: string) => (loc.startsWith(httpPrefix) ? httpsPrefix + loc.slice(httpPrefix.length) : loc);
+            if (!value) return value;
+            const host = req.headers.host;
+            const secure = host && this.options.studioAuth.detectHttps(req);
+            const fix = (loc: string) => {
+              // OpenResty can generate absolute HTTP redirects behind TLS.
+              // Normalize first, then apply the same origin check as draft links.
+              const target = secure && loc.startsWith("http://" + host + "/") ? "https:" + loc.slice(5) : loc;
+              return opts.grant ? localLink(target,draftBase,opts.grant) : target;
+            };
             return Array.isArray(value) ? value.map(fix) : fix(value);
           };
 

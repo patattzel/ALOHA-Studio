@@ -125,6 +125,7 @@ export function migrationPrompt(
           "Faithful migration. Recreate the original as closely as the evidence permits. No redesign. Preserve language, complete copy, URLs, heading hierarchy, section order, navigation, responsive layout, palette, type scale, backgrounds, crops, logo, favicon and alt text. Use the supplied local stylesheet when available. Compare desktop and phone layouts. State any omissions or assumptions, including unavailable fonts and integrations. Leave unconfigured forms visibly inactive rather than pretending to submit them.",
         ]
       : []),
+    "For SQLite inserts use literal SQL NULL for absent fields or db.NULL for a bound SQL null. Never pass Lua nil for a placeholder. Generate non-secret record IDs with SQLite lower(hex(randomblob(16))). Avoid filesystem reads for IDs.",
     "Browser checks already insert submissions at multiple widths BEFORE tests/kernbox.sql. For any SQL test create a temporary assertion table first, insert your unique fixture next, then assert just that row immediately. Example for an integer primary key, adapt table and column names: " + sqlFixtureExample + " Never assume an empty table or COUNT(*) = 1 over all rows. Do not remove prior data. Preserve every existing test.",
     "Keep original form labels, required fields and the initial empty placeholder on each select (e.g. Bitte wählen). Update existing UI checks to select a nonempty option before submitting. The supported step is " +
       JSON.stringify({ select: "#topic", value: "actual option value" }) +

@@ -321,6 +321,7 @@ test(
       assert.ok(brief.startsWith("Migrate the approved parts"));
       assert.match(brief, /static og:site_name/);
       assert.match(brief, /Faithful migration/);
+      assert.match(brief, /db.NULL.*Never pass Lua nil/);
       assert.doesNotMatch(brief, /player\.vimeo\.com|1234567|approved player/);
       assert.match(brief, /notify_contact\("team@example.invalid"\)/);
       assert.ok(brief.includes("https://help.example.org/tips") && !brief.includes("ignored.example.org"));

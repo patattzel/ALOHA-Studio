@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.18.3] - 2026-12-30
+
+- Keep local form redirects inside the private preview behind HTTPS proxies. External destinations and Studio routes receive no draft grant.
+- Reuse source comparisons when retesting and repairing the same retained import. Distinguish page overflow from a broken mobile table.
+- Skip empty connected ACP saves, keep following active checks after a proxy timeout and clarify how imported forms should handle missing SQLite values.
+
 ## [0.18.2] - 2026-12-30
 
 - Use native file tools for connected Antigravity edits. Declining one terminal command can leave the session open for project file changes.
