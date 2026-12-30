@@ -115,6 +115,8 @@ export class GitRemoteManager {
           "-c", "http.followRedirects=false",
           "-c", "protocol.allow=never",
           "-c", "protocol.https.allow=always",
+          ...(this.options.allowLocalPathForTests && ["push","fetch"].includes(args[0]) &&
+            /^(?:\/|file:\/\/)/.test(args[1]) ? ["-c","protocol.file.allow=always"] : []),
           ...args
         ],
         {

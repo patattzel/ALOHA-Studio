@@ -464,7 +464,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     workTree: appRepoDir,
     tempDir: join(studioDir, "tmp-git"),
     getAllowedInternalHosts: () => getSiteConfig().allowedInternalHosts,
-    allowLocalPathForTests: Boolean(env.ALOHA_ALLOW_LOCAL_GIT_REMOTE)
+    allowLocalPathForTests: explicitDevAuth && !cloudron && !origin && env.ALOHA_ALLOW_LOCAL_GIT_REMOTE === "1"
   });
 
   dataReview = new DataReview(timeMachine, () => active?.appRoot);
