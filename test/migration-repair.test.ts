@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import { hasJourney, missingImportChecks, onlyNarrowedLinks, repairBrief } from "../src/server/agents/migration-repair.js";
+import { hasJourney, missingImportChecks, preflightImportChecks, onlyNarrowedLinks, repairBrief } from "../src/server/agents/migration-repair.js";
 import { migrationPrompt } from "../src/shared/migration.js";
 import {Quality} from "../src/server/quality.js";
 import {EventsDb} from "../src/server/db/events-db.js";
@@ -72,4 +72,16 @@ test("Timed imports must finish missing checks before freezing test definitions"
   const submit={path:"/form/",steps:[fill,click,success]};
   assert.match(missingImportChecks(scope,read([submit])).join(" "),/missing paths/);
   assert.deepEqual(missingImportChecks(scope,read([{path:"/"},submit])),[]);
+});
+
+test("Check new Lua tests before locking them, without running their code or quoting it", async()=>{
+  const safe = "local contact=require('lib.contact')\nassert(contact.valid({}))";
+  for (const code of ['package.path="sensitive"', 'package.preload["lapis"]=function() end','local = sensitive']) {
+    const issues=await preflightImportChecks([],()=>code,true);
+    assert.equal(issues.length,1,code);
+    assert.match(issues[0],/tests\/kernbox.lua failed validation/);
+    assert.doesNotMatch(issues[0],/sensitive/);
+  }
+  assert.deepEqual(await preflightImportChecks([],()=>safe,true),[]);
+  await assert.rejects(preflightImportChecks([],()=>{throw Error("Unsafe workspace file.");},true),/Unsafe workspace file/);
 });

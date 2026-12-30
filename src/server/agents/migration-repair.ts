@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { validateSingleFileContent } from "../security/lua-gate.js";
 import { pageBrief } from "./migration-plan.js";
 
 // Only the reviewed migration reference is shortened. Preserve the decisions,
@@ -94,6 +95,23 @@ export function missingImportChecks(checks: {path:string; trapTiming?:boolean}[]
       return (filled && (submitted || plan.click)) && (plan.visible || plan.text);
     });
     if (!covered) problems.push("In ui-checks.json fill the form on "+path+", click submit and verify success.");
+  }
+  return problems;
+}
+
+// New tests must be valid before they become the reference for repairs.
+// Run the same parser and security policy as the final checkpoint. Never
+// execute untrusted Lua or expose file contents to the diagnostic.
+export async function preflightImportChecks(checks:{path:string;trapTiming?:boolean}[],read:(path:string)=>string,safeMode:boolean) {
+  const problems=missingImportChecks(checks,read);
+  const path="tests/kernbox.lua";
+  let lua:string;
+  try {lua=read(path);}
+  catch (err) {if ((err as NodeJS.ErrnoException).code==="ENOENT") return problems; throw err;}
+  if (lua.trim()) {
+    const result=await validateSingleFileContent(path,lua,{safeMode});
+    const issues=[...new Set(result.blocks.map(b=>b.code+" at line "+(b.line??"?")))];
+    if (issues.length) problems.push(path+" failed validation: "+issues.slice(0,8).join(", ")+". Use require('lib.contact') directly and pass a mock database as an argument. Standalone LuaJIT already has the module path. Do not use package.path, package.loaded, package.preload, application globals, environment variables or dynamic loaders.");
   }
   return problems;
 }

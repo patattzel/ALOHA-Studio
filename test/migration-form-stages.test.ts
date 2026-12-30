@@ -22,6 +22,8 @@ test("Detected forms isolate backend, browser, each database test and journeys i
   assert.equal(new Set(finish.map(step => step.label)).size, finish.length);
   const [backend, browser, lua, sql, journeys] = finish.map(step => step.instruction);
   assert.match(backend, /Edit only app\.lua and required Lua modules.*\["\/request"\]/);
+  assert.match(backend, /pure lib\/contact\.lua.*standalone LuaJIT/);
+  assert.match(lua, /require.*lib\.contact.*package\.path.*package\.preload/);
   assert.match(backend, /_csrf.*consent.*before any write or notification/);
   assert.match(backend, /SQLite and PostgreSQL.*SQL NULL/);
   assert.ok(backend.includes("!%Y-%m-%dT%H:%M:%SZ"));

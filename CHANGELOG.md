@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.5] - 2026-12-30
+
+- Check newly authored offline Lua tests with the same syntax and safety policy as the release before locking them for repairs. Keep existing tests and the final release gate intact.
+- Separate form logic into testable functions that run in LuaJIT without modifying the module loader. Keep browser validation and server errors aligned.
+
 ## [0.21.4] - 2026-12-30
 
 - Support Antigravity edits that contain multiple replacements in one file. Match every change in both argument copies and the ordered diffs before granting a single use.
