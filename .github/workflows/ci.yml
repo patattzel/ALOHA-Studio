@@ -127,6 +127,11 @@ jobs:
               echo "ERROR: aloha-app was able to read /app/data/studio/events.db" >&2
               exit 1
             fi
+            # Check that the agent can run a Studio-managed link without write access.
+            docker_uid="$(id -u cloudron)"
+            setpriv --reuid="$docker_uid" --regid="$(id -g cloudron)" --clear-groups ln -s /bin/true /app/data/tools/bin/cli-probe
+            setpriv --reuid=2001 --regid=2001 --clear-groups --no-new-privs /app/data/tools/bin/cli-probe
+            setpriv --reuid=2001 --regid=2001 --clear-groups test ! -w /app/data/tools/bin
             db=/app/data/app/preview/test.db
             for uid in 2002 "$(id -u cloudron)"; do
               setpriv --reuid="$uid" --regid=2001 --clear-groups --no-new-privs sqlite3 "$db" "INSERT INTO upgrade_probe VALUES (123);"

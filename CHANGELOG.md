@@ -2,6 +2,7 @@
 
 ## [0.19.0] - 2026-12-30
 
+- Fix permission denied when launching agy and other managed tools on fresh installations. Existing tool directories are repaired during startup.
 - Data & Mail shows the actual live database, including PostgreSQL, alongside the SQLite draft. Search, filter, edit and transfer CSV files in either view.
 - Rehearse publication on a private copy of the SQLite database or a temporary PostgreSQL server. Review schema changes, block detected data loss and select individual preview rows for new tables. No rows are selected automatically.
 - Give managed agents the live schema without records. Support PostgreSQL table initialization in Lapis and run browser journeys on both engines.
