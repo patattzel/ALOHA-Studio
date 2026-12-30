@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.19.1] - 2026-12-30
+
+- Let Antigravity apply a matching file diff when the original text includes CSS escapes or URLs. Studio continues to check the project path and blocks inconsistent edit requests.
+
 ## [0.19.0] - 2026-12-30
 
 - Fix permission denied when launching agy and other managed tools on fresh installations. Existing tool directories are repaired during startup.
