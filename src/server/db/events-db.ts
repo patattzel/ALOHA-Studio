@@ -242,6 +242,7 @@ export class EventsDb {
 
   close(): void {
     clearInterval(this.housekeeping);
+    for (const watchers of this.inviteWatchers.values()) for (const end of watchers) end();
     clearTimeout(this.flushTimer);
     clearTimeout(this.viewTimer);
     try { this.flushViews(); }
@@ -1436,10 +1437,40 @@ export class EventsDb {
     }));
   }
 
+  // Long-lived connections outlive their HTTP authorization check. Share
+  // revocation across Studio and the app router, and remove timers on close.
+  private readonly inviteWatchers = new Map<string, Set<() => void>>();
+
+  watchInvite(id: string, scope: "studio" | "live", disconnect: () => void) {
+    const invite = this.getInviteById(id, scope);
+    const expires = invite && !invite.revokedAt ? Date.parse(invite.expiresAt) : 0;
+    if (!(expires > Date.now())) {
+      disconnect();
+      return () => {};
+    }
+    const watchers = this.inviteWatchers.get(id) ?? new Set<() => void>();
+    this.inviteWatchers.set(id, watchers);
+    let timer: NodeJS.Timeout;
+    const remove = () => {
+      clearTimeout(timer);
+      if (watchers.delete(end) && !watchers.size) this.inviteWatchers.delete(id);
+    };
+    const end = () => { remove(); disconnect(); };
+    const schedule = () => {
+      const delay = expires - Date.now();
+      if (delay <= 0) return end();
+      timer = setTimeout(schedule, Math.min(delay, 2_147_483_647)).unref();
+    };
+    watchers.add(end);
+    schedule();
+    return remove;
+  }
+
   revokeInvite(id: string): boolean {
     const res = this.db
       .prepare("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?")
       .run(new Date().toISOString(), id);
+    for (const end of this.inviteWatchers.get(id) ?? []) end();
     return Number(res.changes) > 0;
   }
 

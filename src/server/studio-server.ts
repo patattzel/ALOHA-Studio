@@ -2095,6 +2095,10 @@ export class StudioServer {
             return;
           }
           this.wss.handleUpgrade(req, socket, head, (ws) => {
+            if (user.authMode === "invite" && user.inviteId) {
+              ws.once("close", this.options.eventsDb.watchInvite(user.inviteId, "studio", () => ws.terminate()));
+              if (ws.readyState !== WebSocket.OPEN) return;
+            }
             this.wsClients.add(ws);
             this.wsUsers.set(ws, user);
             let attachedSessionId: string | null = null;

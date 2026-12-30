@@ -512,6 +512,18 @@ export class AppRouterServer {
   }
 
   private readonly grants = new DraftLinks();
+
+  private async previewClaims(token: string | undefined | null) {
+    const claims = token ? await this.options.studioAuth.verifyPreviewToken(token) : null;
+    // Recheck the signed Studio subject on every draft request. A redeemed
+    // invitation can expire or be revoked before the draft handle expires.
+    if (claims?.sub?.startsWith("invite:")) {
+      const invite = this.options.eventsDb?.getInviteById(claims.sub.slice(7), "studio");
+      if (!invite || invite.revokedAt || !(Date.parse(invite.expiresAt) > Date.now())) return null;
+    }
+    return claims;
+  }
+
   private readonly pageNames = pathIndex();
   private readonly metadata = new MetadataCache();
   // The Cloudron site is reached through its own trusted HTTP port. Never
@@ -629,7 +641,7 @@ export class AppRouterServer {
         const queryToken = typeof req.query.__aloha_preview_token === "string" ? req.query.__aloha_preview_token : null;
         const grant = typeof req.query.__aloha_draft === "string" ? req.query.__aloha_draft : "";
         const previewToken = queryToken ?? (grant ? this.grants.resolve(grant) : cookies.aloha_preview_token);
-        const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
+        const previewClaims = await this.previewClaims(previewToken);
         if (!previewClaims) {
           res.status(403).json({ error: "Preview authorization required" });
           return;
@@ -802,7 +814,7 @@ export class AppRouterServer {
       const cookieToken = cookies.aloha_preview_token ?? null;
       const incoming=typeof req.query.__aloha_draft==="string"?req.query.__aloha_draft:"";
       const previewToken = queryToken ?? (incoming ? this.grants.resolve(incoming) : cookieToken);
-      const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
+      const previewClaims = await this.previewClaims(previewToken);
       const previewAuthorized = Boolean(previewClaims);
 
       if (previewAuthorized || config.accessMode !== "public" || sensitivePage.test(req.path)) {
@@ -909,7 +921,7 @@ export class AppRouterServer {
   }
 
   private async accessHeaders(req:http.IncomingMessage & {originalUrl?:string},config:SiteConfig,
-      previewClaims:Awaited<ReturnType<StudioAuth["verifyPreviewToken"]>>,res?:express.Response):Promise<Record<string,string>|null> {
+      previewClaims:Awaited<ReturnType<StudioAuth["verifyPreviewToken"]>>,res?:express.Response,onLiveInvite?:(id:string)=>void):Promise<Record<string,string>|null> {
       const previewAuthorized=!!previewClaims;
       const cookies=parseCookies(req.headers.cookie);
 
@@ -943,6 +955,7 @@ export class AppRouterServer {
             );
             return null;
           }
+          onLiveInvite?.(invite.id);
           if (visitorValid.inviteRole) trustedUserHeaders["x-aloha-invite-role"] = String(visitorValid.inviteRole);
           if (visitorValid.inviteLabel) trustedUserHeaders["x-aloha-invite-label"] = String(visitorValid.inviteLabel);
         } else if (config.accessMode === "only_me" || config.accessMode === "cloudron_team") {
@@ -1369,10 +1382,11 @@ export class AppRouterServer {
         return;
       }
       const previewToken = queryToken ?? (grant ? this.grants.resolve(grant) : cloudron ? null : cookies.aloha_preview_token);
-      const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
+      const previewClaims = await this.previewClaims(previewToken);
       const previewAuthorized = Boolean(previewClaims);
 
-      const trusted = await this.accessHeaders(req,config,previewClaims);
+      let liveInvite: string | undefined;
+      const trusted = await this.accessHeaders(req,config,previewClaims,undefined,id => { liveInvite = id; });
       const privateDraft = grant && previewAuthorized && req.headers.origin === "null";
       if (!trusted || (!previewAuthorized && this.comingSoon(config)) || ((grant || queryToken) && !previewAuthorized) ||
           (req.headers.origin && !privateDraft && req.headers.origin !== new URL(config.liveOriginUrl).origin)) {
@@ -1415,6 +1429,11 @@ export class AppRouterServer {
         upstream.pipe(clientSocket);
         clientSocket.pipe(upstream);
       });
+      const draftInvite = previewClaims?.sub?.startsWith("invite:") ? previewClaims.sub.slice(7) : undefined;
+      const inviteId = draftInvite || liveInvite;
+      if (inviteId && this.options.eventsDb) {
+        upstream.once("close", this.options.eventsDb.watchInvite(inviteId, draftInvite ? "studio" : "live", () => upstream.destroy()));
+      }
       this.upgrades.add(upstream);
       this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
       upstream.once("close", () => {

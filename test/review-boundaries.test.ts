@@ -262,3 +262,42 @@ test("HTTPS draft GET, POST and upgrade isolate partitioned cookies from legacy 
  assert.equal(local.body,old.body);
  assert.deepEqual(local.headers["set-cookie"],old.headers["set-cookie"]);
 });
+
+test("Revocation stops open invited sockets and denies existing draft handles and new upgrades",async t=>{
+ const {WebSocket,WebSocketServer}=await import("ws");
+ const db=new EventsDb(":memory:");
+ const auth=new StudioAuth({devAuth:true,sessionSecret:"test-secret-0123456789abcdef"});
+ const dir=mkdtempSync(join(tmpdir(),"invite-")),socket=join(dir,"sock");
+ const app=http.createServer((_req,res)=>res.end("ok"));
+ const ws=new WebSocketServer({server:app});
+ app.listen(socket);
+ await once(app,"listening");
+ const cfg={accessMode:"invite",studioOriginUrl:"https://studio.example",liveOriginUrl:""} as SiteConfig;
+ const router=new AppRouterServer({host:"127.0.0.1",port:0,getSiteConfig:()=>cfg,eventsDb:db,
+   previewSocketPath:socket,getLiveSocketPath:()=>socket,studioAuth:auth} as never);
+ const {port}=await router.start();
+ const url=cfg.liveOriginUrl=cfg.studioOriginUrl="http://127.0.0.1:"+port;
+ t.after(async()=>{await router.stop();for(const client of ws.clients) client.terminate();ws.close();app.close();db.close();rmSync(dir,{recursive:true,force:true})});
+ const live=db.createInvite({scope:"live",role:"viewer"}).invite;
+ const studio=db.createInvite({scope:"studio",role:"viewer"}).invite;
+ const token=await auth.signPreviewToken({mode:"preview",sub:"invite:"+studio.id});
+ const entry=await fetch(url+"/?__aloha_preview_token="+token,{redirect:"manual",headers:{"sec-fetch-dest":"iframe"}});
+ assert.equal(entry.status,303);
+ const draft=url+entry.headers.get("location");
+ assert.equal((await fetch(draft)).status,200);
+ const sid=await auth.signVisitorToken({accessMode:"invite",inviteId:live.id});
+ const visitor=new WebSocket(url.replace("http:","ws:"),{headers:{cookie:"aloha_visitor_sid="+sid}});
+ const preview=new WebSocket(draft.replace("http:","ws:"),{origin:"null"});
+ await Promise.all([once(visitor,"open"),once(preview,"open")]);
+ const close=async(client:InstanceType<typeof WebSocket>,id:string)=>{
+   const closed=once(client,"close",{signal:AbortSignal.timeout(3000)});
+   db.revokeInvite(id);
+   await closed;
+ };
+ await close(preview,studio.id);
+ assert.equal(visitor.readyState,WebSocket.OPEN);
+ assert.equal((await fetch(draft)).status,403);
+ const denied=new WebSocket(draft.replace("http:","ws:"),{origin:"null"});
+ assert.match((await once(denied,"error"))[0].message,/403/);
+ await close(visitor,live.id);
+});

@@ -4,6 +4,8 @@
 
 - Fix Chrome form submissions in the isolated preview when Studio and Live share a parent domain. Keep cookies separate by Studio session across navigation, JavaScript, HTMX and WebSocket requests.
 - Preserve partitioned cookies for cross-site previews, explicit credential opt-outs and the existing CSRF checks.
+- End existing invited connections on revocation or expiry and check the invitation before serving a draft.
+- Guide migration repairs to address small tap targets and obscured form controls at mobile widths.
 
 ## [0.21.1] - 2026-12-30
 

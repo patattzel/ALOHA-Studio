@@ -14,6 +14,9 @@ test("Large imports preserve owner decisions and focus each page on its source a
   const plan=migrationStages(checks);
   assert.deepEqual(plan.map(step=>step.page).filter(Boolean),paths);
   assert.equal(plan.length,paths.length+3);
+  assert.match(plan[0].instruction,/44px/);
+  assert.match(repairInstruction("Touch target too small: footer link",false),/44 by 44/);
+  assert.doesNotMatch(repairInstruction("Missing migration page",false),/44 by 44/);
   assert.equal(migrationStages([{...checks[0],gate:true},...checks]).length,0);
   const ref=paths.map((path,i)=>i+".astro\nRoute "+path+"\nCopy for "+i).join("\n\n")+"\n\nLayout.astro\nFooter";
   const prompt=migrationPrompt(ref,[{question:"Style?",answer:"Keep the font"}],[],true);
