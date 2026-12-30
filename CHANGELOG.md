@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.6] - 2026-12-30
+
+- In migrations with a mobile menu, test the opened links on a touch screen even when the project supplies its own browser journeys. Check that closing the menu hides the links again.
+- Guide the agent to use a single source of visibility for a collapsible panel and preserve line breaks in long headings without clipping text.
+
 ## [0.21.5] - 2026-12-30
 
 - Check newly authored offline Lua tests with the same syntax and safety policy as the release before locking them for repairs. Keep existing tests and the final release gate intact.

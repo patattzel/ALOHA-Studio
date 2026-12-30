@@ -17,6 +17,11 @@ export function migrationStages(checks: MigrationCheck[]) {
   if (paths.length < 4 || checks.some(c=>c.gate)) return [];
   const forms = new Set(checks.filter(c => c.form || c.trap || c.trapLabel || c.trapTiming).map(c => c.path));
   const timed = new Set(checks.filter(c => c.trapTiming).map(c => c.path));
+  const navigation = checks.some(check => check.menu) ? [
+    "Use one native mobile menu button with aria-controls and synchronized aria-expanded.",
+    "Use one visibility mechanism for its panel. With Alpine x-show, use x-cloak for initial loading and never a static hidden class or hidden attribute. Keep the desktop breakpoint separate.",
+    "At 375px a tap must reveal clickable links. A second tap must remove them from keyboard navigation."
+  ].join(" ") : "";
   const backend = [
     "Put validation, time comparison, and parameter binding into a small, pure lib/contact.lua module. Pass the current time and the database as function arguments. It must also work in standalone LuaJIT with no ngx, Lapis, application setup, global changes or runtime-only dependencies. Call these functions from app.lua.",
     "Wire approved forms to local POST handlers. Validate _csrf, fields, required consent and spam traps before any write or notification. Preserve input on errors. Confirm only a successful save.",
@@ -51,7 +56,7 @@ export function migrationStages(checks: MigrationCheck[]) {
     ["Checking site coverage", "Read app.lua and all views. Complete missing routes, assets, metadata, navigation and 404 handling. "+journeys]
   ];
   const steps = [
-    ["Building shared layout", "Implement shared files ONLY: app.lua GET routes (list below), 404 handling, reusable metadata (use the request origin and supplied site settings, never process environment or secrets), layout, responsive navigation and CSS. Remove starter content and fix overlapping mobile links. At 320–768px give standalone actions, header and footer links, menu toggles and checkbox labels at least 44px of clickable height and width. Use inline-flex with wrapping where appropriate. Keep the header in normal flow (no sticky or fixed positioning) so it never covers breadcrumbs, anchors or form controls on long pages. Hide collapsed mobile navigation with display:none across mobile breakpoints, including its links. Verify that opening the menu restores the links and closing removes them from keyboard navigation. Use render names matching the per-page filenames. Leave page templates, storage and tests to the following turns."],
+    ["Building shared layout", "Implement shared files ONLY: app.lua GET routes (list below), 404 handling, reusable metadata (use the request origin and supplied site settings, never process environment or secrets), layout, responsive navigation and CSS. Remove starter content and fix overlapping mobile links. At 320–768px give standalone actions, header and footer links, menu toggles and checkbox labels at least 44px of clickable height and width. Use inline-flex with wrapping where appropriate. Keep the header in normal flow (no sticky or fixed positioning) so it never covers breadcrumbs, anchors or form controls on long pages. Hide collapsed mobile navigation with display:none so it is excluded from keyboard navigation. Allow grid and flex children to shrink with min-width:0. Use the document language, responsive type and natural hyphenation for long headings without clipping or splitting off single letters. "+navigation+" Use render names matching the per-page filenames. Leave page templates, storage and tests to the following turns."],
     ...paths.map((path,i)=>["Building page "+(i+1)+"/"+paths.length+" "+path,
       "Implement ONLY the complete page for "+path+". Read app.lua and layout first. Write its full view and necessary page metadata. Verify routes and assets. Preserve shared interfaces and all other pages. Keep form controls, _csrf, field errors and stable selectors. Leave storage and tests to later turns." +
       (timed.has(path) ? " After the empty offscreen trap render an enabled hidden form_start with fresh server epoch milliseconds." : "")]),

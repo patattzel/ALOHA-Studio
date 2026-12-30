@@ -28,6 +28,13 @@ test("Large imports preserve owner decisions and focus each page on its source a
   assert.match(repairInstruction("same",true),/Switch approach/);
 });
 
+test("Only detected menus get specific guidance on synchronizing the panel and its controls",()=>{
+  const steps=migrationStages([{...checks[0],menu:true},...checks.slice(1)]);
+  assert.match(steps[0].instruction,/aria-controls.*aria-expanded.*x-show.*never a static hidden class.*375px.*clickable links/);
+  assert.ok(steps.slice(1).every(step=>!step.instruction.includes("x-show")));
+  assert.doesNotMatch(migrationStages(checks)[0].instruction,/x-show/);
+});
+
 test("The preflight reports every unavailable page without following redirects",async()=>{
   const dir=mkdtempSync(join(tmpdir(),"preflight-"));
   const socket=join(dir,"test.sock");

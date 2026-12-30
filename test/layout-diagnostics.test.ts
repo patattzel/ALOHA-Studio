@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -26,6 +26,31 @@ async function journey(html: string, plan: object, checks: object[] = [], destin
     rmSync(root, {recursive:true, force:true});
   }
 }
+
+test("Migration menus must actually show and hide links despite explicit journeys", {timeout:60000}, async () => {
+  const alpine = readFileSync(resolve("vendor/static/alpine.min.js"), "utf8");
+  const run = (panelClass:string, show="open") => journey("<main>Home</main>", {visible:"main"},
+    [{path:"/next",schemas:[],menu:true}], `
+      <style>.hidden { display:none } @media(min-width:768px) { header button { display:none } }</style>
+      <header x-data="{ open: false }">
+        <form><button aria-controls="secret-menu" aria-expanded="false">Submit</button></form>
+        <button type="button" aria-controls="secret-menu"
+          :aria-expanded="open" @click="open = !open">Menu</button>
+        <nav id="secret-menu" class="${panelClass}" x-show="${show}">
+          ${'<a href="/secret">Private destination</a>'.repeat(6)}
+        </nav>
+      </header>
+      <script>${alpine}</script>`);
+  await assert.rejects(run("hidden"), (error:any) => {
+    assert.match(error.stderr, /375px mobile menu: opening.*links.*hidden.*x-show/);
+    assert.doesNotMatch(error.stderr, /secret|Private destination|Call log/);
+    return true;
+  });
+  await assert.rejects(run("", "true"), /375px mobile menu: closing.*links/);
+  assert.match((await run("")).stdout, /PASS 375px mobile menu open and close/);
+  await assert.rejects(journey('<header><a href="/" style="display:block;height:44px">Logo</a><a href="/secret" hidden>Secret</a></header>', {},
+    [{path:"/",schemas:[],menu:true}]), /375px mobile menu: show navigation links directly/);
+});
 
 test("Journey diagnostics retain initial and destination layout defects after an ambiguous tap", async () => {
   const initial = `

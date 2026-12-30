@@ -617,7 +617,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
       <header hidden><span class="brand">Festival</span><a href="/shows">Shows</a></header>
       ${req.url === "/overflow" ? '<button id="nav" style="position:absolute;left:360px">Menu</button><div style="overflow-x:auto"><table><tr><th>Title</th></tr></table></div>' : ""}
       <main><h1 class="brand">Festival</h1>
-      <a href="/shows">All shows</a>
+      <nav><a href="/shows">All shows</a></nav>
       <span hidden class="detail">Evening programme</span>
       ${req.url === "/shows" ? '<h2 class="detail">Evening programme</h2>' : ''}
       <button>Book</button><button>Cancel</button><span hidden>Hidden only</span></main>

@@ -337,6 +337,73 @@ function safeReason(error) {
   return "Browser action failed";
 }
 
+// Explicit journeys can bypass the mobile menu entirely. Rehearse only the
+// reviewed route, in a fresh session, with no requests allowed during taps.
+async function rehearseMenu(path) {
+  const context = await browser.newContext({
+    viewport:{width:375,height:800}, hasTouch:true, reducedMotion:"reduce",
+    serviceWorkers:"block", acceptDownloads:false
+  });
+  let failure = "load the mobile navigation";
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(2200);
+    let loading = true;
+    await context.routeWebSocket("**/*", ws => ws.close());
+    await context.route("**/*", route => {
+      const req = route.request();
+      const asset = ["script","stylesheet","image","font"].includes(req.resourceType());
+      const document = req.resourceType() === "document" && req.url() === origin + path;
+      return loading && req.method() === "GET" && (document || asset) && req.frame() === page.mainFrame()
+        ? serve(route).catch(() => route.abort()) : route.abort();
+    });
+    const response = await page.goto(origin + path, {timeout:5500});
+    loading = false;
+    if (!response?.ok()) throw Error();
+    // Keep the exact element handle. Never turn an app-provided ID into a
+    // selector, follow a destination, or activate a submit or unrelated button.
+    const toggle = (await page.evaluateHandle(() => [...document.querySelectorAll(
+      'header button[aria-controls][aria-expanded="false"],nav button[aria-controls][aria-expanded="false"]'
+    )].find(button => {
+      if (button.form || button.disabled || button.closest("form,a,[inert],[aria-hidden=true]") ||
+          !button.checkVisibility({opacityProperty:true, visibilityProperty:true})) return false;
+      const panel = document.getElementById(button.getAttribute("aria-controls"));
+      return panel && !panel.contains(button) && panel.querySelector("a[href]") &&
+        (panel.matches('nav,[role=navigation]') || panel.querySelector('nav,[role=navigation]') ||
+          /menu|menü|navigation|nav/i.test([button.id,button.getAttribute("aria-label"),panel.id].join(" ")));
+    }))).asElement();
+    const id = await toggle?.getAttribute("aria-controls");
+    for (const open of toggle ? [true,false] : [true]) {
+      if (toggle) {
+        failure = open ? "make the menu toggle tappable" : "keep the menu toggle tappable to close it";
+        await toggle.tap();
+        failure = open
+          ? "opening must show the controlled links and set aria-expanded=true. Remove conflicting static hidden classes when using x-show"
+          : "closing must hide the controlled links and reset aria-expanded=false";
+      } else failure = "show navigation links directly or provide a working menu toggle with aria-controls and aria-expanded";
+      await page.waitForFunction(({toggle, id, open}) => {
+        if (toggle && toggle.getAttribute("aria-expanded") !== String(open)) return false;
+        const links = toggle ? document.getElementById(id)?.querySelectorAll("a[href]") ?? []
+          : document.querySelectorAll('nav a[href],header a[href],[role=navigation] a[href]');
+        const visible = [...links].some(link => {
+          // A brand link back to this page does not replace missing navigation.
+          if (!toggle && link.origin === location.origin &&
+              link.pathname.replace(/\/$/,"") === location.pathname.replace(/\/$/,"") &&
+              link.search === location.search && !link.hash) return false;
+          const box = link.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && box.right > 0 && box.left < innerWidth && box.bottom > 0 &&
+            (!open || !link.closest("[inert],[aria-hidden=true]")) &&
+            link.checkVisibility({opacityProperty:true, visibilityProperty:true});
+        });
+        return visible === open;
+      }, {toggle,id,open});
+    }
+    console.log(toggle ? "PASS 375px mobile menu open and close" : "PASS 375px direct navigation", path);
+  } catch {
+    return "375px mobile menu: " + failure;
+  } finally { await context.close(); }
+}
+
 // This check submits two synthetic values only to the disposable test app.
 // Never navigate to a URL supplied by the model outside the guarded socket,
 // run page scripts, take screenshots or print the code or browser diagnostics.
@@ -717,6 +784,10 @@ try {
             failures.push("mobile menu button also visible at desktop width");
           return failures;
         },check);
+        if (check.menu) {
+          const problem = await rehearseMenu(check.path);
+          if (problem) missing.push(problem);
+        }
         if (check.scrollTable) {
           await page.setViewportSize({width:375,height:800});
           const overflow = await page.evaluate(measureLayout, true);
