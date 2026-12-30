@@ -82,6 +82,16 @@ export type OrchestratorBroadcaster = (event: Record<string, unknown>) => void;
 
 export class AgentOrchestrator {
   private migrationChecks?: AgentRunInput["migrationChecks"];
+  // Keep the private comparison plan in memory only. Never send its rehearsal
+  // code to another project, or apply checks to a manually replaced draft.
+  private retained?: { tree: string; checks: NonNullable<AgentRunInput["migrationChecks"]> };
+  private async retainedChecks() {
+    const saved = this.retained;
+    if (!saved) return;
+    if (await this.deps.timeMachine.matchesReport(saved.tree)) return saved.checks;
+    this.retained = undefined;
+  }
+
   currentMigrationChecks() { return this.migrationChecks; }
   private progress?: {
     lines:{at:number;text:string}[]; id:string; stage:string; repair?:{attempt:number;limit:number;reason:string}; written:boolean; activity:number; typical?:number; steps?:AcpActivity["steps"];
@@ -311,7 +321,12 @@ export class AgentOrchestrator {
         if (latest.tree !== "draft") return this.repairDraft(new CheckFailure(latest.summary));
       }
       try {
-        await this.deps.timeMachine.testWorkspace(this.deps.getSiteConfig().safeMode);
+        this.migrationChecks = await this.retainedChecks();
+        try {
+          await this.deps.timeMachine.testWorkspace(this.deps.getSiteConfig().safeMode);
+        } finally {
+          this.migrationChecks = undefined;
+        }
         return "Draft passed. No changes made.";
       } catch (error) {
         if (!repair || !(error instanceof CheckFailure || error instanceof LuaGateBlockedError)) throw error;
@@ -489,6 +504,7 @@ export class AgentOrchestrator {
     const timing = (start:number) => ((performance.now()-start)/1000).toFixed(1)+"s";
     let initiallyClean = false;
     let keepDraft = false;
+    let resuming = false;
     try {
       initiallyClean = !await this.deps.timeMachine.hasWorkspaceChanges();
       const repoDir = this.deps.timeMachine.options.appRepoDir;
@@ -497,7 +513,10 @@ export class AgentOrchestrator {
 
       // Views can reload while the agent is editing. Reverify the files before checks too.
       if (input.migrationMedia?.length) installMedia(repoDir, input.migrationMedia);
-      this.migrationChecks = input.migrationChecks;
+      const previous = !initiallyClean && !input.migration && input.trigger === "user-prompt"
+        ? await this.retainedChecks() : undefined;
+      resuming = !!previous;
+      this.migrationChecks = previous ?? input.migrationChecks;
       const interactive = input.trigger === "user-prompt";
       const acp = agentConfig.adapter === "antigravity" || agentConfig.adapter === "acp";
       files = prepareFiles(input.attachments ?? [], acp || agentConfig.adapter === "direct-llm" || agentConfig.adapter === "claude-code", this.deps.attachmentRoot);
@@ -808,9 +827,14 @@ export class AgentOrchestrator {
         if (frozenTests !== undefined && frozenTests !== await this.deps.timeMachine.testDefinitions()) {
           throw Error("Repair changed the tests. Release blocked.");
         }
-        if (input.trigger !== "user-prompt" || input.insights==="edit") {
+        if (input.trigger !== "user-prompt" || input.insights==="edit" || (initiallyClean && acp)) {
           if (!(await this.deps.timeMachine.hasWorkspaceChanges())) {
             if (input.trigger === "self-heal") throw new Error("Repair produced no code change.");
+            if (input.trigger === "user-prompt" && !input.insights) {
+              if (frozenTests !== undefined) throw Error("Repair produced no code change.");
+              summaryText = "No files changed. No version was saved." +
+                (summaryText === "Applied your requested updates." ? "" : "\n" + summaryText);
+            }
             this.deps.eventsDb.finishAgentRun(run.id, "completed", recordedCostUsd);
             this.emitBudget(config);
             this.appendCoordinationLog(`END run=${run.id} unchanged`);
@@ -837,7 +861,7 @@ export class AgentOrchestrator {
             trigger: input.trigger,
             costUsd: recordedCostUsd,
             safeMode: config.safeMode,
-            publishMode: partial || input.draftOnly || config.publishMode === "safe" ? "safe" : this.deps.getSiteConfig().publishMode
+            publishMode: resuming || partial || input.draftOnly || config.publishMode === "safe" ? "safe" : this.deps.getSiteConfig().publishMode
           });
           if (interactive && agentConfig.adapter === "antigravity") {
             this.emitCard(run.id,"gate","Checks and save in "+timing(checksStarted),"Total to checkpoint, "+timing(began));
@@ -847,11 +871,12 @@ export class AgentOrchestrator {
           if (!(error instanceof CheckFailure || error instanceof LuaGateBlockedError) || partial || attempt >= repairLimit) {
             // Only retain the exact draft that passed the code gate and failed a release check.
             // Never treat an untested edit, a security rejection or an agent failure as a checked draft.
-            if (input.migration && input.draftOnly && initiallyClean && error instanceof CheckFailure &&
+            if ((resuming || (input.migration && input.draftOnly && initiallyClean)) && error instanceof CheckFailure &&
                 this.deps.getSiteConfig().publishMode === "safe") {
               const failed = this.deps.quality.latest();
               if (failed && !failed.passed && failed.repairable && /^[a-f0-9]{40}$/.test(failed.tree)) {
                 await this.deps.timeMachine.assertDraftUnchanged(failed.tree);
+                this.retained = this.migrationChecks?.length ? {tree: failed.tree, checks: this.migrationChecks} : undefined;
                 keepDraft = true;
               }
             }
@@ -892,6 +917,7 @@ export class AgentOrchestrator {
         summary: summaryText
       });
 
+      this.retained = undefined;
       if (!partial && !input.insights && this.onCheckpointCreated && input.trigger !== "auto-review") {
         this.onCheckpointCreated(checkpoint);
       }

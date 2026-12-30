@@ -254,6 +254,7 @@ test("A stalled chat with valid changes saves a checked draft even in Instant Li
     platform.eventsDb.saveSiteConfig(cfg);
     let called = false;
     t.mock.method(LocalDirectRuntimeBackend.prototype,"runAcpTask",async (spec:import("../src/server/runtime/launcher.js").RuntimeAcpSpec)=>{
+      if (called) return {exitCode:0,assistantText:"",rawLog:""};
       assert.equal(spec.idleMs,600000);
       assert.deepEqual(spec.referenceImages,["design"]);
       spec.onActivity!({kind:"tool"});
@@ -275,6 +276,11 @@ test("A stalled chat with valid changes saves a checked draft even in Instant Li
     assert.equal(result.checkpoint?.isPublished,false);
     assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha,live);
     assert.equal(platform.orchestrator.getProgress("chat:abc"),undefined);
+    const unchanged = await platform.orchestrator.enqueueRun({...input,requestId:"chat:no-edit"});
+    assert.ok(unchanged.ok,unchanged.errorMessage);
+    assert.equal(unchanged.checkpoint,undefined);
+    assert.match(unchanged.summary,/No files changed/);
+    assert.equal(platform.eventsDb.getSiteConfig()!.publishedCommitSha,live);
   } finally {
     await platform.stop();
     rmSync(root,{recursive:true,force:true});

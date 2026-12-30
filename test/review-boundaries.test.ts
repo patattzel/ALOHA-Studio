@@ -49,6 +49,40 @@ test("Studio issues a tab proof only on a document, authorizes the owner explici
  }),[64,200,403,false]);
 });
 
+test("Private HTTPS forms retain their preview on local OpenResty redirects only", async t=>{
+ const dir=mkdtempSync(join(tmpdir(),"preview-post-")),socket=join(dir,"sock");
+ const db=new EventsDb(":memory:");
+ const origin="https://private.example";
+ const auth=new StudioAuth({studioOrigin:origin,sessionSecret:"test-secret-0123456789abcdef"});
+ const token=await auth.signPreviewToken({mode:"preview"});
+ const cfg={siteName:"Fixture",accessMode:"only_me",studioOriginUrl:origin,liveOriginUrl:origin} as SiteConfig;
+ const upstream=http.createServer((req,res)=>{
+   const url=req.url==="/local" ? "http://private.example/?saved=1#map" :
+     req.url==="/relative" ? "/?error=1" :
+     req.url==="/auth-test" ? "http://private.example/auth/login" : "https://outside.example/";
+   res.writeHead(302,{"Location":url,"Content-Type":req.url==="/local"?"text/html":"text/plain"});
+   res.end();
+ });
+ await new Promise<void>(resolve=>upstream.listen(socket,resolve));
+ const router=new AppRouterServer({host:"127.0.0.1",port:0,getSiteConfig:()=>cfg,eventsDb:db,previewSocketPath:socket,getLiveSocketPath:()=>socket,studioAuth:auth} as never);
+ const {port}=await router.start();
+ t.after(async()=>{await router.stop();db.close();upstream.close();rmSync(dir,{recursive:true,force:true})});
+ const request=(path:string,method:string)=>new Promise<string>((resolve,reject)=>{
+   http.request({host:"127.0.0.1",port,path,method,headers:{host:"private.example","sec-fetch-dest":"iframe"}},res=>{
+     res.resume();
+     resolve(res.headers.location||"");
+   }).on("error",reject).end();
+ });
+ const init=await request("/?__aloha_preview_token="+token,"GET");
+ const id=new URL(init,origin).searchParams.get("__aloha_draft");
+ assert.ok(id);
+ const post=(path:string)=>request(path+"?__aloha_draft="+id,"POST");
+ assert.equal(await post("/local"),origin+"/?saved=1&__aloha_draft="+id+"#map");
+ assert.equal(await post("/relative"),origin+"/?error=1&__aloha_draft="+id);
+ assert.equal(await post("/external"),"https://outside.example/");
+ assert.equal(await post("/auth-test"),origin+"/auth/login");
+});
+
 test("Draft frame is opaque, can still load private assets, change pages, and call the picker",async t=>{
  const dir=mkdtempSync(join(tmpdir(),"app-review-")), socket=join(dir,"sock");
  const db=new EventsDb(":memory:");

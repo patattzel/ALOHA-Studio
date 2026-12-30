@@ -593,11 +593,19 @@ try {
         },check);
         if (check.scrollTable) {
           await page.setViewportSize({width:375,height:800});
+          const width = await page.evaluate(()=>document.documentElement.scrollWidth);
+          if (width > 375) {
+            const offender = await page.evaluate(()=> {
+              const el = [...document.querySelectorAll("body *")].find(e=>!e.closest("table") && e.getBoundingClientRect().right>375);
+              return el ? el.tagName.toLowerCase() + (el.id ? "#" + el.id.replace(/[^a-zA-Z0-9_-]/g,"").slice(0,45) : "") : "";
+            });
+            missing.push("375px horizontal overflow " + width + "px with images disabled. Check " + (offender || "page layout") + " and reserve space for images.");
+          }
           const kept = await page.evaluate(()=>[...document.querySelectorAll("table")].some(t=>{
             const box=t.parentElement, cell=t.querySelector("th,td");
             return box && cell && /^(auto|scroll)$/.test(getComputedStyle(box).overflowX) &&
               getComputedStyle(t).tableLayout!=="fixed" && getComputedStyle(cell).wordBreak!=="break-all" &&
-              parseFloat(getComputedStyle(cell).fontSize)>=14 && document.documentElement.scrollWidth<=375;
+              parseFloat(getComputedStyle(cell).fontSize)>=14;
           }));
           await page.setViewportSize({width:1366,height:844});
           if (!kept) missing.push("restore locally scrollable mobile table, auto layout and normal cell type");

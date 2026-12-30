@@ -125,3 +125,7 @@ Missing tables are created in preview. Existing schemas must match. Repeated ide
 ### When the agent leaves the starter unchanged
 
 Connected Antigravity uses its project file tools in chat. Terminal commands from older guides are for interactive sessions. Studio runs its own checks. To inspect the result, use the preview route field to move between the imported pages. When a new import starts on a clean draft and the agent leaves only the supplied media, Studio stops before running repairs or saving a version. Check the account connection and retry. If a previous attempt left an unfinished draft, review it and save or restore the desired starting version first.
+
+### Checking forms in a private draft
+
+Verify an invalid submission and a valid one, including the page after each redirect. Local form redirects stay in the private preview behind HTTPS proxies. Check the saved row under **Data & Mail → Tables → Preview**. A nullable SQL field needs a literal SQL `NULL` or an explicit `db.NULL` parameter. A Lua `nil` can leave a placeholder without a value.

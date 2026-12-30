@@ -321,6 +321,7 @@ test(
       assert.ok(brief.startsWith("Migrate the approved parts"));
       assert.match(brief, /static og:site_name/);
       assert.match(brief, /Faithful migration/);
+      assert.match(brief, /db.NULL.*Never pass Lua nil/);
       assert.doesNotMatch(brief, /player\.vimeo\.com|1234567|approved player/);
       assert.match(brief, /notify_contact\("team@example.invalid"\)/);
       assert.ok(brief.includes("https://help.example.org/tips") && !brief.includes("ignored.example.org"));
@@ -384,7 +385,8 @@ test(
       assert.ok(!existsSync(join(repo,extra.url)));
       assert.ok(!(await timeMachine.hasWorkspaceChanges()));
       suffix = "<p>Updated</p>";
-      const kept = await orchestrator.enqueueRun({trigger:"user-prompt",migration:true,requestId:id,
+      const comparison = [{path:"/",schemas:["WebSite"]}];
+      const kept = await orchestrator.enqueueRun({trigger:"user-prompt",migration:true,requestId:id,migrationChecks:comparison,
         prompt:"Migrate a project",draftOnly:true,migrationMedia:[extra]});
       assert.equal(kept.ok,false);
       assert.match(kept.errorMessage!,/^Draft kept in preview. Database check failed/);
@@ -395,6 +397,31 @@ test(
       assert.ok(existsSync(join(repo,extra.url)) && !existsSync(join(published,extra.url)));
       assert.ok(await timeMachine.hasWorkspaceChanges());
       assert.equal(project,"Petals");
+      assert.equal(orchestrator.currentMigrationChecks(),undefined);
+      let comparisons = 0;
+      timeMachine.options.checkRelease = async () => {
+        comparisons++;
+        assert.deepEqual(orchestrator.currentMigrationChecks(),comparison);
+      };
+      await orchestrator.testDraft(false);
+      assert.equal(orchestrator.currentMigrationChecks(),undefined);
+      suffix = "<p>Repaired</p>";
+      await orchestrator.testDraft(true,false,"stale").then(
+        ()=>assert.fail("stale repair accepted"), e=>assert.match(e.message,/changed/));
+      let repair = false;
+      timeMachine.options.checkRelease = async (_dir,tree) => {
+        lastTree = tree;
+        comparisons++;
+        assert.deepEqual(orchestrator.currentMigrationChecks(),comparison);
+        if (!repair) { repair = true; throw new CheckFailure("UI checks failed"); }
+      };
+      await orchestrator.testDraft(true);
+      assert.equal(comparisons,3);
+      assert.equal(orchestrator.currentMigrationChecks(),undefined);
+      timeMachine.options.checkRelease = async () => {
+        assert.equal(orchestrator.currentMigrationChecks(),undefined);
+      };
+      await orchestrator.testDraft(false);
     } finally {
       await browser.close();
       if (origin) await server.stop();
@@ -588,6 +615,7 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
       <style>a,button{display:inline-block;padding:16px;min-height:44px}</style>
       <meta name="robots" content="index, follow"><script type="application/ld+json">${req.url === '/empty' ? '' : '{"@type":"WebSite"}'}</script>
       <header hidden><span class="brand">Festival</span><a href="/shows">Shows</a></header>
+      ${req.url === "/overflow" ? '<button id="nav" style="position:absolute;left:360px">Menu</button><div style="overflow-x:auto"><table><tr><th>Title</th></tr></table></div>' : ""}
       <main><h1 class="brand">Festival</h1>
       <a href="/shows">All shows</a>
       <span hidden class="detail">Evening programme</span>
@@ -619,6 +647,8 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
     await assert.rejects(run({text:"Festival"},[{path:"/empty",schemas:["WebSite"]}]), /empty JSON-LD/);
     await assert.rejects(run({text:"Festival"},[{path:"/",schemas:["WebSite"],schemaShape:["headline=page title","image=URL string","about=Service","makesOffer=array"],scrollTable:true,footerSpacing:["pt-8"],trapLabel:"Website",player:true,inheritHeading:["E-Mail"]}]),
       /headline.*image.*about.*makesOffer.*footer spacing.*h3 color.*trap label.*load button.*table/);
+    await assert.rejects(run({text:"Festival"},[{path:"/overflow",schemas:["WebSite"],scrollTable:true}]),
+      e=>e instanceof Error && /375px horizontal overflow.*button#nav/.test(e.message) && !e.message.includes("restore locally scrollable"));
     await assert.rejects(run({ steps: [{ click: "button" }] }), /strict mode violation/);
     await assert.rejects(run({ steps: [{ text: "Hidden only" }] }), /Timeout.*exceeded/);
   } finally {

@@ -60,6 +60,10 @@ Use `{{member}}` or `{{admin}}` with `{{password}}` only for standard ALOHA auth
 
 ## Comparing a ZIP with rendered pages
 
+When a proxy times out during a test, Studio follows the running job instead of submitting another request. A connected ACP session that starts from a clean draft and leaves the files unchanged no longer creates an empty version.
+
+After a failed import in Safe Preview, **Test draft**, **Fix with AI** and a follow-up chat edit reuse the source checks for the same retained draft. The comparison stays in memory until the next successful save, a different draft or a Studio restart. Reimport the archive to repeat the full comparison after a restart. A page that extends beyond 375 pixels without images now reports the first overhanging element separately from the table check.
+
 For a faithful import with matching source references and selected files, the launcher sends the comparison plan only to the browser checker. Studio requires confirmation of the planned route count before accepting the result. A screenshot alone cannot show whether structured data is present. Empty JSON-LD elements fail the comparison. A visual review failure now includes the screen width when available. See the activity log for more detail.
 
 ## SQL fixtures after form journeys
