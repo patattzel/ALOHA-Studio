@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.1] - 2026-12-30
+
+- Keep draft sign-in and form protection working for JavaScript and HTMX requests in the isolated Cloudron preview. Explicit cookie opt-outs remain in effect.
+- Give larger browser test suites more time on each database, up to five minutes per run.
+- Refresh the result while checks are running, including after a temporary connection failure. Repair requests are never repeated automatically.
+
 ## [0.21.0] - 2026-12-30
 
 - Restrict database and mail administration to Studio administrators. Keep editor changes in Preview, isolate standalone login from incoming proxy headers, and harden the runtime and project file boundaries.

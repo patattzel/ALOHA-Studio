@@ -1,5 +1,5 @@
 import type { CheckStatus, Report } from "../shared/quality.js";
-import { requestJson, studioApi } from "./api.js";
+import { ApiError, requestJson, studioApi } from "./api.js";
 import { icon } from "./icons.js";
 import { renderReport } from "./quality.js";
 
@@ -39,54 +39,83 @@ export const testsPane = `
 
 export class WorkspaceChecks {
   private status: CheckStatus = { phase: "idle" };
-  private request = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private reading?: Promise<void>;
+  private changed = false;
+  private unavailable = false;
   private pending?: Action;
   private problem = "";
 
   constructor(private esc: Escape, private open: () => void) {}
 
+  private get running() {
+    return this.status.phase === "running";
+  }
+
   async refresh() {
-    const request = ++this.request;
+    clearTimeout(this.timer);
     if (!document.getElementById("quality-report")) return;
-    try {
-      const next = await requestJson<CheckStatus>("/api/quality/status");
-      if (request !== this.request) return;
-      if (next.date !== this.status.date) this.problem = "";
-      this.status = next;
-    } catch {
-      if (request !== this.request) return;
-      this.status = { phase: "idle" };
-      this.problem = "Could not load test status. Reconnect and try again.";
+    if (this.reading) {
+      // An event can arrive after the server sampled the current status.
+      // Coalesce these events into one follow-up rather than racing reads.
+      this.changed = true;
+      return this.reading;
     }
-    this.paint();
-    return this.status.phase;
+    this.reading = this.readStatus();
+    return this.reading;
+  }
+
+  private async readStatus() {
+    try {
+      while (true) {
+        this.changed = false;
+        let retry = false;
+        try {
+          const next = await requestJson<CheckStatus>("/api/quality/status", { signal: AbortSignal.timeout(15_000) });
+          if (next.date !== this.status.date) this.problem = "";
+          this.status = next;
+          this.unavailable = false;
+          retry = next.phase === "running";
+        } catch (e) {
+          // Keep the last known phase so a connection drop cannot enable a second repair.
+          this.unavailable = true;
+          retry = !(e instanceof ApiError && [401, 403, 404].includes(e.status));
+        }
+        if (!document.getElementById("quality-report")) return;
+        if (this.changed) continue;
+        this.paint();
+        if (retry) this.timer = setTimeout(() => void this.refresh(), 3000);
+        return;
+      }
+    } finally {
+      this.reading = undefined;
+    }
   }
 
   async run(action: Action) {
-    if (this.pending || this.status.phase === "running") return;
+    if (this.pending || this.running || this.unavailable) return;
     if (action === "repair" && !this.status.repairable) return;
     this.pending = action;
     this.problem = "";
     this.open();
     this.paint();
+    let error = "";
     try {
       await studioApi.testDraft(action === "repair", action === "repair" ? this.status.date : undefined);
     } catch (e) {
-      const phase = await this.refresh();
-      const msg = e instanceof Error ? e.message : "Could not complete checks.";
-      // The proxy can close the POST while the server is still checking.
-      // Follow the authoritative status without submitting a second repair.
-      if (phase === "running") return;
-      if (this.status.detail !== msg.slice(0, 220)) this.problem = msg;
+      error = e instanceof Error ? e.message : "Could not complete checks.";
     } finally {
-      this.pending = undefined;
+      // A timed-out POST can still be running. Only repeat the status GET.
       await this.refresh();
+      this.pending = undefined;
+      if (error && !this.running && this.status.detail !== error.slice(0, 220)) this.problem = error;
+      this.paint();
     }
   }
 
   paint() {
     const s = this.status;
-    const busy = !!this.pending || s.phase === "running";
+    const busy = !!this.pending || this.running;
     const phase = busy ? "running" : s.phase;
     const headline = this.pending === "repair" ? "Checking and repairing…" : busy ? titles.running : describe(s);
     const glyph = icon(busy ? "refresh" : phase === "failed" ? "alert-triangle" : phase === "passed" ? "check" : "clock", 16);
@@ -97,14 +126,14 @@ export class WorkspaceChecks {
       mobile.setAttribute("aria-label", "Tests, " + headline);
     }
     document.querySelectorAll<HTMLButtonElement>('[data-check="test"]').forEach(b => {
-      b.disabled = busy;
+      b.disabled = busy || this.unavailable;
       b.onclick = () => void this.run("test");
     });
     const panel = document.getElementById("quality-report");
     if (!panel) return;
     const bar = document.getElementById("tests-bar")!;
     const summary = panel.querySelector<HTMLElement>(".tests-summary")!;
-    const repair = !busy && s.repairable
+    const repair = !busy && !this.unavailable && s.repairable
       ? `<button type="button" class="btn btn-primary" data-check="repair">${icon("sparkles", 15)} Fix with AI</button>`
       : "";
     const label = `<span class="test-outcome">${glyph}<span>${this.esc(headline)}</span></span>`;
@@ -116,7 +145,7 @@ export class WorkspaceChecks {
       root.querySelector<HTMLButtonElement>("[data-check=repair]")?.addEventListener("click", () => void this.run("repair"));
     }
     const notice = panel.querySelector<HTMLElement>(".tests-notice")!;
-    notice.textContent = this.problem;
+    notice.textContent = this.unavailable ? "Could not load test status. Reconnect and try again." : this.problem;
     const results = panel.querySelector<HTMLElement>("[data-results]")!;
     if (!s.date || busy) {
       delete results.dataset.date;

@@ -140,7 +140,12 @@ test("Split preview transfers persona once, isolates cookies, constrains CSP and
   assert.ok(page.body.includes(live + "/next" + grant));
   assert.ok(!page.body.includes(token));
   assert.equal((await request("/" + grant, { origin: "https://other.invalid" })).headers["access-control-allow-origin"], undefined);
-  assert.equal((await request("/check" + grant, { origin: "null" }, "OPTIONS")).status, 204);
+  const cors = { origin: "null", "sec-fetch-mode": "cors" };
+  const preflight = await request("/check" + grant, cors, "OPTIONS");
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers["access-control-allow-credentials"], "true");
+  assert.equal((await request("/check" + grant, cors)).headers["access-control-allow-credentials"], "true");
+  assert.equal((await request("/check" + grant, { ...cors, origin:"https://other.invalid" })).headers["access-control-allow-credentials"], undefined);
   for (const method of ["POST", "WS"]) {
     const result = await request("/check" + grant, { origin: "null", cookie, referer: live + "/" + grant }, method);
     assert.deepEqual(JSON.parse(result.body), { url: "/check", cookie: "aloha_app_sid=sample-session", persona: "member" });

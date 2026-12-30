@@ -42,6 +42,12 @@ import { TimeMachine, WorkspaceChanged } from "./versioning/time-machine.js";
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
+// Each saved journey runs at six widths on each database. Budget each Firefox
+// invocation separately, within the launcher's five-minute task limit.
+export function firefoxTimeoutMs({ flows }: Pick<Report, "flows">) {
+  return Math.min(300_000, 120_000 + Math.max(0, flows.length - 3) * 20_000);
+}
+
 export interface AlohaPlatformOptions {
   dataDir?: string;
   runDir?: string;
@@ -508,14 +514,15 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     const checks = !baseline && activeAgent?.currentMigrationChecks();
     if (checks && checks.length) uiEnv.ALOHA_IMPORT_CHECKS = JSON.stringify(checks);
     if (process.env.PLAYWRIGHT_BROWSERS_PATH) uiEnv.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    const timeoutMs = firefoxTimeoutMs(record);
     const result = await runtimeBackend.runShortTask({
       command: join(REPO_ROOT, "scripts", "aloha-ui.mjs"),
       args: [socketPath, "--review"],
       cwd: root,
       env: uiEnv,
-      timeoutMs: 120_000
+      timeoutMs
     });
-    if (result.timedOut) throw Error("Firefox checks timed out. Live version unchanged.");
+    if (result.timedOut) throw Error(`Firefox checks timed out after ${timeoutMs / 1000}s. Live version unchanged.`);
     const lines = result.stdout.trimEnd().split("\n");
     const output = lines.pop();
     if (output?.startsWith("ALOHA_EVIDENCE=")) {

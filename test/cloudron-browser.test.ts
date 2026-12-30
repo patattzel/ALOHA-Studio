@@ -124,6 +124,26 @@ test("Cloudron HTTPS browser keeps Studio, preview and visitor sessions separate
   const heading = frame.locator("h1");
   assert.equal(await heading.evaluate(() => (window as any).early), "draft");
   assert.equal(await heading.evaluate(async () => (await fetch(new Request("/api/read"))).text()), "draft");
+  // Opaque frames treat their own app as cross-origin. Form POSTs and HTMX
+  // must still receive the isolated draft cookie, unless explicitly omitted.
+  const post = await heading.evaluate(async () => {
+    const statuses = [];
+    for (const credentials of ["same-origin", "omit"] as const) {
+      statuses.push((await fetch("/send", {
+        method:"POST", headers:{"X-CSRF-Token":"example"}, body:"test=1", credentials
+      })).status);
+    }
+    const xhr = await new Promise<number>((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", "/send");
+      x.setRequestHeader("HX-Request", "true");
+      x.onload = () => resolve(x.status);
+      x.onerror = () => reject(Error("Draft POST failed"));
+      x.send("test=1");
+    });
+    return [...statuses, xhr];
+  });
+  assert.deepEqual(post,[200,403,200]);
   const fragment = await heading.evaluate(() => new Promise<string[]>((resolve,reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("GET", "/auth/read");

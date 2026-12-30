@@ -120,6 +120,10 @@ function buildPreviewScript(studioOrigin: string, split = false, expired = false
       var url = draftUrl(isRequest ? input.url : input);
       if (!url) return nativeFetch.apply(this, arguments);
       var req = isRequest ? new Request(url, input) : url;
+      // The sandbox gives this document an opaque origin. Only local, grant-
+      // scoped requests can use the isolated draft cookies. Honour opt-outs.
+      var credentials = init && init.credentials || (isRequest && input.credentials);
+      if (credentials !== "omit") init = Object.assign({}, init, {credentials:"include"});
       return nativeFetch.call(window, req, init).then(function(response) {
         if (response.status === 403 && response.headers.get("x-aloha-draft-expired") === "1") expiredDraft();
         return response;
@@ -134,7 +138,9 @@ function buildPreviewScript(studioOrigin: string, split = false, expired = false
           if (this.status === 403 && this.getResponseHeader("x-aloha-draft-expired") === "1") expiredDraft();
         }, {once:true});
       }
-      return open.apply(this,args);
+      var result = open.apply(this,args);
+      if (url && args[2] !== false) this.withCredentials = true;
+      return result;
     };
     ["WebSocket","EventSource"].forEach(function(name) {
       if (!window[name]) return;
@@ -622,7 +628,7 @@ export class AppRouterServer {
           res.status(403).json({ error: "Preview authorization required" });
           return;
         }
-        if (grant && req.headers.origin === "null") res.set("Access-Control-Allow-Origin", "null").vary("Origin");
+        if (grant && req.headers.origin === "null") res.set("Access-Control-Allow-Origin", "null").set("Access-Control-Allow-Credentials","true").vary("Origin");
         const clientIp = getTrustedClientIp(req);
         if (!this.checkIpRateLimit("errors", clientIp, 10, 60_000)) {
           res.status(429).json({ error: "Too many error reports" });
@@ -799,7 +805,7 @@ export class AppRouterServer {
       }
       if ((queryToken || incoming) && !previewClaims) {
         if (req.headers.origin === "null") {
-          res.set("Access-Control-Allow-Origin","null").set("Access-Control-Expose-Headers","X-Aloha-Draft-Expired").vary("Origin");
+          res.set("Access-Control-Allow-Origin","null").set("Access-Control-Allow-Credentials","true").set("Access-Control-Expose-Headers","X-Aloha-Draft-Expired").vary("Origin");
         }
         res.status(403).set("Cache-Control","no-store").set("X-Aloha-Draft-Expired","1")
           .set("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors " + new URL(config.studioOriginUrl).origin)
@@ -837,6 +843,7 @@ export class AppRouterServer {
         return;
       }
       if(grant && req.headers.origin==="null"){
+        if (req.headers["sec-fetch-mode"] === "cors") res.set("Access-Control-Allow-Credentials","true");
         res.set("Access-Control-Allow-Origin","null").set("Vary","Origin")
           .set("Access-Control-Expose-Headers", "HX-Redirect, HX-Location, HX-Push-Url, HX-Replace-Url, HX-Trigger, HX-Trigger-After-Settle, HX-Trigger-After-Swap, HX-Retarget, HX-Reswap, HX-Reselect, HX-Refresh");
         if(req.method==="OPTIONS"){
