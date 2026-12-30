@@ -5,7 +5,7 @@ import { showInsights } from "./insights.js";
 import type { InsightRange } from "../shared/insights.js";
 export type Task = { research?: Research; insights?: "suggest" | "edit"; insightRange?: InsightRange };
 type Start = (text: string, task: Task) => string | undefined;
-export function showEditorial(initial: string, start: Start, tab: "research" | "insights" = "research", inferred=false) {
+export function showEditorial(initial: string, start: Start, tab: "research" | "insights" = "research", inferred=false, readOnly=false) {
   const d = document.createElement("dialog");
   d.className = "guest-dialog page-details editorial";
   d.setAttribute("aria-label", "Editorial tools");
@@ -14,6 +14,7 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
   const section = d.querySelector("section")!;
   const error = d.querySelector<HTMLElement>('[role="alert"]')!;
   const [research, insights, close] = d.querySelectorAll("button");
+  if (readOnly) { research.hidden=true; tab="insights"; }
   const fail = (e: unknown) => (error.textContent = e instanceof Error ? e.message : "Request failed.");
   const submit=(text:string,task:Task)=>{
     const problem=start(text,task);
@@ -31,7 +32,7 @@ export function showEditorial(initial: string, start: Start, tab: "research" | "
     section.textContent = "Loading…";
     research.setAttribute("aria-pressed", String(tab === "research"));
     insights.setAttribute("aria-pressed", String(tab === "insights"));
-    void (tab === "research" ? showSearch() : showInsights(section, submit, () => id === sequence && d.open)).catch(e => { if(id === sequence) fail(e); });
+    void (tab === "research" ? showSearch() : showInsights(section, submit, () => id === sequence && d.open,readOnly)).catch(e => { if(id === sequence) fail(e); });
   };
   close.onclick = () => d.close();
   research.onclick = () => render("research");

@@ -80,6 +80,7 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     const bundles:string[] = [];
     let socket: WebSocketRoute | undefined;
     const frames:string[] = [];
+    const changes: unknown[] = [], writes: string[] = [];
     let submissions = 0;
     let runningChecks = 0;
     const config = {
@@ -114,6 +115,28 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
       }
       if (path.startsWith("/api/")) {
         if(request.headers()["x-aloha-tab"]!==token)issues.push("Missing tab header "+path);
+        if (path === "/api/settings") {
+          const payload = request.postDataJSON();
+          changes.push(payload);
+          if (payload.dailyBudgetUsd === 13) return route.fulfill({status:400,json:{error:"Invalid budget"}});
+          const next = {...config,...payload,agentConfig:{...config.agentConfig,...payload.agentConfig}};
+          Object.assign(config,next);
+          return route.fulfill({json:{config:next}});
+        }
+        if (path === "/api/data/users" || path === "/api/data/preview/users") {
+          const draft = path.includes("preview");
+          if(request.method() !== "GET") {
+            writes.push(path);
+            return route.fulfill({status:409,json:{error:"Account exists"}});
+          }
+          const user = {id:1,display_name:"Test",role:"member",email:draft?"draft@example.org":"live@example.org"};
+          return route.fulfill({json:{users:[user],hasAuthTables:true}});
+        }
+        if (path.endsWith("/tables")) return route.fulfill({json:{tables:[],engine:"sqlite"}});
+        if (path === "/api/mail") return route.fulfill({json:{logs:[]}});
+        if (path === "/api/preview/persona") return route.fulfill({json:{
+          persona:"member",sessionActive:false,previewUrl:origin+"/",previewToken:"new-token"
+        }});
         if(path==="/api/bootstrap")return route.fulfill({json:bootstrap});
         if(path==="/api/guard/status")return route.fulfill({json:{health,cards:[],errorEvents:[]}});
         if(path==="/api/skills/content")return route.fulfill({json:{content:"Original"}});
@@ -149,7 +172,6 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
         const r=el.getBoundingClientRect();
         return !r.width || !r.height || r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1;
       }).map(el=>el.id||el.className),selector);
-      if (hidden.length) console.error(page.viewportSize(), await page.evaluate(()=>Array.from(document.querySelectorAll(".conversation-head, .workbench-actions, .workbench-keys-bar, .workbench-tabs, #terminal-panel, #workbench-xterm, #workbench-pane, .topbar, .primary-nav")).map(el=>[el.id || el.className, el.getBoundingClientRect().y, el.getBoundingClientRect().height])));
       assert.deepEqual(hidden,[]);
     };
     await page.setViewportSize({width:320,height:568});
@@ -159,7 +181,7 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     assert.ok(bundles.some(url=>url.includes("terminal-host")));
     for(const [width,height] of [[320,568],[390,844],[430,390],[844,390],[932,430]]) {
       await page.setViewportSize({width,height});
-      await inside(".nav-tab,.wb-key-btn,.wb-chip,#workbench-xterm,#btn-publish");
+      await inside(".nav-tab,.wb-key-btn,.wb-chip,#workbench-xterm,#btn-publish,#toggle-terminal");
     }
     await page.setViewportSize({width:1280,height:800});
     await page.click("#btn-wb-skills");
@@ -191,8 +213,95 @@ test("Studio loads without storage, guards the tab, defers terminals and preserv
     await page.getByText("Updated elsewhere",{exact:true}).first().waitFor();
     assert.equal(await page.inputValue("#settings-site-name"),"Draft name");
     assert.equal(await page.isChecked("#settings-auto-heal"),false);
+    await page.click('[data-publish-mode="turbo"]');
+    await page.waitForSelector('[data-publish-mode="turbo"][aria-pressed="true"]');
+    assert.equal(await page.inputValue("#settings-site-name"),"Draft name");
+    await page.focus("#settings-tab-site");
+    await page.keyboard.press("ArrowRight");
+    await page.waitForSelector("#settings-tab-ai:focus");
+    assert.equal(await page.getAttribute("#settings-tab-ai","aria-controls"),"settings-ai");
+    await page.fill("#daily-budget","13");
+    await page.click("#budget-form button");
+    await page.locator("#budget-form").getByText("Invalid budget").waitFor();
+    assert.equal(await page.inputValue("#daily-budget"),"13");
+    await page.fill("#daily-budget","8");
+    socket.send(JSON.stringify({type:"budget",budget:{...bootstrap.budget,todayUsd:2.5}}));
+    await page.locator("#api-spend").getByText(/\$2.50/).waitFor();
+    assert.equal(await page.inputValue("#daily-budget"),"8");
+    await page.selectOption("#ai-provider","ollama");
+    await page.fill("#ollama-url","http://ollama.internal:11434");
+    await page.fill("#builder-model","builder");
+    await page.fill("#guard-model","reviewer");
+    await page.click("#direct-ai button");
+    await page.getByText("Direct API selected.").waitFor();
+    assert.deepEqual(changes.at(-1),{agentConfig:{accountAdapter:null,adapter:"direct-llm",provider:"ollama",
+      builderModel:"builder",guardModel:"reviewer",ollamaBaseUrl:"http://ollama.internal:11434"}});
+    await page.click("#profile-export");
+    assert.equal(await page.isChecked("#pe-include-secrets"),false);
+    await page.keyboard.press("Escape");
+    await page.click("#settings-tab-site");
+    assert.equal(await page.inputValue("#settings-site-name"),"Draft name");
+
+    await page.click('[data-nav-tab="data"]');
+    await page.getByText("live@example.org").waitFor();
+    await page.click('[data-users-source="preview"]');
+    await page.getByText("draft@example.org").waitFor();
+    await page.click("[data-reset-user-pw]");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-reset-user-pw]:focus");
+    await page.click("#btn-open-create-user");
+    await page.fill("#cu-name","Fixture");
+    await page.fill("#cu-email","draft@example.org");
+    await page.fill("#cu-password","testing-only");
+    await page.locator("#create-user-form").evaluate((element:HTMLFormElement) => {
+      element.requestSubmit();
+      element.requestSubmit();
+    });
+    await page.locator("#create-user-form").getByText("Account exists").waitFor();
+    assert.equal(await page.inputValue("#cu-name"),"Fixture");
+    assert.deepEqual(writes,["/api/data/preview/users"]);
+    await page.keyboard.press("Escape");
+    await page.click('[data-nav-tab="design"]');
+    await page.selectOption("#preview-persona-select","member");
+    await page.getByText(/no active account/).waitFor();
+    assert.equal(await page.inputValue("#preview-persona-select"),"guest");
     assert.deepEqual(issues,[]);
   } finally {
     await browser.close();
   }
+});
+
+test("Reload resumes only the current user's release status and never repeats the submission", async t => {
+  const { followRelease, pendingRelease, studioApi } = await import("../src/web/api.js");
+  const calls: string[] = [];
+  let interrupted = true;
+  const owner = "fixture-owner";
+  t.mock.method(globalThis,"fetch",async (url:string, init:RequestInit) => {
+    const method = init.method ?? "GET";
+    calls.push(method);
+    if (method === "POST") {
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("prefer"),"respond-async");
+      const id = headers.get("x-aloha-restore-id");
+      assert.deepEqual(pendingRelease(owner),{kind:"restore",id});
+      assert.equal(pendingRelease("other-owner"), undefined);
+      // Simulate losing access after submitting. Only the ID survives.
+      return Response.json({error:"Sign in again"},{status:401});
+    }
+    assert.equal(url,"/api/restore/status/"+pendingRelease(owner)?.id);
+    assert.equal(init.body,undefined);
+    if (interrupted) {
+      interrupted=false;
+      return Response.json({restoreId:pendingRelease(owner)?.id,phase:"Testing restored draft"},{status:202});
+    }
+    return Response.json({ok:true,mode:"code_only"});
+  });
+  await assert.rejects(studioApi.restore({sha:"ccccccc",mode:"code_only"},owner), /Sign in again/);
+  const job = pendingRelease(owner)!;
+  const phases: string[] = [];
+  const result = await followRelease(job.kind,owner,phase=>phases.push(phase),undefined,job.id);
+  assert.equal(result.mode,"code_only");
+  assert.deepEqual(phases,["Testing restored draft"]);
+  assert.deepEqual(calls,["POST","GET","GET"]);
+  assert.equal(pendingRelease(owner),undefined);
 });

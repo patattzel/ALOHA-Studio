@@ -12,7 +12,7 @@ import {
   schema,
   schemaForAgent,
 } from "../src/server/versioning/publish-data.js";
-import { watchRehearsalDeletes, withClient, withPostgresSandbox } from "../src/server/versioning/postgres-sandbox.js";
+import { testOnRehearsalCopy, watchRehearsalDeletes, withClient, withPostgresSandbox } from "../src/server/versioning/postgres-sandbox.js";
 import { createAlohaPlatform } from "../src/server/index.js";
 
 test("First publication binds explicit keys to the checked tree and values, rolls back on conflict and excludes secrets", async (t) => {
@@ -43,6 +43,7 @@ test("First publication binds explicit keys to the checked tree and values, roll
     ["credentials", "people", "tags"],
   );
   assert.equal(plan.tables[0].keys.length, 0);
+  assert.equal(plan.tables[2].labels?.A, "Label");
   assert.doesNotMatch(JSON.stringify(plan), /private|Éva|_aloha_users/);
   assert.deepEqual(select(undefined), []);
   const selection = {
@@ -91,6 +92,9 @@ test("PostgreSQL rehearsal copies metadata without visitor rows and detects dest
       const inspect = await watchRehearsalDeletes(copy);
       await withClient(copy, async (c) => {
         assert.equal((await c.query("SELECT * FROM contacts")).rowCount, 0);
+        await assert.rejects(c.query("ALTER TABLE contacts DISABLE TRIGGER USER"), /guard cannot be disabled/);
+        const guard = (await c.query("SELECT tgname FROM pg_trigger WHERE tgrelid='contacts'::regclass")).rows[0].tgname;
+        await assert.rejects(c.query("DELETE FROM " + guard + ".observed"), /permission denied/);
         assert.equal((await c.query("SELECT id FROM _aloha_migrations")).rows[0].id, "first");
         await c.query("TRUNCATE contacts; DROP TABLE contacts; CREATE TABLE contacts(id SERIAL PRIMARY KEY,name text)");
       });
@@ -203,6 +207,11 @@ test("First PostgreSQL import respects parent references, preserves large IDs an
     await assert.rejects(
       applySelection(target, select({ revision: plan.revision, selections: selections.slice(0, 1) })),
     );
+    await testOnRehearsalCopy(postgres, async copy => {
+      await applySelection({sqlite:"",postgres:copy}, select({revision:plan.revision, selections}));
+      assert.equal(await withClient(copy, async c => (await c.query("SELECT * FROM bookings")).rowCount), 1);
+    });
+    assert.equal(await withClient(postgres, async c => (await c.query("SELECT * FROM bookings")).rowCount), 0);
     await applySelection(target, select({ revision: plan.revision, selections }));
     assert.equal(
       await withClient(postgres, async (c) => (await c.query("SELECT venue FROM bookings")).rows[0].venue),

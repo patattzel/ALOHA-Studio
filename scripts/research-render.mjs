@@ -35,7 +35,6 @@ async function renderShell(html, browser) {
     return (await page.locator("body").innerText({ timeout: 2000 })).slice(0, 32000);
   } finally {
     await context?.close().catch(()=>{});
-
   }
 }
 

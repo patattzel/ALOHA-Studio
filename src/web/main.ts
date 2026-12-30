@@ -1706,6 +1706,7 @@ function toggleStudioTheme(): void {
 
 function switchPrimaryTab(tab: PrimaryTab): void {
   if (state.activeTab === tab || (!isStudioAdmin() && (tab === "data" || tab === "settings"))) return;
+  if (state.activeTab === "settings") connectFromChat = false;
   if (state.activeTab === "design" && tab !== "design") {
     disposeWorkbenchXterm();
     lastPreviewIframeSrc = "";
@@ -1980,7 +1981,9 @@ function chatPanel(): string {
   return `
     <header class="conversation-head">
       <strong>Chat</strong>
-      ${isStudioAdmin() ? `<button id="open-research" type="button" class="btn btn-ghost btn-sm">Research</button><button id="open-insights" type="button" class="btn btn-ghost btn-sm">Insights</button><button id="toggle-terminal" type="button" class="btn btn-ghost btn-sm" aria-expanded="${terminalOpen}" aria-controls="terminal-panel">
+      ${isStudioAdmin() ? '<button id="open-research" type="button" class="btn btn-ghost btn-sm">Research</button>' : ""}
+      <button id="open-insights" type="button" class="btn btn-ghost btn-sm">Insights</button>
+      ${isStudioAdmin() ? `<button id="toggle-terminal" type="button" class="btn btn-ghost btn-sm" aria-expanded="${terminalOpen}" aria-controls="terminal-panel">
       ${icon("terminal",14)} Terminal ${icon("chevron-down",13)}</button>` : ""}
     </header>
     <div id="chat-feed" class="chat-feed" role="log" aria-label="Project conversation"></div>
@@ -2223,7 +2226,7 @@ function renderDesignTab(main: HTMLElement): void {
       chooseGuest(agent => attachWorkbenchSession("guest-"+agent,undefined,agent));
     });
     document.getElementById("open-research")?.addEventListener("click",()=>showEditorial(draftText,beginEditorial));
-    document.getElementById("open-insights")?.addEventListener("click",()=>showEditorial(draftText,beginEditorial,"insights"));
+    document.getElementById("open-insights")?.addEventListener("click",()=>showEditorial(draftText,beginEditorial,"insights",false,!isStudioAdmin()));
     document.getElementById("btn-wb-migrate")?.addEventListener("click", openMigration);
     document.getElementById("btn-wb-sandbox")?.addEventListener("click", () => {
       const destination = state.wbActiveSessionId === "sandbox" || guestAgent(state.wbActiveSessionId) ? "main" : "sandbox";
@@ -3117,10 +3120,7 @@ function renderSkillsDrawer(root: HTMLElement): void {
   bindAction(document.getElementById("skill-create-form"), async () => {
     const raw = (document.getElementById("skill-new-slug") as HTMLInputElement).value.trim().toLowerCase();
     const slug = raw.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
-    if (!slug) {
-    addToast("Please enter a valid skill slug (letters, numbers, hyphens).", "warning");
-      return;
-    }
+    if (!slug) throw Error("Use letters, numbers or hyphens in the skill name.");
     if (state.skillsList.some(item => item.slug === slug)) throw Error("A skill with this name already exists.");
     const starter = `---\nname: ${slug}\ndescription: Custom ALOHA workspace skill.\n---\n\n# ${slug}\n\nDescribe the conventions, patterns, or checklist the AI CLI should follow.\n`;
     await studioApi.saveSkill(slug, starter);
@@ -3414,14 +3414,14 @@ function renderGuideDrawer(root: HTMLElement): void {
               <strong style="font-size:13px;">Point at elements &amp; drop screenshots</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
-              Click <strong>Pick Element</strong> on the Live Preview to attach a reference to your next chat message — or drag &amp; drop / paste screenshots directly onto the terminal.
+              Click <strong>Pick Element</strong> in Preview to attach a reference to your next chat message — or drag &amp; drop / paste screenshots directly onto the terminal.
             </p>
           </div>
 
           <div class="guide-step-card">
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="guide-step-num">4</span>
-              <strong style="font-size:13px;">Safe Publishing, Time Machine &amp; Self-Healing</strong>
+              <strong style="font-size:13px;">Publishing, History and recovery</strong>
             </div>
             <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
               Read the line below Chat before sending. Safe Preview waits for you to publish. Instant Live publishes changes after checks pass. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Settings</strong> to control who can visit <code class="mono">/</code>.
@@ -4746,34 +4746,35 @@ function renderShareAiTab(main: HTMLElement): void {
       pendingAccount = undefined;
       const form = main.querySelector("#direct-ai");
       form?.querySelectorAll<HTMLElement>("[data-edited]").forEach(field => delete field.dataset.edited);
-      if (state.activeTab === "settings") renderMainBody();
+      if (state.activeTab === "settings" && connectFromChat && !needsConnection()) switchPrimaryTab("design");
+      else if (state.activeTab === "settings") renderMainBody();
     }
     paintBudget();
     addToast(data.agentConfig ? "Direct API selected." : "Budget saved.", "success");
   });
   if (!existing) {
-  mountQuality(main, escapeHtml);
-  mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
-  const opsPanelsHost = main.querySelector<HTMLElement>("#site-ops-panels");
-  if (opsPanelsHost) {
-    mountSiteOperationsCards(
-      opsPanelsHost,
-      {
-        config: b.config,
-        role: b.user.role ?? "viewer",
-        appSecrets: b.appSecrets ?? [],
-        originIsolation: b.originIsolation
-      },
-      {
-        notify: (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info"),
-        onConfigUpdated: (nextCfg) => {
-          b.config = nextCfg;
-          renderTopbar();
+    mountQuality(main, escapeHtml);
+    mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
+    const opsPanelsHost = main.querySelector<HTMLElement>("#site-ops-panels");
+    if (opsPanelsHost) {
+      mountSiteOperationsCards(
+        opsPanelsHost,
+        {
+          get config() { return b.config; },
+          role: b.user.role ?? "viewer",
+          appSecrets: b.appSecrets ?? [],
+          originIsolation: b.originIsolation
         },
-        onPreviewReload: () => reloadPreviewIframe()
-      }
-    );
-  }
+        {
+          notify: (msg, tone) => addToast(msg, tone === "error" ? "danger" : tone ?? "info"),
+          onConfigUpdated: (nextCfg) => {
+            b.config = nextCfg;
+            renderTopbar();
+          },
+          onPreviewReload: () => reloadPreviewIframe()
+        }
+      );
+    }
   }
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
@@ -4850,7 +4851,7 @@ function renderShareAiTab(main: HTMLElement): void {
     const mailEnabled = (document.getElementById("settings-mail-enabled") as HTMLInputElement).checked;
     const agentReviewEnabled = (document.getElementById("settings-agent-review") as HTMLInputElement).checked;
     const res = await studioApi.saveSettings({
-    siteName, allowedInternalHosts, safeMode, mailEnabled,
+      siteName, allowedInternalHosts, safeMode, mailEnabled,
       agentConfig: { agentReviewEnabled, autoHealEnabled: (document.getElementById("settings-auto-heal") as HTMLInputElement).checked, terminalAutoRepair: (document.getElementById("terminal-auto-repair") as HTMLInputElement).checked, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
     });
     b.config = res.config;
@@ -5006,7 +5007,7 @@ function buildExpertDrawer(): void {
             <span class="expert-title">
               ${icon("code", 15)} Expert Mode
             </span>
-            <div class="subtabs">
+            <div class="subtabs" role="tablist" aria-label="Code editor views">
               <button type="button" class="subtab ${state.expertTab === "files" ? "is-active" : ""}" data-expert-tab="files">
                 ${icon("file", 13)} <span>Code<span class="btn-label-desktop"> &amp; Lua Gate</span></span>
               </button>
@@ -5042,6 +5043,8 @@ function buildExpertDrawer(): void {
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-expert-tab]").forEach((btn) => {
+    btn.setAttribute("role","tab");
+    btn.setAttribute("aria-selected",String(btn.dataset.expertTab === state.expertTab));
     btn.addEventListener("click", async () => {
       state.expertTab = btn.dataset.expertTab as ExpertSubTab;
       renderExpertDrawer();
@@ -5053,6 +5056,7 @@ function buildExpertDrawer(): void {
     });
   });
 
+  bindTabs(root.querySelector(".subtabs")!,document.getElementById("expert-body")!);
   renderExpertBody();
 }
 
@@ -5096,7 +5100,7 @@ function renderExpertBody(): void {
               <span class="mono" style="font-size:12.5px;font-weight:600;">${escapeHtml(state.activeFilePath || "No file selected")}</span>
               <span id="expert-unsaved" class="pill pill-warning" ${state.activeFileDirty ? "" : "hidden"}>Unsaved</span>
             </div>
-            <button id="btn-save-file" ${canEdit() ? "" : "disabled"} type="button" class="btn btn-sm btn-primary" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>
+            <button id="btn-save-file" type="button" class="btn btn-sm btn-primary" ${!canEdit() || !state.activeFilePath || state.fileSaving ? "disabled" : ""}>
               ${icon("check", 13)}
               <span>${state.fileSaving ? "Validating…" : "Save & Validate"}</span>
             </button>
@@ -5200,7 +5204,7 @@ function renderExpertBody(): void {
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <button id="btn-clear-cli-logs" type="button" class="btn btn-sm">Clear Logs</button>
-        <button id="btn-trigger-drill" ${isStudioAdmin()?"":"disabled"} type="button" class="btn btn-sm btn-primary" ${state.drillRunning ? "disabled" : ""}>
+        <button id="btn-trigger-drill" type="button" class="btn btn-sm btn-primary" ${!isStudioAdmin() || state.drillRunning ? "disabled" : ""}>
           ${icon("heart-pulse", 13)}
           <span>${state.drillRunning ? "Running Drill…" : "Test Self-Heal & Circuit Breaker"}</span>
         </button>
@@ -5731,7 +5735,7 @@ function buildModal(): void {
       const passphrase = (document.getElementById("pi-passphrase") as HTMLInputElement).value;
       const res = await studioApi.importAiProfile({ passphrase, encryptedProfile });
       if (state.bootstrap) {
-      if (res.config) state.bootstrap.config = res.config;
+        if (res.config) state.bootstrap.config = res.config;
         if (res.secrets) state.bootstrap.secrets = res.secrets;
         if (res.config) state.bootstrap.budget.dailyCapUsd = res.config.dailyBudgetUsd;
         pendingAccount = undefined;

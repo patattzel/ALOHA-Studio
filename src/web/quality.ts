@@ -1,3 +1,4 @@
+import { confirmDialog } from "./layers.js";
 import { topics, type Report, type ProjectState, type Notes } from "../shared/quality.js";
 import { requestJson } from "./api.js";
 
@@ -117,7 +118,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
       for (const button of editor.querySelectorAll<HTMLButtonElement>("[data-forget]")) {
         button.onclick = async () => {
           const n = notebook.find(note => note.key === button.dataset.forget)!;
-          if (!window.confirm("Remove agent note “" + n.key + "”?")) return;
+          if (!await confirmDialog("Remove agent note “" + n.key + "”?")) return;
           try {
             const result = await requestJson<ProjectState>(base+"/notebook/"+encodeURIComponent(n.key),
               {method:"DELETE",body:JSON.stringify({revision:n.revision})});
@@ -170,7 +171,7 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
       const revoke = access.querySelector<HTMLButtonElement>("[data-revoke]")!;
       const create = access.querySelector<HTMLButtonElement>("[data-enable]")!;
       async function issue(enable: boolean) {
-        if (!revoke.disabled && !confirm("Disconnect existing MCP clients?")) return;
+        if (!revoke.disabled && !await confirmDialog("Disconnect existing MCP clients?")) return;
         const out = access.querySelector("output")!;
         try {
           const { token } = await requestJson<{ token: string | null }>(

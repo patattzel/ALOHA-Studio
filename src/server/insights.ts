@@ -262,6 +262,7 @@ export function insights(db: EventsDb, now = Date.now(), range: Partial<InsightR
   const buckets = new Map<string, number>();
   const steps = new Map<string, number>();
   for (const row of db.viewRows([priorFrom || from, previousWeek].sort()[0], today, page)) {
+    if (row.day<earliest) continue;
     const entry = totals.get(row.path);
     if (!entry) continue;
     const { day, bucket, views } = row;

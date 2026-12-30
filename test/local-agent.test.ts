@@ -204,10 +204,11 @@ test("Phone users can inspect history, follow an acknowledgement and retire a no
     await page.getByText("Agent acknowledged an error").first().waitFor();
     await page.tap("#btn-close-side-drawer");
     await page.tap('[data-nav-tab="settings"]');
+    await page.tap("#settings-tab-tools");
     await page.tap("#project-memory > summary");
     await page.locator("#project-memory summary").filter({hasText:"Agent notebook"}).tap();
-    page.once("dialog",dialog=>dialog.accept());
     await page.tap("[data-forget]");
+    await page.tap('.studio-confirm [value="confirm"]');
     await page.waitForSelector("[data-forget]",{state:"detached"});
     assert.deepEqual((await run("memory")).notebook,[]);
   } finally {

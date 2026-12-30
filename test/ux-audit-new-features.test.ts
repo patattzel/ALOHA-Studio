@@ -87,12 +87,13 @@ test("Playwright UX Audit: all new features across desktop, tablet, and mobile v
 
     // 3. Site & Access -> Expand ALL new accordions & test interactive flows
     await page.click('[data-nav-tab="settings"]');
-    await page.waitForSelector("#site-ops-panels");
 
     // Verify Invite-only access card exists
     await page.waitForSelector('[data-access-mode="invite"]');
 
     // Expand Invites accordion and create a Studio Viewer invite
+    await page.click("#settings-tab-access");
+    await page.waitForSelector("#site-ops-panels");
     await page.click("#invites-panel > summary");
     await page.waitForSelector("#invite-create-form");
     await page.selectOption("#invite-scope", "studio");

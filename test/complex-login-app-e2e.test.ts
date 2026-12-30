@@ -506,6 +506,7 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     assert.ok(!rowsAfterFull.rows.some((r) => r.name === "Post-Baseline DB Project"));
     assert.ok(rowsAfterFull.rows.some((r) => r.name === "Summer Festival"));
 
+    platform.eventsDb.saveSiteConfig({ ...platform.eventsDb.getSiteConfig()!, publishMode: "safe" });
     // 9. Credential-Injecting Mock LLM Agent Build + Safe Mode Publish
     await reqWithJar(`${platform.studioUrl}/api/secrets`, studioJar, {
       method: "POST",

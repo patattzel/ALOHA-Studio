@@ -166,7 +166,7 @@ async function renderPages(pages: Page[], renderer?: Renderer) {
     const stdin = encode();
     try {
       let stdout: string;
-      if (renderer) {
+      if (renderer?.runtime.kind === "native-isolated") {
         const result = await renderer.runtime.runShortTask({ command, args: [], cwd: renderer.cwd, env: {}, stdin, timeoutMs: 50000 });
         if (result.exitCode || result.timedOut) continue;
         stdout = result.stdout;

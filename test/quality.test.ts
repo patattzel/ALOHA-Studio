@@ -86,6 +86,7 @@ test("Existing site replays live code offline, compares the draft and exposes on
     if (existsSync("dist/web/index.html")) {
       await page.goto(url + "/_studio/");
       await page.tap('[data-nav-tab="settings"]');
+      await page.tap("#settings-tab-tools");
       await page.tap("#project-memory > summary");
       await page.fill('[name="PROJECT"]', "Night watch");
       await page.click("#project-memory button[type=submit]");

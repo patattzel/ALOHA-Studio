@@ -45,7 +45,7 @@ function controls(r: InsightReport, period: string) {
     <button type="submit" class="btn">Apply dates</button></div></form>`;
 }
 type Submit = (text: string, task: Task) => void;
-export async function showInsights(el: HTMLElement, submit: Submit, current: () => boolean) {
+export async function showInsights(el: HTMLElement, submit: Submit, current: () => boolean, readOnly=false) {
   let revision = 0;
   async function load(params = "", period = "30", focus = "", body?: unknown) {
     const example = new URLSearchParams(params).get("example")==="1";
@@ -69,16 +69,16 @@ export async function showInsights(el: HTMLElement, submit: Submit, current: () 
           ? '<p role="status">Settings saved. Check your privacy notice. The writing agent now has the current configuration.</p>'
           : "") +
         (r.enabled
-          ? controls(r, period) + overview(r,example)
+          ? controls(r, period) + overview(r,example || readOnly)
           : "<p>See which pages get attention and where readers stop. Counting starts only when you enable it.</p>") +
-        (example ? "" : preferences(r) + '<button type="button" id="iv-example" class="btn">Explore sample data</button>') +
+        (example || readOnly ? "" : preferences(r) + '<button type="button" id="iv-example" class="btn">Explore sample data</button>') +
         "<small>" +
         (r.changed ? "Last configured " + r.changed + ". " : "") +
         "Public pages only. Do Not Track and Global Privacy Control are respected. Hosting logs and backups are separate.</small>";
       const field = (k: string) => el.querySelector<HTMLInputElement>('[name="' + k + '"]')!;
       if(example) {
         el.querySelector<HTMLButtonElement>("#iv-back")!.onclick = () => void load();
-      } else {
+      } else if (!readOnly) {
       el.querySelector<HTMLButtonElement>("#iv-example")!.onclick = () => void load("?example=1");
       const form = el.querySelector<HTMLFormElement>("#iv-config")!;
       const toggle = () => {

@@ -26,9 +26,9 @@ async function fixture(t: TestContext) {
   const tests: boolean[] = [];
   t.mock.method(tm, "listCheckpoints", async () => []);
   t.mock.method(tm, "isCleanCheckpoint", async () => true);
-  t.mock.method(tm, "writeRepoFileChecked", async (opts: { publishMode: string }) => {
+  const writes = t.mock.method(tm, "writeRepoFileChecked", async (opts: { publishMode: string; content: string }) => {
     modes.push(opts.publishMode);
-    return { isPublished: opts.publishMode === "turbo" };
+    return { shortSha: "abc1234", isPublished: opts.publishMode === "turbo" };
   });
   const studio = new StudioServer({
     host: "127.0.0.1", port: 0, toolsDir: root, webDistDir: root, eventsDb, previewDbPath, timeMachine: tm,
@@ -51,13 +51,15 @@ async function fixture(t: TestContext) {
     fetch("http://127.0.0.1:" + port + "/api/" + endpoint, {
       method, body: body && JSON.stringify(body), headers: { "content-type": "application/json", ...headers }
     });
-  return { request, config, owner, tm, modes, tests, appRepoDir, previewDbPath, appDbPath, root };
+  return { request, config, owner, tm, writes, modes, tests, appRepoDir, previewDbPath, appDbPath, root };
 }
 
 test("Only admins access databases and mail or edit instructions, editor changes stay in drafts", async t => {
-  const { request, owner, modes, tests, tm } = await fixture(t);
+  const { request, owner, modes, tests, writes } = await fixture(t);
   for (const role of ["viewer", "editor"]) {
     owner.role = role;
+    assert.equal((await request("insights")).status,200);
+    assert.equal((await request("insights",{},"PUT")).status,403);
     for (const path of ["data/users", "data/preview/users", "DATA/TABLES/", "data/review", "mail", "observability", "restore/status/demo"]) {
       assert.equal((await request(path)).status, 403, path);
     }
@@ -79,7 +81,7 @@ test("Only admins access databases and mail or edit instructions, editor changes
     assert.equal((await result.json()).health.state, "healthy");
     assert.equal((await request("tests/run", { repair: true })).status, 200);
   }
-  assert.equal((tm.writeRepoFileChecked as any).mock.calls[2].arguments[0].content,
+  assert.equal(writes.mock.calls[2].arguments[0].content,
     '<div id="first"><p>Updated</p></div><p id="second">Repeated</p>');
   assert.deepEqual(modes, ["safe", "safe", "safe", "turbo", "turbo", "turbo"]);
   assert.deepEqual(tests, [true, false]);
@@ -162,4 +164,48 @@ test("Full restore blocks Safe Preview and an async restore can only be followed
   assert.equal((await (await status()).json()).sha, sha);
   assert.equal((await submit()).status, 409);
   assert.equal(restore.mock.callCount(), 1);
+});
+
+test("Large Git trees stream through checks, full restore swaps SQLite and only loads history notes once", async t => {
+  const root = mkdtempSync(join(tmpdir(), "studio-data-restore-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appRepoDir = join(root, "repo"), appDbPath = join(root, "live.db");
+  const eventsDb = new EventsDb(":memory:");
+  t.after(() => eventsDb.close());
+  let noteReads = 0;
+  const tm = new TimeMachine({
+    appRepoDir, appDbPath, snapshotsDir: join(root, "studio/snapshots"), publishedDir: join(root, "live"),
+    templatesDir: join(process.cwd(), "templates"), vendorDir: join(root, "vendor"), luaSdkDir: join(process.cwd(), "lua"),
+    notes: {
+      read() { throw Error("Expected a single batched query"); },
+      write: (key, note) => eventsDb.setSetting("history." + key, note),
+      readMany: keys => { noteReads++; return eventsDb.getSettings("history.", keys); }
+    }
+  });
+  const base = { safeMode: true, publishMode: "safe" as const };
+  await tm.initializeFromStarter({ ...base, siteName: "Test", starterId: "blank" });
+  const file = openSqlite(appDbPath, false);
+  file.exec("CREATE TABLE inventory(id INTEGER PRIMARY KEY); INSERT INTO inventory VALUES(1)");
+  file.close();
+  writeFileSync(join(appRepoDir, "static", "clip.mp4"), Buffer.alloc(33 * 1024 * 1024));
+  const cp = await tm.createCheckpoint({
+    ...base, agent:"test", model:"test", costUsd:0, subject:"save", trigger:"terminal",
+    note: { what: "Large media", why: "Review streamed archive" }
+  });
+  const inspector = new DataInspector(appDbPath);
+  inspector.insertRow("inventory", {id:2});
+  const preview = join(root, "preview.db");
+  await tm.syncLiveToPreview(preview, "schema_only");
+  assert.equal(new DataInspector(preview, true).queryRows("inventory").total, 0);
+  await tm.syncLiveToPreview(preview, "full");
+  assert.equal(new DataInspector(preview, true).queryRows("inventory").total, 2);
+  const full = { ...base, sha:cp.sha, mode:"code_and_data" as const };
+  await assert.rejects(tm.restoreCheckpoint(full), /Turbo/);
+  assert.equal(inspector.queryRows("inventory").total, 2);
+  await tm.restoreCheckpoint({...full, publishMode:"turbo"});
+  assert.equal(inspector.queryRows("inventory").total, 1);
+  noteReads = 0;
+  const history = await tm.listCheckpoints(50);
+  assert.equal(history[1].subject, "Large media");
+  assert.equal(noteReads, 1);
 });

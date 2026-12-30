@@ -224,7 +224,7 @@ export async function watchRehearsalDeletes(url: string) {
     if (!rows.length) return rows;
     await db.query(`CREATE SCHEMA ${id};
       CREATE TABLE ${id}.observed (name text PRIMARY KEY);
-      CREATE TABLE ${id}.guards (rel oid, trigger_id oid PRIMARY KEY);
+      CREATE TABLE ${id}.guards (rel oid, trigger_id oid PRIMARY KEY, definition text);
       CREATE FUNCTION ${id}.observe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         BEGIN INSERT INTO ${id}.observed VALUES (TG_TABLE_NAME) ON CONFLICT DO NOTHING; RETURN NULL; END;
       $$`);
@@ -233,13 +233,13 @@ export async function watchRehearsalDeletes(url: string) {
       FOR EACH STATEMENT EXECUTE FUNCTION ${id}.observe()`);
     // The rehearsal role owns its own application tables. Record any attempt to
     // alter, remove or temporarily disable our triggers, even if re-enabled.
-    await db.query(`INSERT INTO ${id}.guards SELECT tgrelid,oid FROM pg_trigger WHERE tgname='${id}';
+    await db.query(`INSERT INTO ${id}.guards SELECT tgrelid,oid,pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname='${id}';
       CREATE FUNCTION ${id}.verify_guard() RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
       BEGIN
         IF EXISTS (
           SELECT FROM ${id}.guards g JOIN pg_class c ON c.oid=g.rel
           LEFT JOIN pg_trigger t ON t.oid=g.trigger_id
-          WHERE t.oid IS NULL OR t.tgenabled <> 'O'
+          WHERE t.oid IS NULL OR t.tgenabled <> 'O' OR pg_get_triggerdef(t.oid) IS DISTINCT FROM g.definition
         ) THEN RAISE EXCEPTION 'Rehearsal guard cannot be disabled'; END IF;
       END;
       $$;

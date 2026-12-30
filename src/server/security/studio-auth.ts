@@ -645,6 +645,9 @@ export class StudioAuth {
     payload: VisitorTokenPayload = {},
     expiresInSecondsOrOptions: number | { ttlSeconds?: number } = DEFAULT_VISITOR_TTL_SECONDS
   ): Promise<string> {
+    if (this.standalone && payload.ssoUser) {
+      payload = { ...payload, sessionVersion: this.liveSessionVersion(payload.ssoUser.id) };
+    }
     return signVisitorToken(payload, this.visitorSecret, expiresInSecondsOrOptions);
   }
 
@@ -652,7 +655,9 @@ export class StudioAuth {
     token: string,
     expectedPurpose?: VisitorTokenPurpose
   ): Promise<VisitorTokenClaims | null> {
-    return verifyVisitorToken(token, this.visitorSecret, expectedPurpose);
+    const claims = await verifyVisitorToken(token, this.visitorSecret, expectedPurpose);
+    if (this.standalone && claims?.ssoUser && claims.sessionVersion !== this.liveSessionVersion(claims.ssoUser.id)) return null;
+    return claims;
   }
 
   private pruneExpiredStates(): void {

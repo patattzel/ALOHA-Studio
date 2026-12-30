@@ -747,7 +747,22 @@ function checkLuaTokensSafeMode(
       });
     }
 
-    // 4. package.loadlib / loaders / searchers / cpath
+    const fileAccess = matchMemberAccess(tokens, i, "io", new Set(["open","input","output","lines","tmpfile"]));
+    if (fileAccess) {
+      issues.push({ severity:"block", code:"FORBIDDEN_FILE_IO", file:relPath, line:resolveLine(tok.line),
+        message:"Use aloha.storage instead of direct file access in Safe Mode" });
+    }
+    if (matchMemberAccess(tokens, i, "os", new Set(["getenv"]))) {
+      const offset = tokens[i + 1].value === "[" ? 4 : 3;
+      const literal = tokens[i + offset + (tokens[i + offset]?.value === "(" ? 1 : 0)];
+      const allowedConfig = relPath === "config.lua" &&
+        (literal?.value === "CLOUDRON_POSTGRESQL_URL" || literal?.value === "ALOHA_SESSION_SECRET");
+      if (!allowedConfig && (literal?.type !== "string" || !/^(?:ALOHA_(?:SITE_NAME|LIVE_ORIGIN|SAFE_MODE|DB_PATH|UPLOADS_DIR|LOG_QUERIES)|PORT|LAPIS_ENVIRONMENT)$/.test(literal.value))) {
+        issues.push({ severity:"block", code:"FORBIDDEN_ENVIRONMENT", file:relPath, line:resolveLine(tok.line),
+          message:"Use the ALOHA SDK for private settings in Safe Mode" });
+      }
+    }
+    // 4. package.loadlib / loaders / searchers / path / cpath
     const pkgMember = matchMemberAccess(tokens, i, "package", DANGEROUS_PACKAGE_MEMBERS);
     if (pkgMember) {
       issues.push({

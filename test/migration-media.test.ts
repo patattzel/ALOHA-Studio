@@ -639,6 +639,9 @@ test("Responsive journeys find visible duplicates and keep ambiguous actions str
       { visible: ".brand" }, { text: "Festival" }, { click: "a[href='/shows']" },
       { visible: ".detail" }, { text: "Evening programme" },
     ], visible: ".detail", text: "Evening programme" },[{path:"/",schemas:["WebSite"],robots:true,menu:true}]);
+    await assert.rejects(run({path:"/overflow",text:"Festival"},[
+      {path:"/empty",schemas:["WebSite"]},{path:"/shows",schemas:["BreadcrumbList"]}
+    ]), e=>e instanceof Error && /empty JSON-LD/.test(e.message) && /missing JSON-LD BreadcrumbList/.test(e.message) && /390px/.test(e.message));
     const timed={path:"/timed",schemas:[],trapTiming:true,trapLabel:"Website"};
     await run({text:"Festival"},[timed]);
     await assert.rejects(run({text:"Festival"},[{...timed,path:"/untimed"}]),/restore hidden form_start field/);
@@ -812,6 +815,7 @@ test("Only an approved private rehearsal with an unambiguous local subpage enabl
   const assets=report.media!.map(m=>m.url);
   const decide=(code:string)=>migrationPrompt(report.reference,[rehearsalDecision(code,report.gatedPath)],[],true);
   const approved=decide("5678");
+  assert.deepEqual((await upload(zip,[],approved,"5678",true)).checks?.[0]?.rehearsal,{code:"5678",path:"/gallery/"});
   assert.deepEqual((await upload(zip,assets,approved,"5678",true)).checks?.[0]?.rehearsal,{code:"5678",path:"/gallery/"});
   for (const result of [
     await upload(zip,assets,approved,"5678",false),

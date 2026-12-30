@@ -109,7 +109,7 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
     "/usr/local/lib/lua/5.1/?.so",
     "/usr/lib/x86_64-linux-gnu/lua/5.1/?.so",
     "/usr/lib/aarch64-linux-gnu/lua/5.1/?.so",
-    ";;"
+    "/usr/lib/lua/5.1/?.so"
   ].join(";");
 
   const safeModeLuaBlock = `
@@ -282,7 +282,16 @@ export function generateNginxConf(cfg: OpenRestyInstanceConfig, standaloneExport
            or mod:find("^/") or mod:find("//",1,true) or mod:find("^%.") then return blocked() end
         local mod_s = mod:gsub("/", ".")
         if mod_s:find("..",1,true) or mod_s:find("%.$") then return blocked() end
-        if mod_s == "ffi" or mod_s:match("^ffi%.") or mod_s == "socket" or mod_s:match("^socket%.")
+        -- Lapis parses URLs via socket.url. It only needs a module table
+        -- for the parser and timing functions, never a LuaSocket transport.
+        if mod_s == "socket" then
+          local src = caller_source()
+          if framework(src) or src:match("/socket/url%.lua$") then
+            return { gettime=ngx.now, sleep=ngx.sleep }
+          end
+          return blocked()
+        end
+        if mod_s == "ffi" or mod_s:match("^ffi%.") or (mod_s ~= "socket.url" and mod_s:match("^socket%."))
            or mod_s == "posix" or mod_s:match("^posix%.")
            or mod_s == "jit"
            or mod_s:match("^jit%.")
@@ -449,7 +458,8 @@ export class OpenRestyManager extends EventEmitter {
   private pollTimer: NodeJS.Timeout | null = null;
   private readonly openrestyBin: string;
 
-  constructor(private readonly backend: RuntimeBackend) {
+  constructor(private readonly backend: RuntimeBackend,
+      private readonly resolveHost: (host:string) => Promise<{ address:string; family:number }> = lookup) {
     super();
     this.openrestyBin = findOpenRestyBinary();
   }
@@ -546,7 +556,7 @@ export class OpenRestyManager extends EventEmitter {
     if (postgresUrl) {
       const address = new URL(postgresUrl);
       if (!isIP(address.hostname.replace(/^\[|\]$/g, ""))) {
-        const resolved = await lookup(address.hostname);
+        const resolved = await this.resolveHost(address.hostname);
         address.hostname = resolved.family === 6 ? "[" + resolved.address + "]" : resolved.address;
         postgresUrl = address.href;
       }

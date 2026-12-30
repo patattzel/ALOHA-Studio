@@ -225,11 +225,13 @@ export class StudioServer {
           res.sendStatus(421);
           return;
         }
-        if ((!standalone || /^\/(?:api|auth|_studio)(?:\/|$)/.test(p)) && req.headers.origin !== undefined && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
-          res.sendStatus(403);
-          return;
+        if (!standalone || /^\/(?:api|auth|_studio)(?:\/|$)/.test(p)) {
+          if (req.headers.origin !== undefined && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+            res.sendStatus(403);
+            return;
+          }
+          res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
         }
-        res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
         if (p.startsWith("/auth/") || p.startsWith("/api/")) {
           res.setHeader("Cache-Control", "private, no-store");
         }
@@ -384,7 +386,7 @@ export class StudioServer {
     // Admin-only routes (secrets, publishing, restore, CLI/terminal, settings, invites/roles, git sync, alerts, cleanup)
     if (
       /^\/onboarding\/?$/i.test(path) ||
-      /^\/(research|insights)(\/|$)/i.test(path) ||
+      /^\/research(\/|$)/.test(path) || (path==="/insights" && m!=="GET" && m!=="HEAD") ||
       path.toLowerCase().startsWith("/migration/") ||
       path === "/settings" ||
       path === "/secrets" ||
@@ -920,7 +922,10 @@ export class StudioServer {
     });
     this.app.get("/api/insights",(req,res)=>{
       res.setHeader("Cache-Control", "no-store");
-      try { res.json(req.query.example==="1" ? exampleInsights(req.query) : insights(this.options.eventsDb, Date.now(), req.query)); }
+      try {
+        const report=req.query.example==="1" ? exampleInsights(req.query) : insights(this.options.eventsDb,Date.now(),req.query);
+        res.json(getReqUser(req).role==="admin" ? report : {...report,exclusions:[]});
+      }
       catch(err){ res.status(400).json({error:(err as Error).message}); }
     });
     this.app.put("/api/insights",(req,res)=>{
