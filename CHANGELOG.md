@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.8] - 2026-12-31
+
+- Keep form submissions and browser requests in the correct preview session on local HTTP and standalone HTTPS. Draft and visitor cookies stay separate.
+- Test form saves, reloads, preview personas and rejected requests in Chrome, Firefox and WebKit.
+- Follow the path from a draft edit to a live release with interactive diagrams and shorter English guides. The updated Riverfest video shows saving and reloading directly in Preview.
+
 ## [0.21.7] - 2026-12-30
 
 - Let supported video players use their own origin after confirmation in Studio. The draft keeps its isolated sandbox.
