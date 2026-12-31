@@ -23,7 +23,7 @@ Read the generated password in a private terminal. Store it in your password man
 docker compose exec -T studio cat /var/lib/aloha-studio/studio/admin-bootstrap-password.txt
 ```
 
-Open [Studio on loopback](http://127.0.0.1:3000/_studio/) and sign in as **admin**. For a remote Docker host, [open an SSH tunnel](operations.md#private-access) first. The URL has to match the configured origin exactly, including the hostname and port.
+Open [Studio on loopback](http://127.0.0.1:3000/_studio/) and sign in as **admin**. For a remote Docker host, [open an SSH tunnel](operations.md#private-access) first. Match the configured origin exactly, including the hostname and port. Once signed in, choose **Workspace → Chat → Browse templates** to [try the volunteer planner](getting-started.md).
 
 ## Configure a different host port
 

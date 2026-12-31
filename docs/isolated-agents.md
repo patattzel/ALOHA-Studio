@@ -1,12 +1,14 @@
 # Work with an isolated agent
 
-Expand **Terminal** in **Chat**, then use **Isolate** when you want an agent to try an idea without writing to the working draft. You can compare its edits, bring them back or close the session. The regular CLI buttons still open connected tools with shared sign-in state and direct draft access. **Offline shell** is the small, network-free option for local experiments.
+As an administrator, open **Workspace → Chat → Terminal**. Choose **Isolate** to let a command-line agent work on a temporary copy of your draft. Review its proposed changes before applying them. The regular CLI buttons open connected tools with direct draft access and shared sign-in state.
 
-<Film id="isolate" title="Choose a guest and review changes · 30 s" />
+The film starts with **Offline shell**. To follow that step, [try a local command](offline.md) and close the Offline tab before choosing **Isolate**. Studio can run one interactive guest at a time.
+
+<Film id="isolate" title="Choose a guest and review changes" />
 
 ## Start a session
 
-1. Open **Isolate**, choose a CLI and check the download size and allowed destinations. Start the session. Only Studio administrators can use the terminal.
+1. Choose **Isolate** and select a CLI. Check the download size, expand **Allowed HTTPS destinations**, then choose **Start session** if you trust the provider.
 2. Wait for the `isolated /work` prompt. The first start downloads a pinned ARM64 package. Studio caches the verified tool for later sessions.
 3. Run the sign-in command below. Follow the provider's instructions in your own browser. Studio offers a browser button for recognized sign-in links from the current command. Check the destination before signing in. The button disappears when you return to the shell. Keep codes and keys out of prompts, files and support messages. If a provider asks for a code, enter it only in the corresponding CLI prompt.
 4. Start the CLI in `/work`. Try asking it to make one small CSS change. Exit the CLI back to the shell and choose **Review changes**. Keep the guest tab open until the review is complete.
@@ -43,7 +45,7 @@ agy-auto 'Improve the contrast of .shift-card in static/css/components.css'
 
 Use a path or selector from your app. If Studio can locate one small file or a bounded CSS excerpt, it asks the agent whether that context is enough. The agent can return replacement text or request a full run. The full run receives your original task in `/work`. Ambiguous tasks go straight to a full run. An escalation may take two model runs and incur additional usage. A malformed reply stops the edit.
 
-From 0.14.1, a request about one class or ID in a large stylesheet can use just its consecutive rules, including states such as `:hover`. For example, if `.toggle` and `.toggle:hover` are at the top and a shared `.lang, .toggle` rule sets touch sizes near the bottom, the focused edit replaces only the first two rules. The shared rule goes into the prompt as read-only context. It counts toward the same combined limit of 120 lines and 8 KiB. Up to eight shared rules can be included. A similarly named selector such as `.toggle-icon` does not count as a match.
+A request about one class or ID in a large stylesheet can use just its consecutive rules, including states such as `:hover`. For example, if `.toggle` and `.toggle:hover` are at the top and a shared `.lang, .toggle` rule sets touch sizes near the bottom, the focused edit replaces only the first two rules. The shared rule goes into the prompt as read-only context. It counts toward the same combined limit of 120 lines and 8 KiB. Up to eight shared rules can be included. A similarly named selector such as `.toggle-icon` does not count as a match.
 
 Look for **Focused edit** with the file and line range. **Using regular agy** includes the reason. Multiple separate definitions, unsupported selectors or excessive context can cause a direct full run. **Agent requested more context** means the model saw the excerpt and asked for the workspace. If the task involves changing a shared rule, use the regular CLI or let the agent request the full workspace.
 
@@ -78,9 +80,9 @@ The helper checks the reply format and size (16 KiB), compares the file with its
 
 **Review changes** shows the original files alongside the exact proposed text. Read it before choosing **Apply to draft**. If you edit the guest again, cancel and reopen the review. The old proposal stays frozen. Only added or changed regular UTF-8 Lua, EtLua, HTML, CSS and JavaScript files are eligible. Studio ignores deletions, links, hidden paths, notes and database files. Move schema changes and test fixtures through normal Studio review separately.
 
-Studio enforces source limits, the safe-mode code gate and conflict checks before writing. Up to 64 edits and 2 MiB of proposed text are accepted per review. A concurrent change to a target file stops the import. If Turbo is on, hold a published version in History or select Safe publishing first. After applying, inspect Preview, run **Test draft** and use the normal History controls to publish. Studio never asks the guest to deploy the site.
+Studio enforces source limits, the safe-mode code gate and conflict checks before writing. Up to 64 edits and 2 MiB of proposed text are accepted per review. A concurrent change to a target file stops the import. If **Instant Live** is active, choose **History → Hold live version** or switch to **Settings → Site → Safe Preview → Publish**, then reopen **Review changes**.
 
-From 0.14.3, an approved import schedules a preview refresh and a checked terminal checkpoint even when the filesystem sends no notifications. Allow a few seconds for edits to settle and wait for the checks to finish. Verify the new version in **History** before publishing. On 0.14.2, if a successful import is missing from History, open the imported file in **Code**, verify its contents, and use **Save & Validate**. Check the resulting version before switching live traffic.
+After applying, wait for Preview to refresh and the checks to finish. Verify the new version in **History**, try the change at phone and desktop widths, then run **Test draft**. Review any failures before publishing.
 
 Select **Close guest after applying** to release guest memory before browser checks and discard the temporary login and any unapplied edits. This is off by default. If the import fails, the guest stays available for corrections until it expires.
 

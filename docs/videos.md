@@ -1,14 +1,28 @@
 # Video guides
 
-These walkthroughs use local Ubuntu installations and fictional data. They show an earlier layout. From 0.16.0, Studio opens in **Chat**. Use **Browse templates** to start with an example, **Import site** for a URL or ZIP, or expand **Terminal** to follow a CLI walkthrough. The first video includes music. The remaining guides are silent.
+Choose a walkthrough or open **Steps and timestamps** to jump to a particular action. The examples use Studio 0.21.7 and fictional data. Riverfest has background music. The other three guides are silent.
+
+## Install Studio
+
+<Film id="install" title="Docker Compose or native Ubuntu" chapters />
+
+Choose [Docker Compose](docker.md) or [Ubuntu Server 24.04](vps.md). Each guide includes the commands shown in the film and explains how to read your generated password. On a remote host, [open an SSH tunnel](operations.md#private-access) before signing in.
+
+Using Cloudron? Follow the [two-domain installation guide](install.md#cloudron) instead.
+
+## Build a volunteer planner
+
+<Film id="tour" title="Your first project" chapters />
+
+[Create a private planner](getting-started.md) without connecting an AI account. Check the shift list on a phone, run **Test draft** and open **History** to see the version visitors can use.
 
 ## Build Riverfest from scratch
 
-<Film id="riverfest" title="Build a festival dashboard with agy in five prompts · 56 s" />
+<Film id="riverfest" title="A festival dashboard in five prompts" chapters />
 
-Choose **Start from scratch** and keep the project private. Enter your first prompt in **What should your app do?** to send it to the configured agent at launch. If you prefer to work in the terminal as shown here, leave that field empty and give the prompt to your agent there. Open the preview before you ask for the next change. If Studio flags a problem, give the agent the specific symptom and the screen size or route where you saw it.
+Start with a private blank project. Ask for the smallest useful dashboard in Chat, then look at the result before making the next request. When something breaks, tell the agent which action failed, on which page and at what screen width.
 
-The film follows one project across five agy runs. These are the complete prompts from that run. Adapt each follow-up to your own preview. The error on line 186 was specific to our draft.
+This is a replay. We loaded the prompts, replies and file changes from five earlier Antigravity runs into the current Studio interface. The last three scenes show a local test site. We tested the assignment there because the [form in the embedded preview](operations.md#troubleshooting) returned HTTP 403 over local HTTP. After we assigned Gate Stewards to Team Nova and reloaded the page, three requests remained open.
 
 ::: details Read the five prompts and see what changed
 
@@ -16,13 +30,13 @@ The film follows one project across five agy runs. These are the complete prompt
 
 > Build a simple English dashboard for Riverfest in Basel. Show attendance, capacity and open crew requests. Use sample data. Start with a list, no map yet. Keep it in this ALOHA project and let Studio run the checks.
 
-The first draft showed five zones and four requests. It inherited the project name, Atlas Festival. The list gave the crew no sense of where the venues were.
+The first draft showed five zones and four requests. It inherited the project name. The list gave the crew no sense of where the venues were.
 
 ### 2. Replace the list with a map
 
 > The title should say Riverfest. The list is hard to navigate. Add a large illustrated map of the Rhine with trees, bridges and clickable pins for all five zones. Keep crew requests beside it. Use dark pine, mint and orange.
 
-The illustrated map worked on desktop. Studio caught a two-pixel overflow at 320 px and kept the previous version live.
+The illustrated map worked on desktop. In the original run, Studio caught a two-pixel overflow at 320 px and kept the previous version live.
 
 ### 3. Fix the narrow layout
 
@@ -44,24 +58,12 @@ After the fix, one click assigned Gate Stewards to Team Nova. The open count dro
 
 :::
 
-We used a blank ALOHA project on a local Ubuntu installation. A temporary local bridge passed the prompts and project files from the Studio terminal to agy on the Mac and returned the edited files. The film animates real screenshots, enlarges excerpts from the prompts and shortens the waits. The workspace used fictional festival data.
-
-For a separate exercise with an existing website, try the [migration guide](migrate.md).
-
-## Install Studio
-
-<Film id="install" title="Docker and native Ubuntu · 30 s" />
-
-Clone the source, pick [Docker](docker.md) or [Ubuntu](vps.md), forward the port over SSH and sign in as the owner.
-
-## Build a volunteer planner
-
-<Film id="tour" title="Your first project · 24 s" />
-
-[Create the starter](getting-started.md), inspect the phone layout, run the draft checks and open History.
+The error message and line number belong to this example. Use the details from your own report. To practise with an existing website, [import the separate Riverfest example ZIP](migrate.md#try-the-english-demo).
 
 ## Give an agent a copy
 
-<Film id="isolate" title="From an offline shell to an isolated CLI · 30 s" />
+<Film id="isolate" title="Offline shell and isolated agents" chapters />
 
-Compare the [offline shell](offline.md) with [Isolate](isolated-agents.md), review the allowed network destinations and sign in inside the guest. The Antigravity task is an example command. Review changes before applying them.
+The [offline shell](offline.md) has no network access. [Isolate](isolated-agents.md) gives a CLI a separate project copy and a limited list of network destinations. Sign in inside the guest only after checking that list.
+
+The film shows example Antigravity commands. We made the sample CSS edit directly in the guest shell to demonstrate **Review changes** without using a provider account. Check the entire proposal before applying it to your draft.

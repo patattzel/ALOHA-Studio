@@ -1,10 +1,10 @@
 # Research and Insights
 
-Open **Chat** as a Studio administrator. Choose **Research** or start a message such as
+As an administrator, open **Workspace → Chat → Research**. Choose **Research in Chat** for a sourced report or **Blog draft** for an article. You can also start with a message such as
 
 > Research the history of violin making in Cremona. Compare the sources, explain disagreements and write a short blog article in English.
 
-Studio recognises common English and German requests. Check the proposed task before sending. Open Research directly for other languages. A normal coding request still goes to the workspace agent.
+Studio recognises common English and German requests. Check the proposed task, language and sources before choosing **Start research**. Open Research directly for other languages. A normal coding request still goes to the workspace agent.
 
 ## Choose the evidence
 
@@ -47,7 +47,7 @@ Connected CLI agents can call `aloha-agent research "violin making" en` or use t
 
 ## Insights
 
-In Chat, open **Insights** as an administrator. Counting starts **off**. Open **Set up Insights** to review the defaults. Nothing is sent to an external analytics service.
+Open **Workspace → Chat → Insights**. Editors and viewers can read the dashboard. Administrators can change settings and request AI suggestions. Counting starts **off**. Under **Set up Insights**, review coverage and exclusions before choosing **Start counting**. The counters stay on your server.
 
 Choose **Explore sample data** to try a 90-day example, including a funnel and custom date filters. Studio builds a separate in-memory report. It does not read visitor counters, save settings, enable collection or send examples to an agent. Select **Back to my site** to return.
 
@@ -73,7 +73,7 @@ Daily counters live in Studio's SQLite database. Choose **Keep daily totals** fo
 
 Page counts alone require no browser storage. Insights stores no visitor identifier, IP, query string or individual request log. With funnels enabled, a script remembers the next step for each configured funnel in tab session storage. On a matching step, it sends a shared funnel key and step number to the same site without credentials or referrer. There is no unique tab or user key. Browser restrictions, copied tabs, script blockers and synthetic submissions can affect the result. Review your notice and consent requirements before enabling this option. Disabling it stops new measurements. Previously opened tabs can retain local progress until closed.
 
-Counts below five are hidden per group and window. This is a display threshold. Overlapping date ranges may still reveal small differences. Only grant administrator access to trusted people.
+Counts below five are hidden per group and window. This is a display threshold. Overlapping date ranges may still reveal small differences. Grant Studio access only to people who may see these totals.
 
 ### Ask the agent
 

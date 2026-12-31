@@ -34,7 +34,7 @@ curl -fsS http://127.0.0.1:3000/health
 sudo cat /var/lib/aloha-studio/studio/admin-bootstrap-password.txt
 ```
 
-Read the last line privately. Keep the password in a password manager. Use [SSH forwarding](operations.md#private-access) from your own computer and open [Studio](http://127.0.0.1:3000/_studio/) as **admin**.
+Read the last line privately. Keep the password in a password manager. Use [SSH forwarding](operations.md#private-access) from your own computer and open [Studio](http://127.0.0.1:3000/_studio/) as **admin**. In **Workspace → Chat**, choose **Browse templates** to [try a private starter](getting-started.md).
 
 ## Manage the service
 

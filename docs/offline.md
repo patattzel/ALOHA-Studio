@@ -1,8 +1,8 @@
 # Offline Linux in ALOHA Studio
 
-For a complete CLI session with limited provider access and reviewable edits, see [Isolated agents](isolated-agents.md). The rest of this guide covers the offline Alpine environment.
+As a Studio administrator, open **Workspace → Chat → Terminal → Offline shell**. Wait for the **offline** prompt before running the commands below. For an agent that can contact a provider and offer changes for review, use [Isolate](isolated-agents.md).
 
-Use **Offline shell** to try a script without changing the site. Studio copies the current draft to `/work` in a fresh Alpine Linux guest. You can create files, run LuaJIT and try SQL on a blank SQLite database. Select **Connected shell** to resume your connected terminal. Select the × on the Offline tab to discard it. **Restart** takes a new copy. Switching tabs leaves the existing copy in place.
+Studio copies the current draft to `/work` in a fresh Alpine Linux guest. You can create files, run LuaJIT and try SQL on a blank SQLite database. Select **Connected shell** to resume your connected terminal. Select the × on the Offline tab to discard it. **Restart** takes a new copy. Switching tabs leaves the existing copy in place.
 
 ```sh
 uname -m
@@ -10,7 +10,7 @@ luajit -e 'print(6 * 7)'
 sqlite3 :memory: 'SELECT 42'
 ```
 
-The prompt says **offline**. Changes stay there until the shell exits or goes five minutes without terminal input. Long-running jobs also end at the timeout. The tab can reattach across a browser reload. Only the administrator who started the offline shell can reconnect to that running guest. Connected shells remain shared among Studio administrators. Only use synthetic data.
+Each example calculation should return `42`. Your changes stay in the guest until the shell exits or goes five minutes without terminal input. Long-running jobs also end at the timeout. The tab can reattach across a browser reload. Only the administrator who started the offline shell can reconnect to that running guest. Connected shells remain shared among Studio administrators. Only use synthetic data.
 
 ## Working with an agent
 

@@ -1,6 +1,6 @@
 # Run a festival with Atlas
 
-Start with a **new** Studio installation. Select **Atlas Festival Operations** under **Browse templates**, leave the optional idea empty, leave mail off and choose **Only me**. No provider login is needed to run the simulation. The German interface uses fictional people, locations, times and attendance estimates. This is a shared demo board. Anyone with site access can dispatch teams and read or export the journal. Keep it private.
+On a fresh installation, sign in as an administrator and open **Workspace → Chat → Browse templates**. Select **Atlas Festival Operations**, leave the optional request empty and keep mail off. Choose **Only Me**, then **Next → Create & Launch**. You can run the simulation without an AI account. The German interface uses fictional people, locations, times and attendance estimates. This is a shared demo board. Anyone with site access can dispatch teams and read or export the journal. Keep it private.
 
 ![Atlas showing three open requests on a simulated festival map](/atlas.png)
 
@@ -15,7 +15,7 @@ SQLite stores the board across reloads on a default installation. Reload to see 
 
 ## Change the look with an isolated agent
 
-Open **Isolate**, choose Antigravity, then try this before signing in.
+Open **Workspace → Chat → Terminal → Isolate**. Select Antigravity, review **Allowed HTTPS destinations** and choose **Start session**. At the guest prompt, try this before signing in.
 
 ```sh
 agy-auto --explain 'Style .urgent in static/css/atlas.css'
@@ -27,4 +27,4 @@ Sign in with `agy login --no-browser` in the isolated guest. Ask for a visible c
 agy-auto 'In static/css/atlas.css give .urgent a pale amber background and a bold orange left border.'
 ```
 
-Private sites start with Instant Live. In **History**, choose **Hold live version** before importing, or switch to Safe publishing. Return to the guest and open **Review changes**. Check the actual file, select **Close guest after applying** and choose **Apply to draft**. Check the urgent card in Preview, including a narrow viewport. Run **Test draft**, then publish the tested version in History. Run the included UI journey in Studio to check navigation without creating tickets. For other CLIs see [Isolated agents](./isolated-agents).
+Check **Settings → Site → Publishing mode**. If **Instant Live** is active, choose **History → Hold live version** before importing, or switch to **Safe Preview → Publish**. Return to the guest and open **Review changes**. Check the actual file, select **Close guest after applying** and choose **Apply to draft**. Check the urgent card in Preview, including a narrow viewport. Run **Test draft**, then publish the tested version in History. Run the included UI journey in Studio to check navigation without creating tickets. For other CLIs see [Isolated agents](./isolated-agents).

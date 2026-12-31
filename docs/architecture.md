@@ -1,6 +1,6 @@
 # How ALOHA Studio runs a site
 
-Each installation serves one application. [Docker](docker.md) and [native Ubuntu](vps.md) share a Linux build and use separate OS accounts for Studio, the public app, the agent and browser checks. The local owner signs in at `/_studio/`. All persistent standalone data lives under `/var/lib/aloha-studio`. The visitor app and Studio share one configured origin.
+Each installation serves one application. Open **Settings → Site** to check the Studio and Live addresses. [Docker](docker.md) and [native Ubuntu](vps.md) share a Linux build and use separate OS accounts for Studio, the public app, the agent and browser checks. The local owner signs in at `/_studio/`. All persistent standalone data lives under `/var/lib/aloha-studio`. The visitor app and Studio share one configured origin.
 
 On Cloudron, the main app location (`CLOUDRON_APP_ORIGIN`, port 3000) serves Studio, its API, WebSocket and OIDC callback. The [additional HTTP service](https://docs.cloudron.io/packaging/manifest/#httpports) (`LIVE_DOMAIN`, port 3001) serves the live app and sandboxed preview. Each listener checks the configured hostname. Cloudron probes Studio health internally. Both ports belong behind the Cloudron proxy. See [Cloudron administrator access](install.md#administrator-access) for owner and group rules.
 
@@ -10,6 +10,7 @@ Cloudron uses distinct origins. Studio login and tab cookies are host-only. Priv
 
 - Open `/_studio/` as a top-level page. Studio issues a browser-bound proof with that navigation. Protected browser API calls send it in `X-Aloha-Tab` and the WebSocket handshake uses a subprotocol. Session and role checks still apply. Keep these headers out of logs. Reload open Studio tabs after a server restart.
 - The embedded preview uses a sandbox with scripts and forms enabled and an opaque origin. Its JavaScript cannot directly read the editor DOM. Element selection checks the frame, origin and a fresh message channel for each load. Studio keeps account credentials and the tab proof out of this channel.
+- Studio opens [approved video players](design-system.md#preview-videos-and-admin-approvals) in a separate frame after confirmation. The player can use its own origin while the draft remains isolated. A Preview approval leaves Live unchanged.
 - Browser storage, cookie behavior and requests from the frame may differ from the published site. Test authentication, submissions and navigation in a private session on a test installation before launch. Use synthetic records. Avoid sharing preview URLs or login links.
 
 See the [security policy](https://github.com/patattzel/ALOHA-Studio/blob/main/SECURITY.md) for reporting and deployment guidance.
@@ -22,7 +23,7 @@ See the [security policy](https://github.com/patattzel/ALOHA-Studio/blob/main/SE
 2. A supported write triggers a refresh of the selected preview route after 180 ms of quiet. This timer does not wait on the homepage. A broken page should show its error. The timer measures scheduling, not the time to paint.
 3. A managed task checks its work at the end of the turn. Studio groups terminal writes after 3.5 seconds of quiet, with an allowance for ongoing terminal output. See [grouping and local tools](quality.md#how-studio-groups-edits).
 4. Studio validates the draft and tests a frozen Git tree. A newer write invalidates an older check. Successful saves make a local Git checkpoint. A remote Git account is optional.
-5. Safe Preview waits for **Publish**. Instant Live publishes a passing version automatically unless **Hold live version** is active. Hold is useful when a multi-step change may be valid halfway through.
+5. **Safe Preview** waits for an administrator to choose **Publish**. **Instant Live** can publish an administrator’s changes after checks unless **Hold live version** is active. Editor changes and site imports stay in Preview. Hold is useful when a multi-step change may be valid halfway through.
 6. Static checks review eligible, clean revisions after commit. AI review of saved code and automatic runtime repair are separate options. Both start disabled on a new site. Runtime monitoring can record incidents even when repairs are off. Automatic repair has a cooldown, an attempt limit and a workspace guard. Preview incidents are observational. Follow [preview recovery](#when-the-preview-is-unavailable) if the service fails.
 
 ## Which copy did I just test?
@@ -52,10 +53,10 @@ To publish, Studio prepares the inactive live directory, starts OpenResty and ve
 
 ## When the preview is unavailable
 
-Open **Reload preview** after a few seconds. This requests a health check and allows a missing worker to restart. No preview request is replayed against live. To inspect the installation, replace the example host below.
+Choose **Reload preview** in **Workspace** after a few seconds. This requests a health check and allows a missing worker to restart. No preview request is replayed against live. To inspect the installation, replace the example host below.
 
 ```sh
-curl -fsS https://example.org/health
+curl -fsS https://studio.example.org/health
 ```
 
 - `ok` tracks the launcher and live worker so Cloudron can keep a working public app running during a preview failure.
@@ -71,7 +72,7 @@ On Cloudron, Studio and the preview worker share the workspace group. Startup pr
 
 ## Returning to a working version
 
-Use **History → Publish & hold** to leave the draft and database in place while switching the live code. Use a code-only restore to replace draft files. A full restore requires Instant Live with no hold. It replaces the live code, database and any uploads included in the checkpoint. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Keep a separate whole-installation backup as checkpoints cover only the application.
+As an administrator, choose **History → Publish & hold** to switch the live code while keeping the draft. Check compatibility with current data before switching. To restore files and keep the existing records, choose **Restore → Design & Features Only**. Select Safe Preview first if you want to review those files before publication. A full restore requires a database snapshot, **Instant Live** and no active hold. It replaces the live code, database and any uploads included in the checkpoint. Studio asks for confirmation. Later data changes can be lost. Neither option reverses external effects such as email already sent. Keep a separate whole-installation backup as checkpoints cover only the application.
 
 The PostgreSQL configuration uses `pg_dump` for snapshots. Rehearsal requires the PostgreSQL server tools in the Studio container and the default `public` schema. Studio blocks publication if the active schema differs. For migration checks, Studio starts a separate local cluster and imports the `public` schema plus `_aloha_migrations` metadata. A rehearsal cannot reproduce every live constraint failure, external integration or concurrent write. Verify backup recovery and data-dependent changes on a private clone. [Review the migration and choose initial rows](migrate.md#review-database-changes-before-publishing) before going live.
 
