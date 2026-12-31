@@ -72,7 +72,7 @@ Choose **Fix with AI** on a failing draft to request a repair and a fresh check.
 
 Administrators can expand **Terminal** from Chat. On first use, choose **Isolate** to review changes in a temporary copy or **Offline shell** to experiment without network access. **Connected shell** gives direct access to the working draft and shared AI accounts. Chat also works directly on the draft. Use a connected agent only with trusted code and instructions. Closing the panel keeps the session running. On a phone, tap **Chat** to return to your messages. Automated requests use one-shot editing modes. A manually launched CLI may still prompt for permissions.
 
-Try [Atlas Festival Operations](docs/atlas.md) on a fresh private site to dispatch crews, inspect the timeline and test a focused edit.
+Try [Atlas Festival Operations](docs/atlas.md) on a fresh private site. Assign a team, check the journal and change the style of an urgent request.
 
 In an [isolated session](docs/isolated-agents.md), run `agy-auto`, `codex-auto`, `claude-auto`, `gemini-auto` or `opencode-auto` for the chosen CLI and describe the task. Add `--explain` before the task to check scope without calling a model. The agent can use a focused excerpt or request a full workspace run. For large stylesheets, name one class or ID. Shared rules can supply context, and the terminal explains any switch to the full workspace. Review proposed changes before applying them to the draft.
 

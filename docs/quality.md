@@ -38,7 +38,7 @@ Before you save a policy, a starter with no explicit journeys can report missing
 
 For a native dropdown, use `{"select":"#topic","value":"support"}` before clicking submit. Use the option value, which may differ from the visible label. This lets the form start on a required empty placeholder.
 
-For pages that load data after navigation, start the journey with a `visible` step for an element that appears when the data is ready. Atlas uses `{"visible":".ticket"}` to wait for loaded tickets before counting controls and inspecting layout.
+For pages that load data after navigation, start the journey with a `visible` step for an element that appears when the data is ready. [Atlas](./atlas#follow-a-request) uses `{"visible":".ticket"}` to wait for the first request in Dispatch before counting controls and inspecting layout.
 
 Place `ui-checks.json` at the app root. Studio asks its managed agents to extend these tests for new features. Only explicit journeys submit custom forms. For example, a standard sign-in test can use the synthetic member created for the isolated run.
 

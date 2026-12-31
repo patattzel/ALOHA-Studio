@@ -46,9 +46,9 @@ export const films = {
       [23, 'Check the phone layout', 'Inspect the revised map on a narrow screen. All five numbered pins should fit.'],
       [28, 'Add an action', 'Ask for a button to assign Gate Stewards to Team Nova. The assignment must survive a reload.'],
       [34, 'Report a failed request', 'The fourth draft returns HTTP 500. Give agy the failing route and the location of the database query.'],
-      [40, 'Check the repair', 'The fifth change fixes the query. On a local test site, select a pin and check that four requests are open.'],
+      [40, 'Check the draft', 'The fifth change fixes the query. In Studio’s embedded preview, select a map pin and check that four requests are open.'],
       [46, 'Assign a team', 'Choose Assign to Team Nova under Gate Stewards. The number of open requests drops to three.'],
-      [51, 'Reload the page', 'After reload, three requests remain open and Gate Stewards still shows Assigned to Team Nova.']
+      [51, 'Reload preview', 'Choose Reload preview next to the address field. Three requests remain open and Gate Stewards still shows Assigned to Team Nova.']
     ]
   }
 } satisfies Record<string, Guide>

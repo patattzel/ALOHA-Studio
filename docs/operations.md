@@ -97,6 +97,6 @@ Require **Studio verification** on main. A code change must pass the Linux suite
 | Terminal disconnects | Reload the Studio tab. Check WebSocket forwarding, the subprotocol header and proxy timeouts. |
 | Visitor app fails after moving data | Verify Linux ownership and permissions on the volume, including SQLite journal files. Avoid granting world write access. |
 | Browser checks stop | Check free RAM, temp space and service logs. Finish an isolated session before retrying. |
-| A form returns HTTP 403 in Preview | Reload the draft and retry with fresh test data. Some browsers restrict the cookies a form needs in an embedded preview over local HTTP. Retest over [HTTPS](#public-https) and check the form’s security token. Keep CSRF protection enabled. |
+| A form returns HTTP 403 in Preview | Choose **Reload preview** to get a fresh form. For local HTTP, open the exact [configured loopback address](#private-access) and use a current Studio build. Older builds could lose the draft cookie when submitting a form. If the problem persists, check that the form sends its current CSRF token and your browser allows the draft cookie. Keep CSRF protection enabled. |
 | A video is blocked in Preview | Review the provider and the exact embed address under [Settings → Site → Preview embeds](design-system.md#preview-videos-and-admin-approvals). |
 | Preview unavailable | Follow the [preview recovery steps](architecture.md#when-the-preview-is-unavailable). |

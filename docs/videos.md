@@ -1,6 +1,6 @@
 # Video guides
 
-Choose a walkthrough or open **Steps and timestamps** to jump to a particular action. The examples use Studio 0.21.7 and fictional data. Riverfest has background music. The other three guides are silent.
+Choose a walkthrough or open **Steps and timestamps** to jump to a particular action. The examples use fictional data. For the local preview workflow, use the latest Studio build from the main branch. Riverfest has background music. The other three guides are silent.
 
 ## Install Studio
 
@@ -22,7 +22,9 @@ Using Cloudron? Follow the [two-domain installation guide](install.md#cloudron) 
 
 Start with a private blank project. Ask for the smallest useful dashboard in Chat, then look at the result before making the next request. When something breaks, tell the agent which action failed, on which page and at what screen width.
 
-This is a replay. We loaded the prompts, replies and file changes from five earlier Antigravity runs into the current Studio interface. The last three scenes show a local test site. We tested the assignment there because the [form in the embedded preview](operations.md#troubleshooting) returned HTTP 403 over local HTTP. After we assigned Gate Stewards to Team Nova and reloaded the page, three requests remained open.
+The video replays the prompts, replies and file changes from five earlier Antigravity runs. We recorded the final steps in Chrome with the draft open in Studio.
+
+**Try the save at 0:46.** Under **Gate Stewards**, choose **Assign to Team Nova**. The open count drops from four to three. Select **Reload preview** beside the address field. The count should still be three and the request should say **Assigned to Team Nova**. This saves the assignment in the draft database. The live site stays unchanged.
 
 ::: details Read the five prompts and see what changed
 

@@ -1,17 +1,22 @@
 # Run a festival with Atlas
 
-On a fresh installation, sign in as an administrator and open **Workspace → Chat → Browse templates**. Select **Atlas Festival Operations**, leave the optional request empty and keep mail off. Choose **Only Me**, then **Next → Create & Launch**. You can run the simulation without an AI account. The German interface uses fictional people, locations, times and attendance estimates. This is a shared demo board. Anyone with site access can dispatch teams and read or export the journal. Keep it private.
+Try dispatching a team to refill a water station at a simulated festival. The board starts with three open requests and five available teams. You can run it without an AI account.
 
-![Atlas showing three open requests on a simulated festival map](/atlas.png)
+On a fresh installation, sign in as an administrator and open **Workspace → Chat → Browse templates**. Select **Atlas Festival Operations**, leave the optional request empty and keep mail off. Choose **Only Me**, then **Next → Create & Launch**. Keep the site private and use fictional data. Anyone with access can assign teams and export the journal.
+
+This walkthrough shows an English version of the demo. The bundled starter opens in German. You can use your browser’s page translation to follow along. Some labels may differ.
+
+![Atlas at 18:30 with Rhine Stage at the lower right of the map and three requests in Dispatch](/atlas.png)
 
 ## Follow a request
 
-1. On **Übersicht**, select **Rheinbühne → Hier melden**. Enter *Wasserstation auffüllen* and choose **Dringend**.
-2. Open the new ticket, choose **Nova** and press **Team zuweisen**. The team is now busy and disappears from the list of available teams.
-3. Under **Programm**, press **+15 min** and filter by stage. Only the simulated clock advances. It stops at 23:30.
-4. Under **Teams**, select Nova's ticket and press **Einsatz abschliessen**. Export **Journal → CSV** to check the sequence.
+1. On **Overview**, select **Rhine Stage** at the lower right of the map, then **Report here**. Enter *Refill the water station*, set the priority to **Urgent** and choose **Create request**.
+2. Open the new request in **Dispatch**. Select **Nova** under **Available team** and choose **Assign team**. Nova is now busy, leaving four teams available.
+3. Open **Schedule** and press **+15 min**. The simulated clock advances to 18:45. Filter by **Rhine Stage** to see five acts.
+4. Open **Teams**, select Nova’s request and choose **Close request**. Nova is available again.
+5. Reload the page and open **Journal**. Check that the water station request was completed. Choose **CSV** to download the sequence of events as `atlas.csv`.
 
-SQLite stores the board across reloads on a default installation. Reload to see changes from other tabs. If a tab sends an old revision, Atlas rejects the write and refreshes the board. Use synthetic data only. The starter holds up to 200 tickets including closed ones.
+On a default installation, SQLite saves the board between visits. Reload to see changes from other tabs. If a tab sends an old revision, Atlas rejects the change and refreshes the board. The clock stops at 23:30 and the board holds up to 200 requests, including closed ones.
 
 ## Change the look with an isolated agent
 
