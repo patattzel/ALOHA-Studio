@@ -3,7 +3,8 @@ import { advanceSequences } from "../postgres-inspector.js";
 import { createHash } from "node:crypto";
 import { openSqlite as open } from "../db/safe-sqlite.js";
 import { existsSync } from "node:fs";
-import type { SQLInputValue } from "node:sqlite";
+import type { Client } from "pg";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { withClient } from "./postgres-sandbox.js";
 
 export type Database = { sqlite: string; postgres?: string };
@@ -11,7 +12,7 @@ type Column = { name: string; type: string; key: boolean; required: boolean };
 type Table = { name: string; columns: Column[]; count?: number };
 export type Schema = Table[];
 type Choice = { table: string; keys: string[] };
-type Batch = { table: string; columns: string[]; values: SQLInputValue[][] };
+type Batch = { table: string; columns: string[]; values: SQLInputValue[][]; starter?: Starter & { key: string } };
 
 const secret = /(?:password|secret|credential|token|api_key|^pin$)/i;
 
@@ -99,8 +100,89 @@ export function compareSchema(before: Schema, after: Schema) {
   return { changes, risks };
 }
 
-type Offer = { name: string; rows: number; keys: string[]; labels?: Record<string,string>; reason?: string };
-export type Rehearsal = { before: Schema; after: Schema; tree: string; warnings?: string[] };
+type Starter = { count: number; digest: string };
+type Starters = Map<string, Starter | null>;
+
+function fingerprint(hashes: string[]): Starter {
+  return {
+    count: hashes.length,
+    digest: createHash("sha256").update(hashes.sort().join("")).digest("hex"),
+  };
+}
+
+async function postgresStarters(client: Client, name: string) {
+  // Hash the database representation before the pg driver converts dates or numbers.
+  const { rows } = await client.query<{ digest: string }>(
+    `SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.row_to_json(t)::text,'UTF8')),'hex')
+      AS digest FROM public.${ident(name)} t LIMIT 501`,
+  );
+  return fingerprint(rows.map((r) => r.digest));
+}
+
+function sqliteStarters(file: DatabaseSync, name: string) {
+  const read = file.prepare("SELECT * FROM " + ident(name) + " LIMIT 501");
+  read.setReadBigInts(true);
+  const hashes: string[] = [];
+  let bytes = 4 * 1024 * 1024;
+  for (const row of read.iterate()) {
+    const values = Object.values(row);
+    if (values.some((v) => v instanceof Uint8Array || (typeof v === "number" && !Number.isFinite(v)))) return null;
+    const encoded = JSON.stringify(values, (_, v) => (typeof v === "bigint" ? { integer: v.toString() } : v));
+    if ((bytes -= Buffer.byteLength(encoded)) < 0) return null;
+    hashes.push(createHash("sha256").update(encoded).digest("hex"));
+  }
+  return fingerprint(hashes);
+}
+
+// Evidence comes only from the isolated startup probe, never from a client
+// or from Live. Existing tables are ineligible even if they currently look empty.
+export async function captureStarterRows(db: Database, before: Schema, after: Schema): Promise<Starters> {
+  const result: Starters = new Map();
+  const existing = new Set(before.map((t) => t.name));
+  const candidates = after.filter(({ name, columns }) =>
+    !existing.has(name) && visible(name) && !secret.test(name) && columns.length <= 64 &&
+    columns.filter((c) => c.key).length === 1 && !columns.some((c) => protectedColumn(c.name, c.type)),
+  );
+  if (!candidates.length) return result;
+  async function collect(read: (name: string) => Promise<Starter | null>) {
+    let remaining = 2000;
+    for (const [index, { name }] of candidates.entries()) {
+      const starter = index < 128 && remaining > 0 ? await read(name) : null;
+      if (!starter || starter.count > 500 || starter.count > remaining) result.set(name, null);
+      else if (starter.count) {
+        remaining -= starter.count;
+        result.set(name, starter);
+      }
+    }
+    return result;
+  }
+  if (db.postgres) return withClient(db.postgres, (client) => collect((name) => postgresStarters(client, name)));
+  const file = open(db.sqlite);
+  try {
+    return await collect(async (name) => sqliteStarters(file, name));
+  } finally {
+    file.close();
+  }
+}
+
+function verifyStarter(batch: Batch, actual: Starter | null) {
+  if (!actual || actual.count !== batch.starter?.count || actual.digest !== batch.starter.digest)
+    throw new StarterMismatch();
+}
+
+class StarterMismatch extends Error {}
+
+function mergeStarter(batch: Batch) {
+  if (!batch.starter) return "";
+  const pk = batch.starter.key;
+  const others = batch.columns.filter((name) => name !== pk);
+  const assignments = (others.length ? others : [pk]).map((name) => ident(name) + "=excluded." + ident(name));
+  return " ON CONFLICT (" + ident(pk) + ") DO UPDATE SET " + assignments.join(",") +
+    " RETURNING CAST(" + ident(pk) + " AS TEXT) AS imported_key";
+}
+
+type Offer = { starterRows?: number; name: string; rows: number; keys: string[]; labels?: Record<string,string>; reason?: string };
+export type Rehearsal = { before: Schema; after: Schema; tree: string; starterRows?: Starters; warnings?: string[] };
 export const shape = (s: Schema) => s.map(({ name, columns }) => ({ name, columns }));
 export function reviewMigration(db: Database, preview: string, check: Rehearsal) {
   const { before, after, tree } = check;
@@ -142,6 +224,11 @@ export function reviewMigration(db: Database, preview: string, check: Rehearsal)
       }
       if (cols.some((c) => secret.test(c)) || secret.test(name) || protectedColumn(pk[0].name, pk[0].type)) {
         offer.reason = "Restricted fields cannot be copied.";
+        continue;
+      }
+      const starter = check.starterRows?.get(name);
+      if (starter === null) {
+        offer.reason = "Too many or unsupported starter rows. Use CSV after publication.";
         continue;
       }
       const values: SQLInputValue[][] = [];
@@ -191,18 +278,27 @@ export function reviewMigration(db: Database, preview: string, check: Rehearsal)
         continue;
       }
       remaining -= rows;
-      records.set(name, { table: name, columns: cols, values });
+      const batch: Batch = { table: name, columns: cols, values };
+      if (starter) {
+        offer.starterRows = starter.count;
+        batch.starter = { ...starter, key: pk[0].name };
+      }
+      records.set(name, batch);
     }
   } finally {
     file?.close();
   }
-  const revision = hash.update(JSON.stringify(tables)).digest("hex");
+  const base = hash.update(JSON.stringify(tables)).digest("hex");
+  const starters = [...records.values()].flatMap((b) => b.starter ? [b.starter.digest] : []);
+  // A varying default (e.g. the current time) must not block publishing without an import.
+  const revision = starters.length ? base + "." + createHash("sha256").update(starters.join("")).digest("hex") : base;
   const plan = { engine, revision, changes, risks, tables };
   function select(input: unknown) {
     if (risks.length) throw Error("Possible data loss. " + risks.join(". "));
     if (input === undefined) return [];
     const request = input as { revision: string; selections: Choice[] };
-    if (request?.revision !== revision || !Array.isArray(request.selections))
+    if (!Array.isArray(request?.selections) || typeof request.revision !== "string" ||
+        (request.selections.length ? request.revision !== revision : request.revision.split(".")[0] !== base))
       throw Error("Database plan changed. Review publication again.");
     const batches: Batch[] = [];
     const seen = new Set<string>();
@@ -252,7 +348,8 @@ export async function applySelection(db: Database, batches: Batch[]) {
             if (!b) throw Error("Cyclic references");
             pending.delete(b.table);
             await c.query("LOCK TABLE public." + ident(b.table) + " IN SHARE ROW EXCLUSIVE MODE");
-            if ((await c.query("SELECT 1 FROM public." + ident(b.table) + " LIMIT 1")).rows.length) throw Error();
+            if (b.starter) verifyStarter(b, await postgresStarters(c, b.table));
+            else if ((await c.query("SELECT 1 FROM public." + ident(b.table) + " LIMIT 1")).rows.length) throw new StarterMismatch();
             const tuples = b.values.map(
               (_, i) => "(" + b.columns.map((_, j) => "$" + (i * b.columns.length + j + 1)).join(",") + ")",
             );
@@ -262,9 +359,14 @@ export async function applySelection(db: Database, batches: Batch[]) {
               " (" +
               b.columns.map(ident).join(",") +
               ") VALUES " +
-              tuples.join(",");
+              tuples.join(",") + mergeStarter(b);
             const result = await c.query(sql, b.values.flat());
             if (result.rowCount !== b.values.length) throw Error("Unexpected row count");
+            if (b.starter) {
+              const keys = new Set(result.rows.map((r) => r.imported_key));
+              const index = b.columns.indexOf(b.starter.key);
+              if (b.values.some((row) => !keys.has(String(row[index])))) throw new StarterMismatch();
+            }
             await advanceSequences(c, b.table, b.columns, "public");
           }
           await c.query("COMMIT");
@@ -277,7 +379,8 @@ export async function applySelection(db: Database, batches: Batch[]) {
     try {
       file.exec("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON;");
       for (const b of batches) {
-        if (file.prepare("SELECT 1 FROM " + ident(b.table) + " LIMIT 1").get()) throw Error();
+        if (b.starter) verifyStarter(b, sqliteStarters(file, b.table));
+        else if (file.prepare("SELECT 1 FROM " + ident(b.table) + " LIMIT 1").get()) throw new StarterMismatch();
         const stmt = file.prepare(
           "INSERT OR ABORT INTO " +
             ident(b.table) +
@@ -285,15 +388,21 @@ export async function applySelection(db: Database, batches: Batch[]) {
             b.columns.map(ident).join(",") +
             ") VALUES (" +
             b.columns.map(() => "?").join(",") +
-            ")",
+            ")" + mergeStarter(b),
         );
-        for (const row of b.values) if (stmt.run(...row).changes !== 1) throw Error("Unexpected row count");
+        for (const row of b.values) {
+          if (b.starter) {
+            if (stmt.get(...row)?.imported_key !== String(row[b.columns.indexOf(b.starter.key)])) throw new StarterMismatch();
+          } else if (stmt.run(...row).changes !== 1) throw Error("Unexpected row count");
+        }
       }
       file.exec("COMMIT");
     } finally {
       file.close();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof StarterMismatch)
+      throw Error("No preview rows copied. The destination differs from the checked starter rows. Review publication again.");
     throw Error("No preview rows copied. Check for existing records, required fields or missing references.");
   }
 }

@@ -22,7 +22,7 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
     let publishId = "";
     let polls = 0;
     const plan = {engine: "postgres", revision:"verified", changes:["Create events"], risks: [] as string[],
-      tables: [{name:"events", rows:3, keys:["1","2","<script>"]}]};
+      tables: [{name:"events", rows:3, starterRows:2, keys:["1","2","<script>"]}]};
     let liveEmpty = false;
     let liveUnavailable = false;
     let venue = "Published";
@@ -254,6 +254,8 @@ test("Data separates SQLite preview and live PostgreSQL, edits and filters rows 
     plan.risks = [];
     await page.click("#btn-publish");
     await page.click(".publish-review summary");
+    await page.getByText("events · 3 rows in Preview · 2 starter rows", {exact:true}).waitFor();
+    await page.getByText("Other starter rows stay.", {exact:false}).waitFor();
     assert.equal(await page.locator(".publish-review script").count(),0);
     assert.equal(await page.locator(".publish-review input:checked").count(),0);
     await page.check('[data-copy-key="1"]');

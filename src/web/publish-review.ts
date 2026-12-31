@@ -6,7 +6,18 @@ interface PublishPlan {
   revision: string;
   changes: string[];
   risks: string[];
-  tables: Array<{ name: string; rows: number; keys: string[]; labels?:Record<string,string>; reason?: string }>;
+  tables: Array<{
+    name: string;
+    rows: number;
+    keys: string[];
+    labels?: Record<string, string>;
+    starterRows?: number;
+    reason?: string;
+  }>;
+}
+
+function hasStarterRows(table: PublishPlan["tables"][number]) {
+  return table.keys.length > 0 && (table.starterRows ?? 0) > 0;
 }
 
 function messages(items: string[]) {
@@ -47,7 +58,8 @@ export async function reviewPublish(sha?: string): Promise<PublishMigration | nu
       ${
         selectable
           ? `<strong>Copy preview rows to Live</strong>
-        <p>Select the rows to keep. Leave test data unchecked. Inspect the rows in Data &amp; Mail before copying them.</p>`
+        <p>Select the rows to keep. Leave test data unchecked. Inspect the rows in Data &amp; Mail before copying them.</p>
+        ${tables.some(hasStarterRows) ? "<p>Selected Preview rows replace starter rows with the same key. Other starter rows stay. Copying never overwrites existing Live tables.</p>" : ""}`
           : ""
       }
       ${
@@ -57,7 +69,7 @@ export async function reviewPublish(sha?: string): Promise<PublishMigration | nu
               .map(
                 (table, index) => `
         <details data-copy-table="${index}">
-          <summary>${escapeHtml(table.name)} · ${escapeHtml(table.rows)} ${table.rows === 1 ? "row" : "rows"}</summary>
+          <summary>${escapeHtml(table.name)} · ${escapeHtml(table.rows)} ${table.rows === 1 ? "row" : "rows"}${hasStarterRows(table) ? ` in Preview · ${escapeHtml(table.starterRows)} starter ${table.starterRows === 1 ? "row" : "rows"}` : ""}</summary>
           ${table.reason ? `<p class="card-desc">${escapeHtml(table.reason)}</p>` : ""}
           ${
             table.keys.length

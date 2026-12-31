@@ -3,7 +3,7 @@ import { unavailableRoutes } from "./agents/migration-plan.js";
 import { initialBlankKey } from "./coming-soon.js";
 import { sqliteCli } from "./db/safe-sqlite.js";
 import { testOnRehearsalCopy, watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
-import { applySelection, compareSchema, reviewMigration, schema, schemaForAgent, shape, type Rehearsal } from "./versioning/publish-data.js";
+import { applySelection, captureStarterRows, compareSchema, reviewMigration, schema, schemaForAgent, shape, type Rehearsal } from "./versioning/publish-data.js";
 import { insightNotice } from "./insights.js";
 import { standaloneOrigin } from "./standalone.js";
 import { execFile } from "node:child_process";
@@ -576,7 +576,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         if(!await probeUnixHealth(socketPath,"/"))
           throw new CheckFailure("Candidate failed against a copy of the live database schema ("+(postgres?"PostgreSQL":"SQLite")+"). Live version unchanged.");
         const after = await schema(target,true);
-        const check = {tree,before,after,warnings:await observed?.()};
+        const check = {tree,before,after,starterRows:await captureStarterRows(target,before,after),warnings:await observed?.()};
         const selected = migration === undefined ? [] : reviewMigration(liveDb,preview.config.dbPath,check).select(migration);
         if (selected.length) {
           await openresty.stop("openresty-test");

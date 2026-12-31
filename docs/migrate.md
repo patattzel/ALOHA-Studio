@@ -200,6 +200,8 @@ In **Safe Preview**, back up the site and run **Test draft**. Choose **Publish**
 
 Under **Copy preview rows to Live**, select only records you want to publish. For an event, copy the sessions and leave test registrations unchecked. Confirm **Publish**, then check counts and keys under **Tables → Live**.
 
+**Starter rows** are records the app creates when it sets up a new table. A selected Preview row replaces the starter row with the same key or adds a new row if the key is missing. Unselected starter rows stay. This step never overwrites existing Live tables.
+
 ::: details What can block publication or copying?
 
 Review new tables and columns. Dropped tables or columns and changes to types, primary keys or nullability can block publication. Resolve risks, retest and repeat the review if the plan changes.

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.9] - 2026-12-31
+
+- Publish selected Preview rows into new SQLite and PostgreSQL tables even when the app creates starter content. Studio verifies the initial rows again under a write lock before copying. Existing Live tables stay out of the import.
+- Show starter counts and explain which records will change in the publish dialog. Leave all rows unchecked to skip copying.
+- Guide the agent to keep sample data in tests and create requested starter content once in a migration.
+
 ## [0.21.8] - 2026-12-31
 
 - Keep form submissions and browser requests in the correct preview session on local HTTP and standalone HTTPS. Draft and visitor cookies stay separate.

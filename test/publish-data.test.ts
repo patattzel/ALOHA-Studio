@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import {
   applySelection,
+  captureStarterRows,
   compareSchema,
   reviewMigration,
   schema,
@@ -78,6 +79,98 @@ test("First publication binds explicit keys to the checked tree and values, roll
 });
 
 const enabled = process.env.ALOHA_TEST_POSTGRES === "1";
+
+for (const engine of ["sqlite", "postgres"] as const) {
+  test(`First import on ${engine} merges selected preview rows only into verified starter data`, {
+    skip: engine === "postgres" && !enabled,
+  }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "first-import-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const preview = join(root, "preview.db");
+    const existing = "CREATE TABLE visitors(id TEXT PRIMARY KEY, label TEXT NOT NULL);";
+    const ddl = `CREATE TABLE articles(id TEXT PRIMARY KEY, title TEXT NOT NULL);
+      CREATE TABLE sections(id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE);`;
+    const draft = new DatabaseSync(preview);
+    draft.exec(existing + ddl + `
+      INSERT INTO visitors VALUES('v','Draft visitor');
+      INSERT INTO articles VALUES('a','Edited'),('b','Not selected'),('c','New');
+      INSERT INTO sections VALUES('s','Published'),('t','Additional'),('u','Unchanged');`);
+    draft.close();
+
+    async function run(postgres?: string) {
+      const target = { sqlite: join(root, "live.db"), postgres };
+      const file = postgres ? undefined : new DatabaseSync(target.sqlite);
+      t.after(() => file?.close());
+      const exec = async (sql: string) => postgres ? withClient(postgres, c => c.query(sql)) : file!.exec(sql);
+      const read = async (sql: string) => postgres
+        ? withClient(postgres, async c => (await c.query(sql)).rows)
+        : file!.prepare(sql).all().map(row => ({ ...row }));
+      await exec(existing + "INSERT INTO visitors VALUES('v','Live visitor')");
+      const before = await schema(target, true);
+      await exec(ddl + `
+        INSERT INTO articles VALUES('a','Starter A'),('b','Starter B');
+        INSERT INTO sections VALUES('s','Starter S'),('u','Unchanged');`);
+      const after = await schema(target, true);
+      const check = { tree: "draft", before, after, starterRows: await captureStarterRows(target, before, after) };
+      const { plan, select } = reviewMigration(target, preview, check);
+      assert.deepEqual(plan.tables.map(({ name, starterRows }) => [name, starterRows]), [
+        ["articles", 2],
+        ["sections", 2],
+      ]);
+      assert.doesNotMatch(JSON.stringify(plan), /Starter A|Starter S|Live visitor/);
+      const selection = {
+        revision: plan.revision,
+        selections: [
+          { table: "articles", keys: ["a", "c"] },
+          { table: "sections", keys: plan.tables[1].keys },
+        ],
+      };
+      const articles = "SELECT * FROM articles ORDER BY id";
+      const initial = await read(articles);
+      await applySelection(target, select(undefined));
+      assert.deepEqual(await read(articles), initial);
+
+      // The keys and counts still match. A different value must invalidate both
+      // the administrator's review and any already prepared import.
+      await exec("UPDATE sections SET label='Changed' WHERE id='s'");
+      const changed = { ...check, starterRows: await captureStarterRows(target, before, after) };
+      const refreshed = reviewMigration(target, preview, changed);
+      await applySelection(target, refreshed.select({ revision: plan.revision, selections: [] }));
+      assert.deepEqual(await read("SELECT * FROM sections WHERE id='s'"), [{ id: "s", label: "Changed" }]);
+      assert.throws(() => refreshed.select(selection), /changed/);
+      assert.throws(() => refreshed.select({ revision: "other", selections: [] }), /changed/);
+      await assert.rejects(applySelection(target, select(selection)), /differs from the checked starter rows/);
+      assert.deepEqual(await read(articles), initial);
+      assert.deepEqual(await read("SELECT * FROM sections WHERE id='s'"), [{ id: "s", label: "Changed" }]);
+
+      await exec("UPDATE sections SET label='Starter S' WHERE id='s'");
+      // A constraint conflict after the articles import must roll back both tables.
+      await exec("CREATE UNIQUE INDEX one_section ON sections ((1)) WHERE id IN ('s', 't')");
+      await assert.rejects(applySelection(target, select(selection)), /No preview rows/);
+      assert.deepEqual(await read(articles), initial);
+      assert.deepEqual(await read("SELECT * FROM sections WHERE id='s'"), [{ id: "s", label: "Starter S" }]);
+      await exec("DROP INDEX one_section");
+      await applySelection(target, select(selection));
+      assert.deepEqual(await read(articles), [
+        { id: "a", title: "Edited" },
+        { id: "b", title: "Starter B" },
+        { id: "c", title: "New" },
+      ]);
+      assert.deepEqual(await read("SELECT * FROM sections ORDER BY id"), [
+        { id: "s", label: "Published" },
+        { id: "t", label: "Additional" },
+        { id: "u", label: "Unchanged" },
+      ]);
+      assert.deepEqual(await read("SELECT * FROM visitors"), [{ id: "v", label: "Live visitor" }]);
+      const live = await schema(target, true);
+      const next = { tree: "next", before: live, after: live, starterRows: await captureStarterRows(target, live, live) };
+      assert.deepEqual(reviewMigration(target, preview, next).plan.tables, []);
+    }
+    if (engine === "postgres") await withPostgresSandbox(root, undefined, run);
+    else await run();
+  });
+}
+
 test("PostgreSQL rehearsal copies metadata without visitor rows and detects destructive statements", {
   skip: !enabled,
 }, async () => {
@@ -149,17 +242,19 @@ if db.is_postgres() then
 else
   db.query("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
 end
+db.query("INSERT INTO events(id,label) VALUES(9,'Starter') ON CONFLICT(id) DO NOTHING")
 app:get("/",function() return "<!doctype html><html><body><main><h1>Events</h1></main></body></html>" end)
 app:get("/count",function() return {layout=false, content_type="text/plain", db.dialect() .. tostring(db.scalar("SELECT count(*) FROM events"))} end)
 return app`;
       await request("files/content", { path: "app.lua", content: code }, "PUT");
       const db = new DatabaseSync(join(root, "data/app/preview/test.db"));
       db.exec(
-        "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,label TEXT NOT NULL); INSERT INTO events VALUES(9,'Keep'),(10,'Skip')",
+        "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,label TEXT NOT NULL); INSERT OR REPLACE INTO events VALUES(9,'Keep'),(10,'Skip')",
       );
       db.close();
       assert.deepEqual((await request("data/tables")).tables, []);
       const plan = await request("publish/plan", {});
+      assert.equal(plan.tables[0].starterRows, 1);
       assert.deepEqual(plan.tables[0].keys, ["9", "10"]);
       await request("publish", {
         migration: { revision: plan.revision, selections: [{ table: "events", keys: ["9"] }] },
