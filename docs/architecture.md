@@ -24,7 +24,7 @@ Watch the [crew assignment at 0:46](videos.md#build-riverfest-from-scratch). For
 The browser test uses fresh data. A separate [migration rehearsal](migrate.md#review-database-changes-before-publishing) checks the proposed changes.
 
 - **SQLite** uses a temporary copy that can contain real records. Studio checks the homepage, table structure, integrity and foreign keys.
-- **PostgreSQL** uses a temporary server with the live `public` schema and migration history. Application rows stay on Live. The active schema must match.
+- **PostgreSQL** uses a temporary server with the live `public` schema and migration history. Application rows stay on Live. For apps with migration history, browser checks run in a separate empty database so one-time migrations create their starter records again. Studio checks that the upgraded schema supports the same fields.
 
 Back up Live before changing tables. A rehearsal can miss errors caused by real data or simultaneous writes. Test those changes on a private clone.
 

@@ -222,7 +222,7 @@ const fixtures = width => ({
 // Run in the test sandbox after the homepage has installed the app's schema.
 // Leave registration journeys in control of the first account unless they request fixtures.
 const rehearsal = process.env.ALOHA_REHEARSAL_POSTGRES;
-if (rehearsal && !/^postgresql:\/\/rehearsal:[0-9a-f]{48}@127\.0\.0\.1:\d{5}\/rehearsal$/.test(rehearsal))
+if (rehearsal && !/^postgresql:\/\/rehearsal:[0-9a-f]{48}@127\.0\.0\.1:\d{5}\/(?:rehearsal|journey_[0-9a-f]{24})$/.test(rehearsal))
   throw Error("Expected disposable PostgreSQL credentials");
 async function seedMembers() {
   if (!visual || !socketPath.endsWith("/checks/test.sock") ||

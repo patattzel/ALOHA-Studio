@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.10] - 2026-12-31
+
+- Run PostgreSQL browser journeys with fresh starter records on repeat publications. The upgrade check still uses a separate copy of the live schema and migration history, without visitor data.
+- Check that the upgraded database supports the fields used by a fresh install. Verify that later releases preserve imported rows and subsequent edits.
+- Give connected agents a working example of the ordered migrations API.
+
 ## [0.21.9] - 2026-12-31
 
 - Publish selected Preview rows into new SQLite and PostgreSQL tables even when the app creates starter content. Studio verifies the initial rows again under a write lock before copying. Existing Live tables stay out of the import.

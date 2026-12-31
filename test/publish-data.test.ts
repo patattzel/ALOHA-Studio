@@ -13,7 +13,7 @@ import {
   schema,
   schemaForAgent,
 } from "../src/server/versioning/publish-data.js";
-import { testOnRehearsalCopy, watchRehearsalDeletes, withClient, withPostgresSandbox } from "../src/server/versioning/postgres-sandbox.js";
+import { testOnFreshDatabase, testOnRehearsalCopy, watchRehearsalDeletes, withClient, withPostgresSandbox } from "../src/server/versioning/postgres-sandbox.js";
 import { createAlohaPlatform } from "../src/server/index.js";
 
 test("First publication binds explicit keys to the checked tree and values, rolls back on conflict and excludes secrets", async (t) => {
@@ -182,6 +182,10 @@ test("PostgreSQL rehearsal copies metadata without visitor rows and detects dest
       INSERT INTO _aloha_migrations VALUES('first','2026-01-01')`),
     );
     await withPostgresSandbox(tmpdir(), live, async (copy) => {
+      await testOnFreshDatabase(copy, async (fresh) => {
+        assert.deepEqual(await schema({sqlite: "", postgres: fresh}), []);
+        await withClient(fresh, (c) => c.query("CREATE TABLE contacts (id TEXT PRIMARY KEY); INSERT INTO contacts VALUES ('demo')"));
+      });
       const inspect = await watchRehearsalDeletes(copy);
       await withClient(copy, async (c) => {
         assert.equal((await c.query("SELECT * FROM contacts")).rowCount, 0);
@@ -237,16 +241,23 @@ test("Studio publishes a SQLite draft on PostgreSQL, copying only the chosen row
       const code = `local app = require("lapis").Application()
 local db = require("aloha.db")
 db.setup()
+db.migrate({{ id="initial", up=function(db)
 if db.is_postgres() then
   db.query("CREATE TABLE IF NOT EXISTS events (id SERIAL PRIMARY KEY, label TEXT NOT NULL)")
 else
   db.query("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
 end
 db.query("INSERT INTO events(id,label) VALUES(9,'Starter') ON CONFLICT(id) DO NOTHING")
-app:get("/",function() return "<!doctype html><html><body><main><h1>Events</h1></main></body></html>" end)
+end }})
+app:get("/",function()
+  local label = db.scalar("SELECT label FROM events WHERE id=9") or "Empty"
+  return "<!doctype html><html><body><main><h1>Events</h1><p>" .. label .. "</p></main></body></html>"
+end)
 app:get("/count",function() return {layout=false, content_type="text/plain", db.dialect() .. tostring(db.scalar("SELECT count(*) FROM events"))} end)
 return app`;
       await request("files/content", { path: "app.lua", content: code }, "PUT");
+      const journey = JSON.stringify([{path:"/",steps:[{text:"Starter"}]}]);
+      await request("files/content", { path: "ui-checks.json", content: journey }, "PUT");
       const db = new DatabaseSync(join(root, "data/app/preview/test.db"));
       db.exec(
         "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,label TEXT NOT NULL); INSERT OR REPLACE INTO events VALUES(9,'Keep'),(10,'Skip')",
@@ -263,7 +274,10 @@ return app`;
       assert.deepEqual((await request("data/tables/events/rows")).rows, [{ id: 9, label: "Keep" }]);
       assert.equal((await request("data/tables/events/rows", { values: { label: "Next" } })).row.id, 10);
       assert.equal(await (await fetch(platform.liveUrl + "/count")).text(), "postgres2");
-      assert.deepEqual((await request("publish/plan", {})).tables, []);
+      const nextPlan = await request("publish/plan", {});
+      assert.deepEqual(nextPlan.tables, []);
+      await request("publish", { migration: {revision:nextPlan.revision, selections:[]} });
+      assert.deepEqual((await request("data/tables/events/rows")).rows.map((r:{label:string}) => r.label).sort(), ["Keep", "Next"]);
       const exported = await fetch(platform.studioUrl + "/api/export", { headers: { cookie } });
       assert.equal(exported.status, 200);
       const files = execFileSync("tar", ["tzf", "-"], {

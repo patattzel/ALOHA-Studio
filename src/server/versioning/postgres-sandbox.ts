@@ -71,11 +71,21 @@ async function asOwner<T>(url: string, run: (db: pg.Client) => Promise<T>, datab
 // Called with the rehearsal worker stopped. Keep selected rows out of browser
 // checks, screenshots and test transcripts. Reuse only this private cluster.
 export async function testOnRehearsalCopy(url: string, test: (copy: string) => Promise<void>) {
+  await withTestDatabase(url, "rehearsal", test);
+}
+
+// Replay one-time migrations from scratch for browser fixtures. Do not copy
+// participant data or reset migration IDs in the upgrade rehearsal.
+export async function testOnFreshDatabase(url: string, test: (fresh: string) => Promise<void>) {
+  await withTestDatabase(url, "template0", test);
+}
+
+async function withTestDatabase(url: string, template: "rehearsal" | "template0", test: (copy: string) => Promise<void>) {
   await asOwner(url, async db => {
-    const name = "selection_" + randomBytes(12).toString("hex");
+    const name = (template === "template0" ? "journey_" : "selection_") + randomBytes(12).toString("hex");
     const copy = new URL(url);
     copy.pathname = "/" + name;
-    await db.query("CREATE DATABASE " + name + " TEMPLATE rehearsal OWNER rehearsal");
+    await db.query("CREATE DATABASE " + name + " TEMPLATE " + template + " OWNER rehearsal");
     try {
       await test(copy.href);
     } finally {

@@ -2,7 +2,7 @@ import { cloudronOrigins } from "./cloudron-origins.js";
 import { unavailableRoutes } from "./agents/migration-plan.js";
 import { initialBlankKey } from "./coming-soon.js";
 import { sqliteCli } from "./db/safe-sqlite.js";
-import { testOnRehearsalCopy, watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
+import { testOnFreshDatabase, testOnRehearsalCopy, watchRehearsalDeletes, withPostgresSandbox } from "./versioning/postgres-sandbox.js";
 import { applySelection, captureStarterRows, compareSchema, reviewMigration, schema, schemaForAgent, shape, type Rehearsal } from "./versioning/publish-data.js";
 import { insightNotice } from "./insights.js";
 import { standaloneOrigin } from "./standalone.js";
@@ -582,10 +582,6 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
           await openresty.stop("openresty-test");
           if (postgres) {
             await testOnRehearsalCopy(postgres, copy => applySelection({ sqlite, postgres: copy }, selected));
-            if (browser) {
-              await start();
-              if (!await probeUnixHealth(socketPath)) throw new CheckFailure("Could not restart the migration test worker.");
-            }
           } else await applySelection(target,selected);
         }
         if (!postgres) {
@@ -594,8 +590,35 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         } else if (browser) {
           const report=quality.begin(tree);
           Object.assign(report,planFor(root));
-          try { summary += ": " + await checkUi(root,socketPath,report,true,undefined,postgres); }
-          catch(error) { throw new CheckFailure("PostgreSQL journeys failed. "+(error instanceof Error?error.message:"")); }
+          const journeys = async (url: string) => {
+            summary += ": " + await checkUi(root,socketPath,report,true,undefined,url);
+          };
+          try {
+            // A schema-only upgrade copy knows which migrations ran but has none
+            // of their starter records. Keep it intact for the upgrade checks.
+            if (before.some(t => t.name === "_aloha_migrations")) {
+              if (!selected.length) await openresty.stop("openresty-test");
+              await testOnFreshDatabase(postgres, async fresh => {
+                isolated.config.postgresUrl = fresh;
+                try {
+                  await start();
+                  if (!await probeUnixHealth(socketPath, "/")) throw Error("Fresh PostgreSQL setup failed.");
+                  const initial = await schema({sqlite, postgres:fresh});
+                  const {risks} = compareSchema(initial, after);
+                  if (risks.length) throw Error("Fresh and upgraded schemas differ. " + risks.join(". "));
+                  await journeys(fresh);
+                } finally {
+                  await openresty.stop("openresty-test");
+                }
+              });
+            } else {
+              if (selected.length) {
+                await start();
+                if (!await probeUnixHealth(socketPath)) throw Error("Could not restart the migration test worker.");
+              }
+              await journeys(postgres);
+            }
+          } catch(error) { throw new CheckFailure("PostgreSQL journeys failed. "+(error instanceof Error?error.message:"")); }
         }
         return {check,summary};
       } finally {
