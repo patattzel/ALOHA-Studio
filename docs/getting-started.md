@@ -1,78 +1,113 @@
 # Your first app
 
-[Install Studio](install.md), then sign in as an administrator at `/_studio/`. You can build a volunteer shift planner with sample data and try it without an AI account. Start in **Workspace → Chat** to follow along.
+Can a volunteer book a shift on a phone? Try it with a private planner. You’ll need a fresh [Studio installation](install.md) and an administrator login at `/_studio/`. You can leave AI disconnected.
+
+<GuideMap name="first" />
 
 <Film id="tour" title="From an empty workspace to a volunteer planner" />
 
-Already have a website? [Migrate a URL or ZIP](migrate.md) and decide what to rebuild with the agent.
+Already have a site? [Start with a URL or ZIP](migrate.md).
 
 ## 1. Create the site
 
-1. On a fresh installation, select **Browse templates** in Chat. If you opened **Setup** instead, choose **Continue without AI** on the Account step.
-2. Enter **Cedar Street Club** under **Site Name** and choose **Volunteer Club Schedule**. Leave the optional request empty so the starter opens as supplied.
-3. Select **Only Me** under **Who can open this site?** and choose **Next**. Review the audience before choosing **Create & Launch**. The starter is available immediately to that audience.
-4. In Preview, open a shift and try the registration form with a fictional name. Switch to the phone viewport and try the same task again.
-5. Choose **Test draft → View report**. Open **History** to find the saved starter. You can stop here or try a change below.
+1. Open **Workspace → Chat → Browse templates**. If you’re in **Setup**, choose **Continue without AI** on the Account step.
+2. Name the site **Cedar Street Club**. Choose **Volunteer Club Schedule** and leave the optional request empty.
+3. Choose **Only Me → Next**. Check the audience before **Create & Launch**. The starter goes live for that audience immediately.
+
+Look for **Volunteer Shift Planner** in Preview. On a phone, tap **Preview** to switch from Chat.
 
 ## 2. Try a change
 
-Check **Settings → Site → Publishing mode** before editing. Choose **Safe Preview → Publish** to review changes first. If you need to keep a specific version online, choose **History → Hold live version**. Preview has its own database and uploads.
+Make the heading easier to recognise.
 
-On a desktop the draft appears beside Chat. On a phone tap **Preview** and return with **Chat**.
+1. In **Settings → Site → Publishing mode**, choose **Safe Preview → Publish**. This keeps edits in the draft until you publish.
+2. Return to **Workspace**. Choose **Edit text** in Preview and select **Volunteer Shift Planner**.
+3. Type **Cedar Street Club shifts** and choose **Save text**. Wait for the checks to finish. If you’ve connected an AI account, these can include a screenshot review.
 
-For AI edits, choose **Connect an AI account** or open **Settings → AI & budget → AI account**. Select a provider, choose **Sign in** or **Install & sign in**, complete the provider’s prompts, then choose **Use account**. Typing an example or selecting an element from the preview prepares a message. You can remove the selection before sending.
-
-For an OpenAI-compatible custom host, set the endpoint explicitly. If it requires authentication, configure a separate `CUSTOM_API_KEY` for that provider. `OPENAI_API_KEY` is reserved for OpenAI. When upgrading a custom endpoint, set the dedicated key and verify the destination before sending a prompt. Keep provider keys out of Chat and project files.
-
-For a quick correction, choose **Edit text** in Preview, select a unique static heading or paragraph and choose **Save text**. Studio runs the configured checks, including any account-based screenshot review. Open **SEO** to [inspect the title, description and social preview](./design-system.md#check-search-and-sharing).
-
-Read the line below the message box. **Safe Preview** keeps changes in the draft until you publish. **Instant Live** can publish an administrator’s changes after checks unless the live version is held. Changes by editors stay in Preview. Changing the audience leaves the publishing setting alone. Try sending this request in Chat.
-
-> Mark full shifts with the word “Full”. Keep the shift visible and explain why it cannot be booked.
-
-Try a full shift and an available one. Follow up with “Keep that label, but move it beside the date.” Studio can send up to four recent project messages for follow-ups in the same tab with the same provider and adapter. The conversation is shared with other Studio users. Keep secrets out of messages.
-
-If the connection drops, use **Check status**. Studio looks up the same task. Reloading the same tab can also resume tracking. Check **History** before sending a task again.
-
-### Attach design references
-
-Click the paperclip, drop files on the message box or paste a screenshot. Try a PNG of a timetable and a text file with the club colours. Ask “Use the spacing in the screenshot and the colours from the brief. Keep the shift times unchanged.” Select **×** to remove a file. Studio prepares references in the browser and sends them with your message. Reloading clears unsent attachments.
-
-- Select up to five files totalling 8 MiB. The prepared message allows 20,000 characters of UTF-8 text and about 1 MiB of binary data.
-- Studio sends up to six still images as JPEG previews, up to 1,200 pixels on the long edge. Use a vision-capable agent.
-- For unlocked PDFs, Studio includes pictures of the first three pages and selectable text from the first twelve. Export specific pages to share a longer document.
-- Text includes Markdown, CSV, JSON and code. Other binary formats require a command-line adapter with file access. Studio provides temporary paths for those agents. For agy, ACP and direct API models, export binary documents to PDF or text first. Use **Import site** to migrate a ZIP.
-
-Filenames appear in the shared conversation. The agent receives the prepared content for this request, and it may quote or incorporate that content into the site. Attach the reference again if a later request needs the original. Never send secrets.
-
-### Follow the work
-
-Chat shows the current phase and elapsed time. A plan counter appears when the agent reports steps. After three completed requests with the same adapter, provider and model label, Studio shows the median duration of up to ten recent runs. This is a guide. Larger changes can take longer.
-
-If a request shows **Waiting for approval**, an administrator can review the requested action and choose **Approve** or **Reject**.
-
-The preview may change before the agent finishes. Wait for a saved version and check the result. Agy and other ACP chat agents can continue while reporting activity. If an agent stops reporting for ten minutes, Studio checks any changes made from a clean workspace and saves a passing result as an unfinished draft, even in Instant Live. Review it before publishing. Failed checks block saving. Background reviews and other CLI adapters have separate limits.
-
-### Small changes with agy
-
-Select a heading with **Pick Element** and ask “Change this heading to Volunteer desk.” You can also name the file, for example “Change the footer colour in views/index.etlua to match this screenshot.” For an unambiguous small template or stylesheet in a clean workspace, Studio can give Antigravity numbered source lines and your references in one request. The agent proposes a short replacement. Studio checks the change before saving it under your existing publishing setting.
-
-**Show steps** separates setup, focused response and checking time. This path can save tool calls. Speed also depends on provider load, context and attachments. Past full runs can take much longer, so the focused phase omits the historical duration.
-
-If the agent asks for more context, Studio starts the regular workspace run and counts the extra call against your daily limit. Ambiguous targets and larger tasks start in the regular workspace. You can ask for a “full workspace” edit explicitly. Invalid replies and conflicting edits stop the focused request without applying the proposal. Check the current draft before retrying.
-
-### Optional terminal
-
-Chat works on the draft using the configured agent. To review a separate copy first, open **Terminal** as an administrator. Expanding it for the first time lets you choose an environment. On a phone tap **Chat** to return to your messages. Collapsing the terminal keeps the session open. For a separate copy, choose [**Isolate**](isolated-agents.md), sign in there and review the diff before selecting **Apply to draft**. If you prefer to experiment without an account, open [Offline Linux](offline.md) and inspect the app files in `/work`. Offline changes disappear on exit.
-
-Choose **Connected shell** only for trusted work. It lets administrators edit files directly and use the site's AI accounts. Keep secrets out of commands and pasted output. If you block browser storage, keep the tab open while working and check the active session after reloading.
+::: details What if I use Instant Live?
+An administrator’s changes can go live as soon as checks pass. Editors’ changes stay in Preview. To keep a particular version online, choose **History → Hold live version**. Changing the audience leaves the publishing mode unchanged.
+:::
 
 ## 3. Check the draft
 
-In **Workspace**, choose **Test draft** and then **View report**. On a phone, tap **Tests → Test draft**. Review the phone and desktop widths and inspect the notes even when checks pass. Try tapping the controls yourself, especially any small touch targets flagged in the report.
+Switch Preview to phone width. Find an open shift and choose **Sign Up for Shift**. Enter **Samira Patel** and `samira@example.org`, then choose **Confirm Signup**. Does the name appear under that shift after a reload?
+
+Use fictional details. Preview has its own database and uploads.
+
+Choose **Test draft → View report**. On a phone, start in **Tests**. Review the desktop and phone results. Try tapping any controls flagged as small. Open **SEO** to [check how the page looks when shared](./design-system.md#check-search-and-sharing).
 
 ## 4. Publish deliberately
 
-In **History**, check that the latest version contains the changes you expect. As an administrator in Safe Preview, choose **Publish** when ready. If **Review database changes** appears, [check the schema and selected rows](migrate.md#review-database-changes-before-publishing). Leave test registrations unchecked.
+1. In **History**, check the latest version and choose **Publish** when ready.
+2. If **Review database changes** appears, [check the tables and rows](migrate.md#review-database-changes-before-publishing). Leave test registrations unchecked.
+3. Find **Live site** in **Settings → Site**. Open that address in a private window. With **Only Me**, a signed-out visitor should be denied access.
 
-Open the **Live site** address shown in **Settings → Site** in a private window. With **Only Me**, a signed-out visitor should be denied access. Publishing and changing the audience are separate decisions. Keep a [separate backup](operations.md#back-up-and-restore).
+Publishing leaves your audience unchanged. Keep a [separate backup](operations.md#back-up-and-restore).
+
+## Try an AI edit
+
+If you want to change how a shift works, connect an account and ask in Chat.
+
+> Keep full shifts visible. Explain why they can’t be booked.
+
+Compare a full shift with an available one. Try a follow-up such as “Move that explanation beside the date.”
+
+**Keep secrets out of Chat and attachments.** Other Studio users can see the conversation. The agent receives the material you send and may use it in the site.
+
+::: details Connect an account or a custom provider
+Choose **Connect an AI account** or **Settings → AI & budget → AI account**. Select a provider, choose **Sign in** or **Install & sign in**, follow the prompts and choose **Use account**.
+
+For an OpenAI-compatible custom host, set the endpoint and verify its address before sending a prompt. If it requires authentication, set `CUSTOM_API_KEY`, including when upgrading. Reserve `OPENAI_API_KEY` for OpenAI. Keep keys out of project files.
+
+Selecting an example or an element prepares a message. Remove any unwanted selection before sending. For follow-ups in the same tab with the same provider and adapter, Studio can send up to four recent project messages.
+:::
+
+### Attach design references
+
+Use the paperclip, drop files into Chat or paste a screenshot. Filenames appear in the shared conversation. Use **×** to remove a file before sending.
+
+::: details What reaches the agent?
+Try a timetable screenshot and a short colour brief. Ask “Use the spacing in the screenshot and the colours in the brief. Keep the shift times unchanged.”
+
+- Choose up to five files totalling 8 MiB. The browser prepares up to 20,000 characters of UTF-8 text and about 1 MiB of binary data.
+- A vision-capable agent can use up to six JPEG previews, each up to 1,200 pixels on the long edge.
+- For unlocked PDFs, Studio sends images of the first three pages and selectable text from the first twelve. Export specific pages for a longer document.
+- Text can include Markdown, CSV, JSON and code. Other binary files need a command-line adapter with file access. Studio supplies temporary paths. For agy, ACP and direct API models, export PDF or text first. Use **Import site** for a ZIP.
+
+Reloading clears unsent attachments. Attach a file again if a later request needs the original.
+:::
+
+### Follow the work
+
+Wait for a saved version before checking the result. If the connection drops, choose **Check status** or reload the same tab. Check **History** before sending the task again.
+
+::: details Approvals, elapsed time and interrupted work
+For **Waiting for approval**, an administrator can review the action and choose **Approve** or **Reject**.
+
+Chat shows the current phase, elapsed time and any steps the agent reports. After three completed runs, it shows the median time for up to ten recent runs with that adapter, provider and model.
+
+Agy and other ACP chat agents can continue while reporting activity. After ten minutes of silence, Studio checks edits that started in a clean workspace. Passing changes become an unfinished draft even in Instant Live. Review it before publishing. Failed checks block saving. Background reviews and other command-line agents have separate limits.
+:::
+
+### Small changes with agy
+
+Use **Pick Element** on a heading and ask “Change this heading to Volunteer desk.”
+
+::: details How Studio limits a small edit
+You can also name a file. Try “Match the footer colour in views/index.etlua to this screenshot.”
+
+For one clear target in a small template or stylesheet, Studio can send Antigravity numbered lines and references from a clean workspace. It checks the proposed replacement before saving under your publishing setting. **Show steps** breaks down setup, response and checks. This shorter path omits past timing estimates.
+
+Larger or ambiguous tasks use the regular workspace. You can request a “full workspace” edit explicitly. If the agent needs more context, Studio starts a regular run and counts the extra call against your daily limit. Invalid replies or conflicting edits stop the proposal. Inspect the draft before retrying.
+:::
+
+### Optional terminal
+
+As an administrator, open **Terminal → [Isolate](isolated-agents.md)** to work on a copy. Sign in there and review the changes before **Apply to draft**.
+
+::: details Other ways to use the terminal
+- [Offline Linux](offline.md) lets you inspect the files in `/work` without an account. Changes disappear on exit.
+- Use **Connected shell** only for trusted work. It can edit files directly and use the site’s AI accounts. Keep secrets out of commands and pasted output.
+
+Collapsing the terminal keeps the session open. Tap **Chat** on a phone to return to messages. If browser storage is blocked, keep the tab open and check the active session after reloading.
+:::

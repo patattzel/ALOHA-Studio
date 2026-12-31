@@ -1,45 +1,72 @@
 # Offline Linux in ALOHA Studio
 
-As a Studio administrator, open **Workspace → Chat → Terminal → Offline shell**. Wait for the **offline** prompt before running the commands below. For an agent that can contact a provider and offer changes for review, use [Isolate](isolated-agents.md).
+Can you try a SQL query without touching your site’s database? Yes. Open **Workspace → Chat → Terminal → Offline shell** as an administrator.
 
-Studio copies the current draft to `/work` in a fresh Alpine Linux guest. You can create files, run LuaJIT and try SQL on a blank SQLite database. Select **Connected shell** to resume your connected terminal. Select the × on the Offline tab to discard it. **Restart** takes a new copy. Switching tabs leaves the existing copy in place.
+At the `offline` prompt, run
 
 ```sh
-uname -m
-luajit -e 'print(6 * 7)'
-sqlite3 :memory: 'SELECT 42'
+sqlite3 :memory: 'SELECT 6 * 7'
 ```
 
-Each example calculation should return `42`. Your changes stay in the guest until the shell exits or goes five minutes without terminal input. Long-running jobs also end at the timeout. The tab can reattach across a browser reload. Only the administrator who started the offline shell can reconnect to that running guest. Connected shells remain shared among Studio administrators. Only use synthetic data.
+You should see `42`. The database lives only for that command.
+
+Studio copies the draft to `/work` in a fresh Alpine Linux guest with no network. Use synthetic data. **Closing the guest or leaving it idle for five minutes discards your work.** Long jobs also stop.
+
+| To do this | Choose |
+| --- | --- |
+| Keep the guest running while you switch tabs | **Connected shell** |
+| Take a fresh copy of the draft | **Restart** |
+| Discard the guest | **×** on the Offline tab |
+| Let an agent propose changes | Close Offline, then choose [Isolate](isolated-agents.md) |
 
 ## Working with an agent
 
-From a connected CLI such as agy, Claude Code, Gemini, Codex or OpenCode, ask the agent to try a calculation with the local tool. For example, ask it to run this command and report the exit code.
+Ask a connected CLI to run this command and report the guest’s exit code. A passing check returns `0`.
 
 ```sh
 aloha-agent sandbox 'luajit -e "assert(6 * 7 == 42)"'
 ```
 
-Each command gets a separate disposable guest. The JSON response contains `exitCode`, `stdout` and `stderr`. Check the guest exit code even when the tool call succeeds. The local stdio MCP server exposes the same `sandbox` tool with one `command` argument. This tool is unavailable on the remote MCP endpoint. No separate service, container socket or personal access token is needed.
+**Only that command runs offline.** The connected agent retains its network, logins and direct draft access. Keep permission prompts enabled.
 
-**Connected CLI sessions still run as the agent OS user.** They have their usual network access, sign-in state and write access to the draft. Sending a particular command to the guest isolates that command. A connected agent can still choose other commands. Use trusted CLIs, keep permission prompts enabled and review requests before granting access.
+::: details Local tools and API agents
 
-Direct API agents can request one offline inspection per generation for a user task or a repair. Studio passes back a limited excerpt as untrusted output. The final model call counts towards usage limits. Automatic post-save API reviews do not receive this tool. The guest receives no model credentials. Studio applies structured file changes after checking paths and detecting changes to their targets since the snapshot. The normal validation, test, history and publishing rules still apply.
+Each command gets a disposable guest. Read `exitCode` even when the tool succeeds. The JSON response also includes `stdout` and `stderr`.
+
+Local `aloha-agent mcp` offers the same `sandbox` tool over stdio with one `command` argument. The remote MCP endpoint omits it. No container socket, separate service or access token is needed.
+
+Direct API agents can request one offline inspection per generation for a user task or repair. Studio treats the excerpt as untrusted. The final model call counts towards usage. Automatic post-save API reviews lack this tool. The guest gets no model credentials.
+
+Studio checks paths and conflicts before applying structured file changes. Normal validation, tests, history and publishing settings apply.
+:::
 
 ## What reaches the guest
 
-- **Shell and agent inspections** receive a filtered source copy. Supported text files include Lua, EtLua, HTML, CSS, JavaScript, SQL, Markdown, SVG, `project-notes.json` and `ui-checks.json`. Studio omits hidden paths, private directories, vendor dependencies, links, database files and uploads. Keep secrets out of source code. File filters cannot detect embedded credentials.
-- **Release tests** use a different guest. Add `tests/kernbox.lua` or `tests/kernbox.sql` to test a frozen app and the disposable SQLite fixture created by the UI checks. A local guest runs these tests by default. A configured [remote Kernbox](aloha-review.md#automated-kernbox-release-checks) remains mandatory. Studio never silently switches a required remote check to local execution.
-- **Preview, migrations, Git, publication and Firefox** stay outside the guest. The test fixture is distinct from both the interactive preview and the migration copy. The latter may contain real data. The guest has no direct host workspace mount or network backend. As with any local execution engine, the kernel runtime, Node process and Studio are part of the trusted computing base.
+The guest gets a filtered copy of source files. Databases, uploads, private directories, hidden paths, links and vendor dependencies stay out. **Remove secrets from source code yourself.**
+
+::: details Source files and release tests
+
+Shells and agent inspections receive eligible Lua, EtLua, HTML, CSS, JavaScript, SQL, Markdown and SVG files plus `project-notes.json` and `ui-checks.json`. Imported SVG media stay out.
+
+For release tests, add `tests/kernbox.lua` or `tests/kernbox.sql`. A separate guest gets a frozen app and the disposable SQLite fixture from UI checks. Tests run locally by default. A configured [remote Kernbox](aloha-review.md#automated-kernbox-release-checks) remains mandatory.
+
+Preview, migrations, Git, publishing and Firefox stay outside the guest. The migration copy can contain real data. The guest has no direct host workspace mount. Studio, Node and the kernel runtime remain trusted components.
+:::
 
 ## Memory and limits
 
-| Work | Guest memory | Lifetime |
+Only the administrator who started the guest can reconnect after a reload. Connected shells remain shared among administrators.
+
+::: details Time, memory and size limits
+
+| Work | Guest RAM | Limit |
 | --- | ---: | --- |
-| Interactive shell | 64 MiB | One shell per installation, five minutes without input |
-| Agent inspection | 64 MiB | Up to 20 seconds, 64 KiB combined output |
-| Local release test | 128 MiB | Up to 45 seconds, 64 KiB combined output |
+| Interactive shell | 64 MiB | Five minutes without input |
+| Agent inspection | 64 MiB | 20 seconds, 64 KiB combined output |
+| Local release test | 128 MiB | 45 seconds, 64 KiB combined output |
 
-The memory column covers guest RAM. Node, Wasm compilation, file copies and browser checks consume additional host memory. Studio starts no idle VM. Each kernel has its own process which exits after use. One background job may run alongside the interactive shell. A second background request fails visibly while the slot is occupied. Cloudron serializes Firefox checks across test and agent accounts.
-
-Shell snapshots are capped at 512 files and 4 MiB. The local CLI accepts commands up to 480 characters. The release bundle limits source and fixture data to 16 MiB. The guest is a small ARM64 environment, so a host binary or a complete OpenResty service may need a different environment. Do not use these limits as a guarantee against denial of service.
+- Shell copies allow 512 files and 4 MiB. Local CLI commands allow 480 characters. Release bundles allow 16 MiB for source and fixture together.
+- One interactive guest and one background job can run at once. A second background request fails while busy. Cloudron runs Firefox checks one at a time across test and agent accounts.
+- Run `uname -m` to check the ARM64 architecture. Host binaries and a full OpenResty service may need another environment.
+- Studio starts a process on demand and stops it after use. Node, Wasm compilation, file copies and browser checks need extra memory. These limits cannot prevent every resource exhaustion problem.
+:::

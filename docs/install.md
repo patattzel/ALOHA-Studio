@@ -1,45 +1,57 @@
 # Choose an installation
 
-Each installation hosts one app. Choose where to run it, sign in as an administrator at `/_studio/`, then [start a private project](getting-started.md). Visitors use the Live address. The standalone instructions track the **main** branch. The Cloudron catalog follows tagged releases and can lag behind this guide.
+Where will you run your app? Pick one route below. Each installation hosts one app.
+
+<GuideMap name="hosting" />
 
 <Film id="install" title="Two ways to run Studio without Cloudron" />
 
-| Your setup | Install | Owner sign-in |
-| --- | --- | --- |
-| Linux server with Docker | [Docker Compose](docker.md) | Generated local password |
-| Dedicated Ubuntu 24.04 VPS or physical machine | [Native systemd service](vps.md) | Generated local password |
-| Cloudron 10+ | [Community App](#cloudron) | Cloudron account |
+Open `/_studio/` and sign in as an administrator. Visitors use the Live address. Try [a private volunteer planner](getting-started.md) from **Workspace → Chat → Browse templates**.
 
-Follow the Docker or Ubuntu guide for the commands in the film. Once signed in, open **Workspace → Chat → Browse templates**. If you open **Setup** first, choose **Continue without AI** to try a starter.
+**Running your own server?** Use a single trusted owner. Studio and the app share a browser origin, so review code carefully, especially JavaScript. You manage HTTPS, backups and updates.
 
-Both standalone paths build from source. They include the terminal, preview, Firefox checks and the Unkernel guest runtime. They use SQLite and local storage. Allow outbound downloads during setup and space for browser binaries, guest images and your data. As a starting point for a small trial, allow 2 CPU cores, 4 GiB RAM and 20 GiB free disk. Larger projects or concurrent browser and model runs may need more. These are planning estimates.
+::: details What do I need for a standalone trial?
+[Docker Compose](docker.md) and [native Ubuntu](vps.md) build from the main branch. Both include a terminal, preview, Firefox checks and an Unkernel guest. Data lives in SQLite and local files.
 
-Use a single trusted owner on standalone. Studio and the visitor app share a browser origin. Review code before running it, especially JavaScript. Cloudron identity, managed mail and platform backups require Cloudron. You supply the proxy, backups and updates on standalone.
+Start with about 2 CPU cores, 4 GiB RAM and 20 GiB free disk. Allow outbound downloads for setup. Browser binaries, guest images, project files and concurrent runs can require more space or memory.
+
+Use [Cloudron](#cloudron) for Cloudron sign-in, managed mail and platform backups. Its catalog follows tagged releases and may lag behind the guide.
+:::
 
 ## Cloudron
 
-Add this URL to the Community App catalogs in Cloudron.
+Add this address to the Community App catalogs in Cloudron 10+.
 
 ```text
 https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.json
 ```
 
-Choose **ALOHA Studio** and limit Studio access to trusted editors. Configure two distinct HTTPS hostnames.
+Choose **ALOHA Studio** and limit access to trusted editors. Set two different HTTPS hostnames.
 
-- **Main app location** opens Studio, for example `studio.example.org`. Cloudron sends the OpenID Connect (OIDC) callback here. Reserve this hostname for Studio.
-- **Live site domain** serves visitors, for example `www.example.org`. It also serves the private draft inside the sandboxed preview. A new public installation shows an ALOHA coming soon page until you publish.
+- **Main app location** opens Studio and receives the sign-in callback. Try `studio.example.org`.
+- **Live site domain** serves visitors and the private preview. Try `www.example.org`. New public sites show a coming soon page until you publish.
 
-If the Live hostname is missing or matches Studio, Cloudron shows setup instructions and keeps both services unavailable. Sign-in also requires a complete OIDC configuration. When upgrading from a single-domain installation, plan both locations before updating. When moving an existing site, keep the visitor address for Live and choose a fresh hostname for Studio. Check the two addresses under **Settings → Site**.
+When moving a site, keep its visitor address for Live. Choose a new hostname for Studio. Plan both before upgrading a single-domain installation. A missing or identical Live hostname stops both services.
 
 ### Administrator access
 
-On a new installation, have the designated administrator open `/_studio/` and sign in through Cloudron first. A normal Cloudron login alone cannot claim ownership.
+Have the intended administrator sign in first at `/_studio/`. Studio needs a complete OpenID Connect configuration. By default, members of `admin`, `admins` or `owners` can claim an unset owner account.
 
-- For explicit access, configure `ALOHA_STUDIO_ALLOWED_USERS` with comma-separated OIDC subject IDs, usernames or email addresses, or `ALOHA_STUDIO_ALLOWED_GROUPS` with comma-separated group names. Use the exact values sent by your identity provider. Every match has administrator privileges.
-- Without either list, members of the `admin`, `admins` or `owners` group qualify as administrators. The first qualifying login can claim an unset owner. An existing owner keeps access under this default policy.
-- Setting either list replaces the fallback group and owner rules. Include the intended owner before switching policies. Review explicit Studio roles under **Settings → Team & access**. These assignments still apply.
+::: details Set administrator access explicitly
+Set either of these variables using the exact values from your identity provider.
 
-If a new installation shows **Forbidden** because Cloudron sends no administrator group, restrict Cloudron access to the intended owner first. A Cloudron administrator can assign that single Studio user from the app’s web terminal. Replace `YOUR_USERNAME` with the exact Cloudron username before running this command. It refuses to modify an existing owner or role list.
+- `ALOHA_STUDIO_ALLOWED_USERS` accepts comma-separated OIDC subject IDs, usernames or email addresses.
+- `ALOHA_STUDIO_ALLOWED_GROUPS` accepts comma-separated group names.
+
+Every match gets administrator privileges. Setting either list replaces the default group and existing owner rules. Include the intended owner first. Explicit roles in **Settings → Team & access** still apply.
+
+With neither list set, an existing owner keeps access. A regular Cloudron login alone cannot claim ownership.
+:::
+
+::: details First sign-in says Forbidden
+If Cloudron sends no administrator group, **restrict access to the intended owner first**. A Cloudron administrator can assign that user from the app’s web terminal.
+
+Replace `YOUR_USERNAME` with the exact Cloudron username. This command refuses to change an existing owner or role list.
 
 ```sh
 cd /app/code
@@ -57,10 +69,13 @@ try {
 JS
 ```
 
-Sign in again or choose **Retry Connection**. Confirm you can reach **Settings → Site** before inviting others. Check the Live hostname separately in a private window. Use the Cloudron dashboard to update or back up the installation.
+Sign in again or choose **Retry Connection**.
+:::
+
+Before inviting others, check both addresses in **Settings → Site**. Open Live in a private window. Use the Cloudron dashboard for updates and backups.
 
 ### Memory planning
 
-The Cloudron manifest allocates 1.5 GiB by default. An [isolated CLI](isolated-agents.md) checks for available memory equal to guest RAM plus 160 MiB. Allow extra space for Firefox and model runs. If the guest cannot start, close idle sessions, let active checks finish or increase the app memory limit.
+Cloudron starts with 1.5 GiB. An [isolated CLI](isolated-agents.md) needs the guest’s RAM plus 160 MiB free. Leave extra room for Firefox and model runs. If a guest won’t start, close idle sessions, wait for checks or increase the app limit.
 
 Continue with [your first app](getting-started.md).

@@ -1,77 +1,115 @@
 # Design, editing and sharing
 
+Can a musician tell whether to bring in a damaged violin today?
+
 ## Start with a real task
 
-In **Workspace → Chat**, describe the visitor, the decision they need to make and the material you have. A useful first message might be
+Attach a photo in **Workspace → Chat**. Tell Studio what the visitor needs to decide.
 
-> We repair string instruments in Basel. A musician should know whether to bring a damaged instrument in today. Lead with today's walk-in hours and the photo of the violin bridge I attached. Keep the language as direct as a handwritten workshop notice.
+> We repair string instruments in Basel. Today we take walk-ins from 2 to 5 pm. Put those hours beside my photo of a violin bridge. Write it like a notice on the workshop door.
 
-For a new design, Studio asks the agent to consider different compositions, choose one based on the brief and carry it through the whole site. Its suggestions vary with the project and request. The same brief in the same project gets consistent starting points. A model can still produce similar results. Ask for a different composition if the first draft feels generic.
+Open the draft on a phone. Can you find the hours without scrolling?
 
-By default the agent avoids decorative section numbers, repeated tile grids, unnecessary labels and invented claims. The browser review can flag patterns such as a row of interchangeable cards without actions. A selectable product grid or a numbered procedure can still make sense. A small edit or faithful migration should keep the existing visual choices.
+::: details If the first design feels generic
+
+Ask for a different composition. Try “Make the hours the largest thing on the page. Keep the photo below them on phones.”
+
+Studio asks the agent to consider several layouts and avoid invented claims, decorative numbering and rows of interchangeable cards. A product grid or a numbered procedure can still make sense. Small edits and faithful migrations should preserve existing choices.
+
+Chat supports headings, emphasis, lists, links, tables and code. It shows raw HTML as text and displays alt text for remote Markdown images so reading a message does not contact the image host.
+:::
 
 ## Edit a sentence in Preview
 
-As an editor or administrator, open **Workspace → Preview**, choose **Edit text** and click a heading or a short, self-contained paragraph. Correct the wording, then choose **Save text** or press **Cmd + Enter** on Mac or **Ctrl + Enter** elsewhere. **Esc** cancels the edit.
+Editors save to the draft. Administrators using **Instant Live** can publish a passing edit automatically. To review first, choose **Settings → Site → Safe Preview → Publish**.
 
-Studio applies the wording directly and runs the configured checks. Editors save to the draft. As an administrator, choose **Settings → Site → Safe Preview → Publish** before editing if you want to review the result first. **Instant Live** can publish a passing change automatically.
+1. Open **Workspace → Preview → Edit text**.
+2. Click a heading or a short paragraph and change the hours.
+3. Choose **Save text**. Studio applies the wording and runs the configured checks.
 
-Studio needs to identify one static element in a saved view. If a repeated phrase is ambiguous, a value comes from a database or the sentence spans several tags, use **Pick Element** and describe the change in Chat. Reload if the draft changed while you were editing.
+::: details Shortcuts and text you cannot select
 
-Chat formats headings, emphasis, lists, links, tables and code blocks. Raw HTML stays visible as text. Remote Markdown images show their alternative text so reading a message does not contact the image host.
+Save with **Cmd + Enter** on Mac or **Ctrl + Enter** elsewhere. **Esc** cancels.
+
+Studio needs one identifiable static element in a saved view. For repeated text, database values or sentences spanning several tags, use **Pick Element** and describe the change in Chat. Reload if someone changed the draft while you edited.
+:::
 
 ## Check search and sharing
 
-Open **SEO** in Preview to inspect the current page. The panel shows the title, description, canonical URL and sharing details. It displays Studio's generated artwork and lists other image URLs. Ask in Chat to change specific wording or select another image.
+Open **SEO** in Preview. Check the title, description, canonical URL and sharing image. If the hours changed, check for an old time in the description too.
 
-On ordinary public HTML pages, Studio fills gaps when serving the page. It uses the main heading and site name for missing or generic titles, the first substantial paragraph for a missing description and the configured public address without query parameters for the canonical URL. These defaults follow the rendered page when you edit the text. Specific authored titles and descriptions take priority. Review those separately when content changes.
+::: details How Studio fills missing tags
 
-Studio also fills missing Open Graph and Twitter card tags. To use a particular photo, ask the agent to mark an existing local landscape image in the page.
+For ordinary public HTML pages, Studio uses the main heading and site name for missing or generic titles, the first substantial paragraph for a missing description and the public address without query parameters for the canonical URL. These defaults follow the rendered page. Specific authored titles and descriptions take priority.
+
+Studio fills missing Open Graph and Twitter card tags. It skips automatic additions on common sign-in and account routes, `noindex` pages, partial responses and documents above one million characters.
+
+Previews and restricted sites send a `noindex` header. A draft can still show its future sharing details. Protect private content with access controls. Search engines and social networks may cache or rewrite previews.
+:::
+
+::: details Use your own sharing image
+
+Ask Chat to mark a local landscape photo.
 
 ```html
 <img data-share src="/static/photos/bridge.jpg" alt="A maple violin bridge on the workbench">
 ```
 
-An explicit sharing image has priority. Otherwise Studio looks for a marked PNG, JPEG or WebP under `/static/`. With neither, it generates a 1200 × 630 PNG locally from the site name and host. The fallback is shared across pages. Use a dedicated image for a specific article or campaign.
-
-Previews and restricted sites send a noindex header. A draft can still show the sharing details you would get after publication. Studio skips automatic additions on common sign-in and account routes, pages marked `noindex`, partial responses and documents above one million characters. Keep private data behind access controls. Search engines and social networks may cache or rewrite previews.
+An explicit sharing image wins. Otherwise Studio looks for a marked PNG, JPEG or WebP under `/static/`. Its fallback is one locally generated 1200 × 630 PNG with the site name and host, shared across pages. The SEO panel displays this artwork and lists other image URLs.
+:::
 
 ## Preview videos and admin approvals
 
-Turn off **Pick Element** and **Edit text**, then click the video’s load button in Preview. Studio shows the provider before connecting. Choose **Load video** to share your IP address with that provider or **Cancel** to leave the poster in place. Studio opens the player separately from the draft and sends no referrer.
+Turn off **Pick Element** and **Edit text**. Click the video’s load button and check the provider.
 
-If you see “The operation is insecure”, open **Video won’t play?**. The browser may be restricting cookies or storage, or the provider may block embedded playback. Try the **Watch on** link when available. A missing player address needs a change to the page. Ask the editor to put the public HTTPS embed URL in `data-aloha-player-url` on the load button.
+**Load video** shares your IP address with that provider. The player opens separately without a referrer. **Cancel** keeps the poster.
 
-Studio recognises supported SRF, YouTube and Vimeo player URLs. If a different player is blocked, ask an administrator to review it.
+::: details If the video will not play
 
-1. Choose **Review in Settings** on the blocked player, or open **Settings → Site → Preview embeds**.
-2. Check **Exact HTTPS embed URL** against the provider’s embed instructions. Use a public player outside the Studio and Live hosts. Omit credentials, tokens, redirects and wildcards. Anyone with preview access can see approved addresses.
-3. Choose **Approve URL**, confirm the host and reopen the player. Each load still asks for confirmation. The project can have up to 32 additional addresses.
-4. Choose **Remove** to block the next load. If another administrator changed the list, choose **Reload list** before editing.
+Open **Video won’t play?** if you see “The operation is insecure”. The browser may restrict cookies or storage. The provider may block embeds. Try **Watch on** when available.
 
-Approvals apply only to Studio Preview. Check the published page’s click-to-load behaviour and privacy notice separately. Selecting a video in a [migration brief](migrate.md#review-links-and-fonts) only tells the agent which player to build.
+For a missing player address, ask the editor to add a public HTTPS embed URL to `data-aloha-player-url` on the load button. Studio recognises supported SRF, YouTube and Vimeo player URLs. Ask an administrator to check other players.
+:::
+
+::: details Approve or remove an exact player address
+
+1. Choose **Review in Settings** on the blocked player or open **Settings → Site → Preview embeds**.
+2. Compare **Exact HTTPS embed URL** with the provider’s instructions. Use a public player outside the Studio and Live hosts. Omit credentials, tokens, redirects and wildcards. Anyone with preview access can see approved addresses.
+3. Choose **Approve URL**, confirm the host and reopen the player. Each load still requires confirmation. A project can have up to 32 additional addresses.
+4. Choose **Remove** to block the next load. If another administrator changed the list, choose **Reload list** first.
+
+Approval covers Studio Preview only. Selecting a video in a [migration brief](migrate.md#review-links-and-fonts) tells the agent which player to build. Check the published page’s click-to-load behaviour and privacy notice separately.
+:::
 
 ## Stylesheets and optional presets
 
-The blank starter gives the project its own `static/css/app.css`. Keep custom layout and typography there. Appearance settings update `static/css/theme.css`, which defines colours, spacing and font variables. Specialist starters also use the local `base.css` and `components.css` stylesheets. Use meaningful `data-aloha` labels to help people select elements in Preview.
+In a blank starter, put custom styles in `static/css/app.css`. Appearance settings update `static/css/theme.css` with colours, spacing and font variables.
 
-| Preset ID | Personality | Accent | Background | Dark Mode | Radius | Density |
+::: details Preset values and specialist starters
+
+Specialist starters also use local `base.css` and `components.css` files. Add clear `data-aloha` labels to help editors pick elements in Preview.
+
+| Preset ID | Use | Accent | Background | Mode | Radius | Density |
 | --- | --- | --- | --- | --- | --- | --- |
-| `clean` | Crisp everyday SaaS & workspace | `#0f766e` | `#f8fafc` | Auto/Light | `10px` | `1.0` |
-| `warm-paper` | Editorial, notes & community newsletters | `#b45309` | `#faf7f2` | Light | `8px` | `1.05` |
-| `verein` | Clubs, events & volunteer portals | `#1d4ed8` | `#f4f7fb` | Light | `12px` | `1.0` |
-| `dark-studio` | Focused night mode & dashboards | `#14b8a6` | `#0f1419` | Dark | `10px` | `0.95` |
-| `kompakt` | High-density tables, CRM & admin portals | `#0369a1` | `#f8fafc` | Light | `6px` | `0.85` |
+| `clean` | Workspaces | `#0f766e` | `#f8fafc` | Auto/Light | `10px` | `1.0` |
+| `warm-paper` | Newsletters | `#b45309` | `#faf7f2` | Light | `8px` | `1.05` |
+| `verein` | Clubs and events | `#1d4ed8` | `#f4f7fb` | Light | `12px` | `1.0` |
+| `dark-studio` | Dashboards | `#14b8a6` | `#0f1419` | Dark | `10px` | `0.95` |
+| `kompakt` | Dense tables | `#0369a1` | `#f8fafc` | Light | `6px` | `0.85` |
+:::
 
 ## Studio logo
 
-The orange geometric A (`#ff5429`) identifies ALOHA Studio. It appears on light and dark backgrounds with no tile behind it. Generated sites keep their own identity and favicon.
+Generated sites keep their own logo and favicon.
 
-Edit the root `logo.svg` to change the mark. Studio uses it for the interface and browser tab through `src/web/logo.svg`. Cloudron and the README use the transparent 256 × 256 PNG. To refresh both PNG files from the repository root, use librsvg and run
+::: details Update Studio’s orange A
+
+Edit the root `logo.svg`. Studio uses it through `src/web/logo.svg` for the interface and browser tab. Keep the mark orange (`#ff5429`) on light and dark backgrounds without a tile. Use the same mark in walkthrough titles and posters.
+
+Refresh the transparent 256 × 256 PNG for Cloudron, the README and documentation with librsvg from the repository root.
 
 ```sh
 rsvg-convert logo.svg -o logo.png
 cp logo.png docs/public/logo.png
 ```
-
-Use the same mark in the titles and posters of Studio walkthroughs.
+:::

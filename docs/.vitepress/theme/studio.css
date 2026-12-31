@@ -234,3 +234,51 @@ body .VPLocalSearchBox .result.selected {
   .guide-home a, .guide-home a::after { transition: none; }
   .guide-home a:is(:hover,:active), .guide-home a:hover::after { transform: none; }
 }
+
+/* Figures use native buttons and readable text at every zoom level. */
+figure.diagram {
+  container-type: inline-size;
+  background-color: var(--vp-c-bg-alt);
+  background-image: radial-gradient(color-mix(in srgb, var(--vp-c-text-3) 13%, transparent) .85px, transparent 1px);
+  background-size: 16px 16px;
+  margin: 24px 0 32px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 14px;
+  color: var(--vp-c-text-1);
+  line-height: 1.45;
+  letter-spacing: -.01em;
+}
+figure.diagram figcaption {
+  border-top: 1px solid var(--vp-c-divider);
+  padding: 15px 4%;
+  background: var(--vp-c-bg);
+  border-radius: 0 0 14px 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}
+figure.diagram button:focus-visible { outline-offset: 1px; }
+.VPDoc .vp-doc .custom-block.details {
+  border: none;
+  border-block: 1px solid var(--vp-c-divider);
+  background: none;
+  border-radius: 0;
+  padding: 0;
+  font-size: 15px;
+}
+.VPDoc .vp-doc .custom-block.details + .custom-block.details { margin-top: -17px; }
+.VPDoc .vp-doc .custom-block.details summary {
+  padding-block: 14px;
+  margin: 0;
+  font-weight: 580;
+  line-height: 1.45;
+  color: var(--vp-c-brand-1);
+}
+.VPDoc .vp-doc .custom-block.details[open] { padding-bottom: 16px; }
+.VPDoc .vp-doc .custom-block.details[open] summary { color: var(--vp-c-text-1); }
+.VPDoc .vp-doc .custom-block.details summary:hover { text-decoration: underline; text-underline-offset: 4px; }
+.VPDoc .vp-doc .custom-block.details :is(li,p) { line-height: 1.6; }
+.VPDoc .vp-doc .custom-block.details summary + p { margin-top: 0; }
+
+.guide-home .guide-change { align-items: center; border-bottom: 1px solid var(--vp-c-divider); }
+.guide-change figure { margin: 0; min-width: 0; }

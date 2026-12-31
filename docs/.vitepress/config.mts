@@ -23,7 +23,7 @@ export default defineConfig({
       }
     },
     nav: [
-      { text: 'Guide', link: '/getting-started', activeMatch: '^/(getting-started|migrate|atlas|architecture|aloha-review|research|design-system)' },
+      { text: 'Guide', link: '/architecture', activeMatch: '^/(getting-started|migrate|atlas|architecture|aloha-review|research|design-system)' },
       { text: 'Install', link: '/install', activeMatch: '^/(install|docker|vps|operations)' },
       { text: 'Agents', link: '/isolated-agents', activeMatch: '^/(isolated-agents|offline|quality)' },
       { text: 'Videos', link: '/videos' },
@@ -31,6 +31,7 @@ export default defineConfig({
     ],
     sidebar: [
       { text: 'Get started', items: [
+        { text: 'How Studio works', link: '/architecture' },
         { text: 'Your first app', link: '/getting-started' },
         { text: 'Migrate a website', link: '/migrate' },
         { text: 'Atlas demo', link: '/atlas' },
@@ -45,11 +46,10 @@ export default defineConfig({
       { text: 'Build and test', items: [
         { text: 'Isolated agents', link: '/isolated-agents' },
         { text: 'Offline Linux', link: '/offline' },
-        { text: 'Checks and project memory', link: '/quality' }
+        { text: 'Test a draft', link: '/quality' },
+        { text: 'How publishing works', link: '/aloha-review' }
       ] },
-      { text: 'Under the hood', items: [
-        { text: 'Architecture', link: '/architecture' },
-        { text: 'The ALOHA experiment', link: '/aloha-review' },
+      { text: 'More guides', items: [
         { text: 'Research and Insights', link: '/research' },
         { text: 'Design and sharing', link: '/design-system' }
       ] }

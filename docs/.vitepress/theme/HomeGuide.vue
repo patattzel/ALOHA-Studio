@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReleaseDemo from './ReleaseDemo.vue'
 import { withBase } from 'vitepress'
 
 const installations = [
@@ -28,6 +29,15 @@ const guides = [
       </div>
       <slot />
     </header>
+
+    <section class="guide-section guide-width guide-change" aria-labelledby="change">
+      <div>
+        <h2 id="change">When do visitors see an edit?</h2>
+        <p>Try the three steps in this Safe Preview example. Watch the heading on each page.</p>
+        <a class="guide-text" :href="withBase('/architecture.html')">Explore the architecture</a>
+      </div>
+      <ReleaseDemo />
+    </section>
 
     <section class="guide-section guide-width" aria-labelledby="hosting">
       <div>

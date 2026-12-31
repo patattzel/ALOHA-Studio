@@ -1,6 +1,6 @@
 # Video guides
 
-Choose a walkthrough or open **Steps and timestamps** to jump to a particular action. The examples use fictional data. For the local preview workflow, use the latest Studio build from the main branch. Riverfest has background music. The other three guides are silent.
+Open **Steps and timestamps** to jump to an action or read along. Only Riverfest has sound. All examples use fictional data.
 
 ## Install Studio
 
@@ -20,11 +20,9 @@ Using Cloudron? Follow the [two-domain installation guide](install.md#cloudron) 
 
 <Film id="riverfest" title="A festival dashboard in five prompts" chapters />
 
-Start with a private blank project. Ask for the smallest useful dashboard in Chat, then look at the result before making the next request. When something breaks, tell the agent which action failed, on which page and at what screen width.
+This replays five earlier Antigravity runs in Studio. We recorded the save in Chrome, inside Preview. Use the current build from the main branch to follow along.
 
-The video replays the prompts, replies and file changes from five earlier Antigravity runs. We recorded the final steps in Chrome with the draft open in Studio.
-
-**Try the save at 0:46.** Under **Gate Stewards**, choose **Assign to Team Nova**. The open count drops from four to three. Select **Reload preview** beside the address field. The count should still be three and the request should say **Assigned to Team Nova**. This saves the assignment in the draft database. The live site stays unchanged.
+**Try the save at 0:46.** Choose **Gate Stewards → Assign to Team Nova**, then **Reload preview**. Three requests should remain open. [Where did the assignment go?](architecture.md)
 
 ::: details Read the five prompts and see what changed
 
@@ -60,7 +58,7 @@ After the fix, one click assigned Gate Stewards to Team Nova. The open count dro
 
 :::
 
-The error message and line number belong to this example. Use the details from your own report. To practise with an existing website, [import the separate Riverfest example ZIP](migrate.md#try-the-english-demo).
+Prefer to import a site? [Try the separate Riverfest ZIP](migrate.md#try-the-english-demo).
 
 ## Give an agent a copy
 

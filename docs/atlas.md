@@ -1,35 +1,44 @@
 # Run a festival with Atlas
 
-Try dispatching a team to refill a water station at a simulated festival. The board starts with three open requests and five available teams. You can run it without an AI account.
-
-On a fresh installation, sign in as an administrator and open **Workspace → Chat → Browse templates**. Select **Atlas Festival Operations**, leave the optional request empty and keep mail off. Choose **Only Me**, then **Next → Create & Launch**. Keep the site private and use fictional data. Anyone with access can assign teams and export the journal.
-
-This walkthrough shows an English version of the demo. The bundled starter opens in German. You can use your browser’s page translation to follow along. Some labels may differ.
+A water station needs a refill. Can you send a team, close the job and find it again tomorrow?
 
 ![Atlas at 18:30 with Rhine Stage at the lower right of the map and three requests in Dispatch](/atlas.png)
 
+On a fresh installation, choose **Workspace → Chat → Browse templates → Atlas Festival Operations**. Leave the request empty and mail off. Select **Only Me → Next → Create & Launch**. No AI account is needed.
+
+Keep the demo private. Anyone with access can assign teams and export the journal. The screenshot uses an English copy. The starter opens in German. Browser translation can help.
+
 ## Follow a request
 
-1. On **Overview**, select **Rhine Stage** at the lower right of the map, then **Report here**. Enter *Refill the water station*, set the priority to **Urgent** and choose **Create request**.
-2. Open the new request in **Dispatch**. Select **Nova** under **Available team** and choose **Assign team**. Nova is now busy, leaving four teams available.
-3. Open **Schedule** and press **+15 min**. The simulated clock advances to 18:45. Filter by **Rhine Stage** to see five acts.
-4. Open **Teams**, select Nova’s request and choose **Close request**. Nova is available again.
-5. Reload the page and open **Journal**. Check that the water station request was completed. Choose **CSV** to download the sequence of events as `atlas.csv`.
+1. **Overview** → **Rhine Stage** → **Report here**. Enter *Refill the water station*. Choose **Urgent → Create request**.
+2. **Dispatch** → select the request and assign **Nova**. Four teams remain available.
+3. **Teams** → open Nova’s request and choose **Close request**. Five teams are available again.
+4. Reload. Open **Journal** and find the completed job. Choose **CSV** to download `atlas.csv`.
 
-On a default installation, SQLite saves the board between visits. Reload to see changes from other tabs. If a tab sends an old revision, Atlas rejects the change and refreshes the board. The clock stops at 23:30 and the board holds up to 200 requests, including closed ones.
+::: details Advance the clock and try another tab
+
+In **Schedule**, choose **+15 min**. The clock advances to 18:45. Filter by **Rhine Stage** to see five acts. The simulation stops at 23:30.
+
+Reload to see another tab’s changes. Atlas rejects edits based on an older version and refreshes the board. The limit is 200 requests including closed ones.
+:::
 
 ## Change the look with an isolated agent
 
-Open **Workspace → Chat → Terminal → Isolate**. Select Antigravity, review **Allowed HTTPS destinations** and choose **Start session**. At the guest prompt, try this before signing in.
+Make urgent requests stand out on a phone. Switch to **Safe Preview** or [hold Live](aloha-review.md#hold-a-live-version) before applying changes.
+
+::: details Try the change with Antigravity
+
+[Start an isolated session](isolated-agents.md#start-a-session). Before signing in, check the proposed scope.
 
 ```sh
 agy-auto --explain 'Style .urgent in static/css/atlas.css'
 ```
 
-Sign in with `agy login --no-browser` in the isolated guest. Ask for a visible change.
+Sign in with `agy login --no-browser` in the guest. Ask for one change.
 
 ```sh
 agy-auto 'In static/css/atlas.css give .urgent a pale amber background and a bold orange left border.'
 ```
 
-Check **Settings → Site → Publishing mode**. If **Instant Live** is active, choose **History → Hold live version** before importing, or switch to **Safe Preview → Publish**. Return to the guest and open **Review changes**. Check the actual file, select **Close guest after applying** and choose **Apply to draft**. Check the urgent card in Preview, including a narrow viewport. Run **Test draft**, then publish the tested version in History. Run the included UI journey in Studio to check navigation without creating tickets. For other CLIs see [Isolated agents](./isolated-agents).
+Open **Review changes**, check the file and select **Close guest after applying → Apply to draft**. Check an urgent request at phone width and run **Test draft**. The included test checks navigation without adding requests. Publish from **History** when ready.
+:::
