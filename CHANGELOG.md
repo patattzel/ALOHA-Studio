@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.21.11] - 2026-12-31
+
+### Security
+
+- Update ws to 8.23.4 to prevent denial of service from excessive decompression and processing many small buffered chunks (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525).
+
 ## [0.21.10] - 2026-12-31
 
 - Run PostgreSQL browser journeys with fresh starter records on repeat publications. The upgrade check still uses a separate copy of the live schema and migration history, without visitor data.
