@@ -1,16 +1,29 @@
 import {randomBytes} from "node:crypto";
 import {parse,parseFragment,serialize,type DefaultTreeAdapterMap} from "parse5";
 
+export function loopbackPreview(origin: string) {
+  const url = new URL(origin);
+  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+}
+
 // An opaque sandbox cannot depend on same-site cookies (also for web fonts).
 // Keep the real preview JWT out of markup, assets, browser history and logs.
 // These random, short-lived handles are only resolved by the draft proxy.
 export class DraftLinks {
-  private handles = new Map<string,{jwt:string,until:number,scope:string}>();
-  issue(jwt:string,scope=''){
+  private handles = new Map<string,{jwt:string,until:number,scope:string,probe:boolean}>();
+  issue(jwt:string,scope='',probe=false){
     const id=randomBytes(24).toString("hex");
     if(this.handles.size>=256) this.handles.delete(this.handles.keys().next().value!);
-    this.handles.set(id,{jwt,scope,until:Date.now()+30*60000});
+    this.handles.set(id,{jwt,scope,probe,until:Date.now()+30*60000});
     return id;
+  }
+  // Bind once, on the redirected document GET. A later request without
+  // credentials must never switch the draft to a different cookie jar.
+  bindLoopbackCookies(handle:string, secure:boolean) {
+    const grant = this.handles.get(handle);
+    if (!grant?.probe) return;
+    grant.probe = false;
+    if (!secure) grant.scope = "";
   }
   cookieScope(handle:string){
     const grant=this.handles.get(handle);

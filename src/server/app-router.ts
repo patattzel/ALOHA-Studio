@@ -1,5 +1,5 @@
 import { comingSoon, initialBlankKey } from "./coming-soon.js";
-import {DraftLinks,draftCss,draftPage,localLink} from "./security/preview-links.js";
+import {DraftLinks,draftCss,draftPage,localLink,loopbackPreview} from "./security/preview-links.js";
 import {pathIndex} from "./insight-navigation.js";
 import { countPage, countStep } from "./insights.js";
 import { MetadataCache, sharePath, shareImage, withPageMetadata } from "./site-metadata.js";
@@ -26,15 +26,16 @@ const sensitivePage = /^\/(?:login|logout|admin|account|auth|reset|invite|passwo
 const legacyPrefix = "aloha_draft_";
 const framePrefix = "aloha_frame_";
 const siblingPrefix = "aloha_sibling_";
+const loopbackProbe = siblingPrefix + "secure_probe";
 const reservedCookie = /^(?:__Host-)?aloha_(?:studio|tab|oidc_state|studio_sid|preview_token|visitor_sid|live_sso)\s*=/i;
 const studioCookie = /^(?:__Host-)?aloha_(?:studio|tab|oidc_state|studio_sid|preview_token)\s*=/i;
 const cloudronVisitorCookie = "__Host-aloha_visitor_sid";
 const cloudronSsoCookie = "__Host-aloha_live_sso";
 function cookiePrefix(preview: boolean, grant: string | null, protocol: string, links: DraftLinks): string {
   if (!preview) return "";
-  if (!grant || protocol !== "https:") return legacyPrefix;
+  if (!grant) return legacyPrefix;
   const scope = links.cookieScope(grant);
-  return scope ? siblingPrefix + scope + "_" : framePrefix;
+  return scope ? siblingPrefix + scope + "_" : protocol === "https:" ? framePrefix : legacyPrefix;
 }
 
 function isAppCookie(pair: string): boolean {
@@ -49,7 +50,7 @@ function appCookieHeader(header: string | undefined, prefix: string): string {
 }
 
 function appSetCookie(cookie: string, prefix: string, split: boolean): string {
-  if (split) cookie = cookie.replace(/;\s*domain\s*=[^;]*/gi, "");
+  if (split || prefix.startsWith(siblingPrefix)) cookie = cookie.replace(/;\s*domain\s*=[^;]*/gi, "");
   if (prefix !== framePrefix && !prefix.startsWith(siblingPrefix)) return prefix + cookie;
   const value = cookie.replace(/;\s*(?:SameSite\s*=[^;]*|Secure|Partitioned)\s*(?=;|$)/gi, "");
   if (prefix === framePrefix) return prefix + value + "; Secure; SameSite=None; Partitioned";
@@ -880,20 +881,29 @@ export class AppRouterServer {
         // navigation and a fetch from its opaque document. Select one jar on
         // entry using browser metadata, never from the later request or URL.
         // Isolate it by Studio session, including after logout or account changes.
-        const scope = cloudron && req.get("sec-fetch-dest") === "iframe" &&
-          req.get("sec-fetch-site") === "same-site" && typeof previewClaims.sessionVersion === "string"
-          ? crypto.createHash("sha256").update(previewClaims.sessionVersion).digest("hex").slice(0,32) : "";
-        const handle = this.grants.issue(queryToken, scope);
-        if (cloudron) {
-          // Persona sessions originate in Studio, which cannot set Live cookies.
+        const iframe = req.get("sec-fetch-dest") === "iframe";
+        const local = !cloudron && iframe && loopbackPreview(config.liveOriginUrl) && !!previewClaims.sub;
+        const sibling = cloudron && iframe && req.get("sec-fetch-site") === "same-site";
+        const sameOrigin = this.options.studioAuth.standalone && iframe &&
+          req.get("sec-fetch-site") === "same-origin" && config.liveOriginUrl.startsWith("https:");
+        const version = local && previewClaims.sub && !this.options.studioAuth.standalone
+          ? this.options.studioAuth.liveSessionVersion(previewClaims.sub) : previewClaims.sessionVersion;
+        const scope = (local || sibling || sameOrigin) && typeof version === "string"
+          ? crypto.createHash("sha256").update(version).digest("hex").slice(0,32) : "";
+        const handle = this.grants.issue(queryToken, scope, local);
+        if (local) {
+          // Chrome and Firefox accept Secure on HTTP loopback. WebKit may
+          // reject it and use Lax even in the sandbox. Probe without app data.
+          res.append("Set-Cookie", loopbackProbe + "=1; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=60");
+        }
+        if (cloudron || local || sameOrigin) {
+          // Studio cannot set the scoped draft cookie before frame navigation.
           // Consume the server-side transfer once and never place it in a URL.
           const session = this.options.studioAuth.takePreviewPersonaSession(queryToken);
           if (session !== undefined) {
             const value = encodeURIComponent(session ?? "") + "; Path=/; Max-Age=" + (session ? 43200 : 0) + "; HttpOnly; Secure";
-            res.append("Set-Cookie", [
-              appSetCookie("aloha_app_sid=" + value, cookiePrefix(true,handle,"https:",this.grants), true),
-              legacyPrefix + "aloha_app_sid=" + value + "; SameSite=Lax"
-            ]);
+            res.append("Set-Cookie", appSetCookie("aloha_app_sid=" + value, cookiePrefix(true,handle,"https:",this.grants), true));
+            if (cloudron) res.append("Set-Cookie", legacyPrefix + "aloha_app_sid=" + value + "; SameSite=Lax");
           }
         }
         const url=new URL(req.originalUrl,"http://localhost");
@@ -902,6 +912,7 @@ export class AppRouterServer {
         res.set("Referrer-Policy","no-referrer").set("Cache-Control","no-store").redirect(303,sanitizeRelativeReturnTo(url.pathname+url.search));
         return;
       }
+      if (grant && req.method === "GET") this.grants.bindLoopbackCookies(grant, cookies[loopbackProbe] === "1");
       if(grant && req.headers.origin==="null"){
         if (req.headers["sec-fetch-mode"] === "cors") res.set("Access-Control-Allow-Credentials","true");
         res.set("Access-Control-Allow-Origin","null").set("Vary","Origin")

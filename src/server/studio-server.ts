@@ -1,3 +1,4 @@
+import { loopbackPreview } from "./security/preview-links.js";
 import { pipeline } from "node:stream/promises";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { mailRoutes } from "./mail-routes.js";
@@ -1993,11 +1994,11 @@ export class StudioServer {
           }
         }
 
-        if (split) {
-          // Only the Live host can set the draft cookies. Redeem once during
-          // the iframe navigation without exposing the app session to JS.
+        if (split || this.options.studioAuth.standalone || loopbackPreview(this.options.getLiveOriginUrl())) {
+          // The draft proxy sets session-scoped cookies on iframe navigation.
           this.options.studioAuth.registerPreviewPersonaSession(previewToken, previewSessionCookie);
-        } else {
+        }
+        if (!split) {
           const session = `aloha_app_sid=${encodeURIComponent(previewSessionCookie ?? "")}; Path=/; HttpOnly; Max-Age=${previewSessionCookie ? 43200 : 0}`;
           res.append("Set-Cookie", `aloha_draft_${session}; SameSite=Lax${isHttps ? "; Secure" : ""}`);
           if (isHttps) res.append("Set-Cookie", `aloha_frame_${session}; Secure; SameSite=None; Partitioned`);
